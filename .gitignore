@@ -22,3 +22,6 @@ private_storage/
 supabase/.temp/
 supabase/.branches/
 .DS_Store
+
+.vercel
+.env*
