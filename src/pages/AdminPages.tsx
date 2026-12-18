@@ -580,7 +580,7 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Developer-Only Demo Reset modal state
+  // Developer-Only Demo Reset & Full Workspace Reset modal state
   const [demoPreview, setDemoPreview] = useState<DemoResetPreview | null>(null);
   const [demoPreviewLoading, setDemoPreviewLoading] = useState(false);
   const [demoModalOpen, setDemoModalOpen] = useState(false);
@@ -588,6 +588,14 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
   const [demoResetting, setDemoResetting] = useState(false);
   const [demoResetError, setDemoResetError] = useState<string | null>(null);
   const [demoResetResult, setDemoResetResult] = useState<string | null>(null);
+
+  const [workspacePreview, setWorkspacePreview] = useState<DemoResetPreview | null>(null);
+  const [workspacePreviewLoading, setWorkspacePreviewLoading] = useState(false);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [workspaceConfirmInput, setWorkspaceConfirmInput] = useState('');
+  const [workspaceResetting, setWorkspaceResetting] = useState(false);
+  const [workspaceResetError, setWorkspaceResetError] = useState<string | null>(null);
+  const [workspaceResetResult, setWorkspaceResetResult] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -609,6 +617,12 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
         setAuditLogs(aRes.logs);
       }
       if (isVerifiedDeveloper) {
+        try {
+          const wRes = await api.get<DemoResetPreview>('/api/admin/workspace-reset/preview');
+          setWorkspacePreview(wRes);
+        } catch {
+          setWorkspacePreview(null);
+        }
         try {
           const pRes = await api.get<DemoResetPreview>('/api/admin/demo-reset/preview');
           setDemoPreview(pRes);
@@ -662,6 +676,48 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
       setDemoResetError(err instanceof Error ? err.message : tr('Bulk deletion failed.'));
     } finally {
       setDemoResetting(false);
+    }
+  };
+
+  const loadWorkspacePreviewCounts = async () => {
+    if (!isVerifiedDeveloper) return;
+    setWorkspacePreviewLoading(true);
+    setWorkspaceResetError(null);
+    try {
+      const res = await api.get<DemoResetPreview>('/api/admin/workspace-reset/preview');
+      setWorkspacePreview(res);
+    } catch (err) {
+      setWorkspaceResetError(err instanceof Error ? err.message : tr('Unable to load record counts.'));
+    } finally {
+      setWorkspacePreviewLoading(false);
+    }
+  };
+
+  const handleOpenWorkspaceResetModal = async () => {
+    setWorkspaceConfirmInput('');
+    setWorkspaceResetError(null);
+    setWorkspaceResetResult(null);
+    setWorkspaceModalOpen(true);
+    await loadWorkspacePreviewCounts();
+  };
+
+  const handleExecuteWorkspaceReset = async () => {
+    if (!isVerifiedDeveloper || workspaceResetting) return;
+    setWorkspaceResetting(true);
+    setWorkspaceResetError(null);
+    try {
+      const res = await api.post<{ message: string; alreadyEmpty: boolean }>('/api/admin/workspace-reset/execute', {
+        confirmationPhrase: workspaceConfirmInput,
+      });
+      setWorkspaceResetResult(res.message);
+      setWorkspaceConfirmInput('');
+      setWorkspaceModalOpen(false);
+      onDemoStateChange?.(false);
+      await loadAll();
+    } catch (err) {
+      setWorkspaceResetError(err instanceof Error ? err.message : tr('Bulk deletion failed.'));
+    } finally {
+      setWorkspaceResetting(false);
     }
   };
 
@@ -1101,63 +1157,96 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
 
           {tab === 'developer' && isVerifiedDeveloper && (
             <div className="space-y-4">
-              {demoResetResult && (
+              {workspaceResetResult && (
                 <div className="p-3.5 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] font-semibold">
-                  {demoResetResult}
+                  {workspaceResetResult}
                 </div>
               )}
-              {demoResetError && !demoModalOpen && <ErrorBanner message={demoResetError} />}
+              {workspaceResetError && !workspaceModalOpen && <ErrorBanner message={workspaceResetError} />}
 
               <div className="p-4 rounded-lg border border-[#FECACA] bg-[#FEF2F2]/60 space-y-3">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1">
                     <h4 className="text-sm font-bold text-[#991B1B] flex items-center gap-2">
                       <DatabaseZap className="w-4 h-4" />
-                      <span>{tr('Isolated Environment Data Reset')}</span>
+                      <span>{tr('Developer Bulk Data Reset')}</span>
                     </h4>
                     <p className="text-xs text-[#7F1D1D] max-w-2xl">
-                      {tr('Exclusive developer control for resetting isolated demonstration records. Administrator accounts, settings, reference schemes, audit logs, and production Supabase data remain completely untouched.')}
+                      {tr('Exclusive developer control (akshayahemraj28@gmail.com) to clear all customers, chit groups, memberships, payments, receipts, payouts, and KYC documents while preserving administrator accounts, company settings, chit schemes, and audit logs.')}
                     </p>
                   </div>
                   <Button
                     type="button"
                     variant="danger"
                     icon={<Trash2 className="w-4 h-4" />}
-                    onClick={() => void handleOpenDemoResetModal()}
+                    onClick={() => void handleOpenWorkspaceResetModal()}
                   >
-                    Delete All Demo Data
+                    Delete All Data
                   </Button>
                 </div>
 
-                {demoPreview && (
+                {workspacePreview && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-2.5 pt-2 text-xs">
                     <div className="p-2.5 rounded bg-white border border-[#E2E8F0]">
-                      <div className="text-[#758195]">Environment DB</div>
-                      <div className="font-bold text-[#14243A] mt-0.5">{demoPreview.context.databaseName}</div>
+                      <div className="text-[#758195]">Database</div>
+                      <div className="font-bold text-[#14243A] mt-0.5">{workspacePreview.context.databaseName}</div>
                     </div>
                     <div className="p-2.5 rounded bg-white border border-[#E2E8F0]">
                       <div className="text-[#758195]">Customers</div>
-                      <div className="font-bold text-[#182230] mt-0.5">{demoPreview.counts.customers}</div>
+                      <div className="font-bold text-[#182230] mt-0.5">{workspacePreview.counts.customers}</div>
                     </div>
                     <div className="p-2.5 rounded bg-white border border-[#E2E8F0]">
                       <div className="text-[#758195]">Fixed / Bid Groups</div>
                       <div className="font-bold text-[#182230] mt-0.5">
-                        {demoPreview.counts.fixedGroups} / {demoPreview.counts.bidGroups}
+                        {workspacePreview.counts.fixedGroups} / {workspacePreview.counts.bidGroups}
                       </div>
                     </div>
                     <div className="p-2.5 rounded bg-white border border-[#E2E8F0]">
                       <div className="text-[#758195]">Payments / Receipts</div>
                       <div className="font-bold text-[#182230] mt-0.5">
-                        {demoPreview.counts.payments} / {demoPreview.counts.receipts}
+                        {workspacePreview.counts.payments} / {workspacePreview.counts.receipts}
                       </div>
                     </div>
                     <div className="p-2.5 rounded bg-white border border-[#E2E8F0]">
                       <div className="text-[#758195]">Total Removable</div>
-                      <div className="font-bold text-[#991B1B] mt-0.5">{demoPreview.counts.totalRecords}</div>
+                      <div className="font-bold text-[#991B1B] mt-0.5">{workspacePreview.counts.totalRecords}</div>
                     </div>
                   </div>
                 )}
               </div>
+
+              {demoPreview && (
+                <>
+                  {demoResetResult && (
+                    <div className="p-3.5 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] font-semibold">
+                      {demoResetResult}
+                    </div>
+                  )}
+                  {demoResetError && !demoModalOpen && <ErrorBanner message={demoResetError} />}
+
+                  <div className="p-4 rounded-lg border border-[#FECACA] bg-[#FEF2F2]/60 space-y-3">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <h4 className="text-sm font-bold text-[#991B1B] flex items-center gap-2">
+                          <DatabaseZap className="w-4 h-4" />
+                          <span>{tr('Isolated Environment Data Reset')}</span>
+                        </h4>
+                        <p className="text-xs text-[#7F1D1D] max-w-2xl">
+                          {tr('Exclusive developer control for resetting isolated demonstration records. Administrator accounts, settings, reference schemes, audit logs, and production Supabase data remain completely untouched.')}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="danger"
+                        icon={<Trash2 className="w-4 h-4" />}
+                        onClick={() => void handleOpenDemoResetModal()}
+                      >
+                        Delete All Demo Data
+                      </Button>
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           )}
 
@@ -1170,6 +1259,75 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
           )}
         </form>
       </Card>
+
+      <Modal
+        open={workspaceModalOpen && isVerifiedDeveloper}
+        onClose={() => { if (!workspaceResetting) setWorkspaceModalOpen(false); }}
+        title="Delete all application data?"
+        size="md"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#7F1D1D] flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
+            <p>
+              This action permanently deletes all customers, Fixed and Bid Chit groups, memberships, dues, payments, receipts, payouts, and uploaded KYC documents. Administrator accounts, settings, and chit schemes are preserved.
+            </p>
+          </div>
+
+          {workspaceResetError && <ErrorBanner message={workspaceResetError} />}
+
+          {workspacePreviewLoading ? (
+            <LoadingState label="Inspecting live database record counts..." />
+          ) : workspacePreview ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569] font-semibold">
+                <span>Target Database: {workspacePreview.context.databaseName} ({workspacePreview.context.environment})</span>
+                <span>Total Records: {workspacePreview.counts.totalRecords}</span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0]">
+                <div>Customers: <strong>{workspacePreview.counts.customers}</strong></div>
+                <div>Fixed Groups: <strong>{workspacePreview.counts.fixedGroups}</strong></div>
+                <div>Fixed Memberships: <strong>{workspacePreview.counts.fixedMemberships}</strong></div>
+                <div>Bid Groups: <strong>{workspacePreview.counts.bidGroups}</strong></div>
+                <div>Bid Memberships: <strong>{workspacePreview.counts.bidMemberships}</strong></div>
+                <div>Payments: <strong>{workspacePreview.counts.payments}</strong></div>
+                <div>Receipts: <strong>{workspacePreview.counts.receipts}</strong></div>
+                <div>Payouts: <strong>{workspacePreview.counts.payouts}</strong></div>
+                <div>KYC Documents: <strong>{workspacePreview.counts.kycDocuments}</strong></div>
+              </div>
+            </div>
+          ) : null}
+
+          <InputField
+            label="Type DELETE ALL DATA to confirm"
+            value={workspaceConfirmInput}
+            onChange={(e) => setWorkspaceConfirmInput(e.target.value)}
+            placeholder="DELETE ALL DATA"
+            disabled={workspaceResetting}
+          />
+
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={workspaceResetting}
+              onClick={() => setWorkspaceModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              loading={workspaceResetting}
+              disabled={workspaceConfirmInput !== 'DELETE ALL DATA' || workspaceResetting}
+              icon={<Trash2 className="w-3.5 h-3.5" />}
+              onClick={() => void handleExecuteWorkspaceReset()}
+            >
+              Delete All Data
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         open={demoModalOpen && isVerifiedDeveloper}

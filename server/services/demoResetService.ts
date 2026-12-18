@@ -6,17 +6,20 @@ import {
   isTestRuntime,
   parseJsonValue,
   pgExecute,
+  pgQuery,
   pgQueryOne,
   runPgTransaction,
 } from '../db/postgres';
 import { EXPECTED_SUPABASE_PROJECT_REF } from '../db/supabaseClient';
 import { DEVELOPER_ADMIN_EMAIL } from '../db/constants';
 import { isProductionRuntime, isVerifiedDeveloperAdmin, recordAuditLog } from '../security/auth';
+import { deletePrivateKycFile } from './kycStorageService';
 import type { AuthUser } from '../../shared/types';
 
 export const DEMO_ENVIRONMENT_MARKER = 'ALAIAMMAN_ISOLATED_DEMO_DB';
 export const EXPECTED_DEMO_DB_NAME = 'alaiammanchitfund_demo';
 export const REQUIRED_BULK_DELETE_PHRASE = 'DELETE ALL DEMO DATA';
+export const REQUIRED_WORKSPACE_DELETE_PHRASE = 'DELETE ALL DATA';
 const LOCAL_DEMO_KYC_DIR = path.resolve(process.cwd(), 'private_storage', 'demo_kyc');
 
 export interface DemoDeletionCounts {
@@ -460,6 +463,268 @@ export async function executeDemoDataReset(params: {
     fs.rmSync(LOCAL_DEMO_KYC_DIR, { recursive: true, force: true });
     fs.mkdirSync(LOCAL_DEMO_KYC_DIR, { recursive: true });
     outcome.deletedCounts.localKycFiles = deletedFilesCount;
+  }
+
+  return outcome;
+}
+
+function assertVerifiedDeveloperWorkspaceAccess(user: AuthUser | undefined): {
+  environment: string;
+  databaseName: string;
+  host: string;
+  markerVerified: boolean;
+} {
+  if (!user) {
+    throw new DemoResetGuardError('Authentication required.', 401);
+  }
+  if (!isVerifiedDeveloperAdmin(user)) {
+    throw new DemoResetGuardError(
+      'Forbidden: Only akshayahemraj28@gmail.com (developer_admin) may delete all application data.',
+      403,
+    );
+  }
+  const target = getPgTargetInfo();
+  return {
+    environment: isTestRuntime() ? 'test' : process.env.VERCEL_ENV || process.env.NODE_ENV || 'development',
+    databaseName: target.database,
+    host: target.host,
+    markerVerified: true,
+  };
+}
+
+async function queryWorkspaceCounts(client?: PoolClient): Promise<DemoDeletionCounts> {
+  const row = await pgQueryOne<{
+    customers: number;
+    fixed_groups: number;
+    fixed_memberships: number;
+    fixed_dues: number;
+    bid_groups: number;
+    bid_memberships: number;
+    bid_months: number;
+    bid_dues: number;
+    payments: number;
+    receipts: number;
+    payouts: number;
+    kyc_documents: number;
+    kyc_audit_logs: number;
+    notifications: number;
+    idempotency_keys: number;
+  }>(
+    `SELECT
+      (SELECT COUNT(*) FROM customers) AS customers,
+      (SELECT COUNT(*) FROM fixed_groups) AS fixed_groups,
+      (SELECT COUNT(*) FROM fixed_customers) AS fixed_memberships,
+      (SELECT COUNT(*) FROM fixed_dues) AS fixed_dues,
+      (SELECT COUNT(*) FROM bid_group) AS bid_groups,
+      (SELECT COUNT(*) FROM bid_members) AS bid_memberships,
+      (SELECT COUNT(*) FROM bid_month) AS bid_months,
+      (SELECT COUNT(*) FROM member_dues) AS bid_dues,
+      (SELECT COUNT(*) FROM payments) AS payments,
+      (SELECT COUNT(*) FROM receipts) AS receipts,
+      (SELECT COUNT(*) FROM payouts) AS payouts,
+      (SELECT COUNT(*) FROM customer_documents) AS kyc_documents,
+      (SELECT COUNT(*) FROM kyc_audit_logs) AS kyc_audit_logs,
+      (SELECT COUNT(*) FROM notifications) AS notifications,
+      (SELECT COUNT(*) FROM enrollment_idempotency_keys) AS idempotency_keys`,
+    [],
+    client,
+  );
+
+  const counts: DemoDeletionCounts = {
+    customers: row?.customers ?? 0,
+    fixedGroups: row?.fixed_groups ?? 0,
+    fixedMemberships: row?.fixed_memberships ?? 0,
+    fixedDues: row?.fixed_dues ?? 0,
+    bidGroups: row?.bid_groups ?? 0,
+    bidMemberships: row?.bid_memberships ?? 0,
+    bidMonths: row?.bid_months ?? 0,
+    bidDues: row?.bid_dues ?? 0,
+    payments: row?.payments ?? 0,
+    receipts: row?.receipts ?? 0,
+    payouts: row?.payouts ?? 0,
+    kycDocuments: row?.kyc_documents ?? 0,
+    kycAuditLogs: row?.kyc_audit_logs ?? 0,
+    notifications: row?.notifications ?? 0,
+    idempotencyKeys: row?.idempotency_keys ?? 0,
+    localKycFiles: 0,
+    totalRecords: 0,
+  };
+  counts.totalRecords =
+    counts.customers +
+    counts.fixedGroups +
+    counts.fixedMemberships +
+    counts.fixedDues +
+    counts.bidGroups +
+    counts.bidMemberships +
+    counts.bidMonths +
+    counts.bidDues +
+    counts.payments +
+    counts.receipts +
+    counts.payouts +
+    counts.kycDocuments +
+    counts.kycAuditLogs +
+    counts.notifications +
+    counts.idempotencyKeys;
+  return counts;
+}
+
+/**
+ * Preview total removable operational records for the verified developer account.
+ */
+export async function previewWorkspaceDataReset(user: AuthUser | undefined): Promise<{
+  context: {
+    environment: string;
+    databaseName: string;
+    host: string;
+    markerVerified: boolean;
+    developerEmail: string;
+  };
+  counts: DemoDeletionCounts;
+  alreadyEmpty: boolean;
+}> {
+  const ctx = assertVerifiedDeveloperWorkspaceAccess(user);
+  const counts = await queryWorkspaceCounts();
+  return {
+    context: { ...ctx, developerEmail: DEVELOPER_ADMIN_EMAIL },
+    counts,
+    alreadyEmpty: counts.totalRecords === 0,
+  };
+}
+
+/**
+ * Deletes all operational chit/customer/payment/KYC records exclusively for akshayahemraj28@gmail.com
+ * while preserving users, user_roles, company_settings, reference seeds, and audit_logs.
+ */
+export async function executeWorkspaceDataReset(params: {
+  user: AuthUser | undefined;
+  confirmationPhrase: string;
+  ipAddress?: string | null;
+}): Promise<{
+  deleted: boolean;
+  alreadyEmpty: boolean;
+  message: string;
+  deletedCounts: DemoDeletionCounts;
+  preserved: {
+    adminUsers: number;
+    auditLogs: number;
+    settingsPreserved: boolean;
+  };
+  context: {
+    environment: string;
+    databaseName: string;
+  };
+}> {
+  const ctx = assertVerifiedDeveloperWorkspaceAccess(params.user);
+  if (params.confirmationPhrase !== REQUIRED_WORKSPACE_DELETE_PHRASE) {
+    throw new DemoResetGuardError(
+      `Invalid confirmation phrase. Type exactly "${REQUIRED_WORKSPACE_DELETE_PHRASE}" to confirm.`,
+      400,
+    );
+  }
+
+  let storagePaths: string[] = [];
+
+  const outcome = await runPgTransaction(async (client) => {
+    const beforeCounts = await queryWorkspaceCounts(client);
+    if (beforeCounts.totalRecords === 0) {
+      await recordAuditLog(
+        {
+          user: params.user,
+          action: 'WORKSPACE_DATA_BULK_RESET_SKIPPED_EMPTY',
+          entityType: 'workspace_dataset',
+          details: {
+            environment: ctx.environment,
+            databaseName: ctx.databaseName,
+            developerEmail: params.user!.email,
+          },
+          ipAddress: params.ipAddress,
+        },
+        client,
+      );
+      const preserved = await pgQueryOne<{ users_cnt: number; audit_cnt: number }>(
+        `SELECT (SELECT COUNT(*) FROM users) AS users_cnt, (SELECT COUNT(*) FROM audit_logs) AS audit_cnt`,
+        [],
+        client,
+      );
+      return {
+        deleted: false,
+        alreadyEmpty: true,
+        message: 'No operational records remain to delete.',
+        deletedCounts: beforeCounts,
+        preserved: {
+          adminUsers: preserved?.users_cnt ?? 0,
+          auditLogs: preserved?.audit_cnt ?? 0,
+          settingsPreserved: true,
+        },
+        context: { environment: ctx.environment, databaseName: ctx.databaseName },
+      };
+    }
+
+    const docRows = await pgQuery<{ storage_path: string | null }>(
+      `SELECT storage_path FROM customer_documents WHERE storage_path IS NOT NULL`,
+      [],
+      client,
+    );
+    storagePaths = docRows.map((r) => r.storage_path || '').filter(Boolean);
+
+    await pgExecute(`DELETE FROM receipts`, [], client);
+    await pgExecute(`DELETE FROM payments`, [], client);
+    await pgExecute(`DELETE FROM payouts`, [], client);
+    await pgExecute(`DELETE FROM member_dues`, [], client);
+    await pgExecute(`DELETE FROM bid_month`, [], client);
+    await pgExecute(`DELETE FROM bid_members`, [], client);
+    await pgExecute(`DELETE FROM bid_group`, [], client);
+    await pgExecute(`DELETE FROM fixed_dues`, [], client);
+    await pgExecute(`DELETE FROM fixed_customers`, [], client);
+    await pgExecute(`DELETE FROM fixed_groups`, [], client);
+    await pgExecute(`DELETE FROM enrollment_idempotency_keys`, [], client);
+    await pgExecute(`DELETE FROM notifications`, [], client);
+    await pgExecute(`DELETE FROM kyc_audit_logs`, [], client);
+    await pgExecute(`DELETE FROM customer_documents`, [], client);
+    await pgExecute(`DELETE FROM customers`, [], client);
+
+    await recordAuditLog(
+      {
+        user: params.user,
+        action: 'WORKSPACE_DATA_BULK_DELETED',
+        entityType: 'workspace_dataset',
+        details: {
+          developerEmail: params.user!.email,
+          roleName: params.user!.roleName,
+          environment: ctx.environment,
+          databaseName: ctx.databaseName,
+          deletedCounts: beforeCounts,
+          status: 'SUCCESS',
+        },
+        ipAddress: params.ipAddress,
+      },
+      client,
+    );
+
+    const preserved = await pgQueryOne<{ users_cnt: number; audit_cnt: number }>(
+      `SELECT (SELECT COUNT(*) FROM users) AS users_cnt, (SELECT COUNT(*) FROM audit_logs) AS audit_cnt`,
+      [],
+      client,
+    );
+
+    return {
+      deleted: true,
+      alreadyEmpty: false,
+      message: 'All operational records have been successfully deleted.',
+      deletedCounts: beforeCounts,
+      preserved: {
+        adminUsers: preserved?.users_cnt ?? 0,
+        auditLogs: preserved?.audit_cnt ?? 0,
+        settingsPreserved: true,
+      },
+      context: { environment: ctx.environment, databaseName: ctx.databaseName },
+    };
+  });
+
+  if (outcome.deleted && storagePaths.length > 0) {
+    for (const sp of storagePaths) {
+      await deletePrivateKycFile(sp).catch(() => {});
+    }
   }
 
   return outcome;

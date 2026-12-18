@@ -574,5 +574,57 @@ describe('Phase 6B/Showcase Role-Based Admin, Developer Bulk Reset & Individual 
     expect(adminPageContent).toContain("hasPermission('demo.reset')");
     expect(adminPageContent).toContain('Delete All Demo Data');
     expect(adminPageContent).toContain('DELETE ALL DEMO DATA');
+    expect(adminPageContent).toContain('Delete All Data');
+    expect(adminPageContent).toContain('DELETE ALL DATA');
+  });
+
+  it('allows only akshayahemraj28@gmail.com to bulk delete workspace data while restricting client_admin to 403', async () => {
+    await seedRolesAndBothAdmins();
+    await seedIsolatedDemoRecords();
+
+    const clientLogin = await apiReq(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: CLIENT_ADMIN_EMAIL, password: CLIENT_SYNTHETIC_PASS }),
+    });
+    expect(clientLogin.status).toBe(200);
+    const clientCookie = clientLogin.setCookie?.split(';')[0] ?? '';
+
+    const clientPreview = await apiReq(baseUrl, '/api/admin/workspace-reset/preview', {
+      cookie: clientCookie,
+    });
+    expect(clientPreview.status).toBe(403);
+
+    const clientExec = await apiReq(baseUrl, '/api/admin/workspace-reset/execute', {
+      method: 'POST',
+      cookie: clientCookie,
+      body: JSON.stringify({ confirmationPhrase: 'DELETE ALL DATA' }),
+    });
+    expect(clientExec.status).toBe(403);
+
+    const devLogin = await apiReq(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: DEVELOPER_ADMIN_EMAIL, password: DEV_SYNTHETIC_PASS }),
+    });
+    expect(devLogin.status).toBe(200);
+    const devCookie = devLogin.setCookie?.split(';')[0] ?? '';
+
+    const devPreview = await apiReq(baseUrl, '/api/admin/workspace-reset/preview', {
+      cookie: devCookie,
+    });
+    expect(devPreview.status).toBe(200);
+    expect(devPreview.body.counts.customers).toBe(2);
+
+    const devExec = await apiReq(baseUrl, '/api/admin/workspace-reset/execute', {
+      method: 'POST',
+      cookie: devCookie,
+      body: JSON.stringify({ confirmationPhrase: 'DELETE ALL DATA' }),
+    });
+    expect(devExec.status).toBe(200);
+    expect(devExec.body.deleted).toBe(true);
+
+    const remainingCusts = await pgQuery<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM customers');
+    const remainingUsers = await pgQuery<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM users');
+    expect(remainingCusts[0].cnt).toBe(0);
+    expect(remainingUsers[0].cnt).toBe(2);
   });
 });

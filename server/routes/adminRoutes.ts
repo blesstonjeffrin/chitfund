@@ -12,7 +12,9 @@ import {
 import {
   DemoResetGuardError,
   executeDemoDataReset,
+  executeWorkspaceDataReset,
   previewDemoDataReset,
+  previewWorkspaceDataReset,
 } from '../services/demoResetService';
 import type { PermissionKey } from '../../shared/types';
 
@@ -517,6 +519,69 @@ adminRouter.post(
       }
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Bulk demonstration data deletion failed.',
+      });
+    }
+  },
+);
+
+// --- Developer-Only Full Workspace Data Reset ---
+adminRouter.get(
+  '/workspace-reset/preview',
+  requireAuth,
+  requireDeveloperAdmin,
+  requirePermission('demo.reset'),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const preview = await previewWorkspaceDataReset(req.user);
+      res.json(preview);
+    } catch (err) {
+      if (err instanceof DemoResetGuardError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to inspect workspace data counts.',
+      });
+    }
+  },
+);
+
+adminRouter.post(
+  '/workspace-reset/execute',
+  requireAuth,
+  requireDeveloperAdmin,
+  requirePermission('demo.reset'),
+  async (req: AuthenticatedRequest, res) => {
+    const schema = z.object({
+      confirmationPhrase: z.string().min(1),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Confirmation phrase is required.' });
+      return;
+    }
+
+    try {
+      const result = await executeWorkspaceDataReset({
+        user: req.user,
+        confirmationPhrase: parsed.data.confirmationPhrase,
+        ipAddress: req.ip,
+      });
+      res.json(result);
+    } catch (err) {
+      if (err instanceof DemoResetGuardError) {
+        await recordAuditLog({
+          user: req.user,
+          action: 'WORKSPACE_DATA_BULK_RESET_REFUSED',
+          entityType: 'workspace_dataset',
+          details: { reason: err.message, statusCode: err.statusCode },
+          ipAddress: req.ip,
+        }).catch(() => {});
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Bulk workspace data deletion failed.',
       });
     }
   },
