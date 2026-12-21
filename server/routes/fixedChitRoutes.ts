@@ -10,7 +10,7 @@ import {
   runPgTransaction,
 } from '../db/postgres';
 import {
-  addMonthsIsoDate,
+  computeMonthlyDueDate15th,
   generateFixedRegistrationPreview,
   validateSeriesMultiplierConsistency,
 } from '../../shared/fixedChitEngine';
@@ -179,7 +179,7 @@ fixedChitRouter.get('/preview', requireAuth, requirePermission('fixed_chit.view'
     const preview = generateFixedRegistrationPreview(seriesCode, withdrawalMonth, scheduleDb);
     const datedSchedule = preview.schedule.map((row) => ({
       ...row,
-      dueDate: addMonthsIsoDate(startDate, row.monthNumber - 1),
+      dueDate: computeMonthlyDueDate15th(startDate, row.monthNumber),
     }));
     res.json({ preview: { ...preview, schedule: datedSchedule } });
   } catch (err) {
@@ -374,7 +374,7 @@ fixedChitRouter.post(
         );
 
         for (const row of preview.schedule) {
-          const dueDate = addMonthsIsoDate(group.start_date, row.monthNumber - 1);
+          const dueDate = computeMonthlyDueDate15th(group.start_date, row.monthNumber);
           await client.query(
             `INSERT INTO fixed_dues (
               fixed_customer_id, customer_id, series_code, month_number, due_date,

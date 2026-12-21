@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { billingContact } from '@shared/billing';
+import { formatDateDDMMYYYY } from '@shared/businessDate';
 import { formatINR } from '@shared/money';
 import { isTamil, t } from './language';
 import { localTablePdf } from './localPdf';
@@ -15,7 +16,7 @@ export interface BillDetails {
     amount_paise: number; payment_date: string; receipt_number?: string | null; payment_method: string }[];
 }
 
-const date = (iso: string) => iso.slice(0, 10).split('-').reverse().join('/');
+const date = (iso: string) => formatDateDDMMYYYY(iso);
 const status = (d: ScheduledDue) => t(d.balance_paise <= 0 ? 'Paid' : d.amount_paid_paise ? 'Partially Paid' : 'Unpaid');
 const money = (n: number) => formatINR(n).replace('\u20b9', 'INR ');
 const sum = (rows: ScheduledDue[]) => rows.reduce((s,d) => s + d.amount_paid_paise, 0);

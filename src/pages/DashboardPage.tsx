@@ -16,6 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { kycStatusBadge } from '@/components/kyc/CustomerKycSection';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '@shared/businessDate';
 import { api } from '@/lib/api';
 import {
   Badge,
@@ -482,7 +483,7 @@ export function DashboardPage({
                       {p.customer_name}
                     </div>
                     <div className="text-[11px] text-[#758195]">
-                      {p.payment_code} · {p.chit_category} M{p.month_number} · {p.payment_date}
+                      {p.payment_code} · {p.chit_category} M{p.month_number} · {formatDateDDMMYYYY(p.payment_date)}
                     </div>
                   </div>
                   <div className="text-right shrink-0">
@@ -522,7 +523,7 @@ export function DashboardPage({
                         {a.customer_name}
                       </div>
                       <div className="text-[11px] text-[#758195] truncate">
-                        {a.group_name} {tr("· Month")} {a.month_number} {tr("· Due")} {a.due_date}
+                        {a.group_name} {tr("· Month")} {a.month_number} {tr("· Due")} {formatDateDDMMYYYY(a.due_date)}
                       </div>
                     </div>
                   </div>
@@ -550,7 +551,7 @@ export function DashboardPage({
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[#182230] truncate">{po.customer_name}</div>
                     <div className="text-[11px] text-[#758195]">
-                      {tr("Series")} {po.series_code} {tr("· Month")} {po.withdrawal_month} ({po.expected_payout_date})
+                      {tr("Series")} {po.series_code} {tr("· Month")} {po.withdrawal_month} ({formatDateDDMMYYYY(po.expected_payout_date)})
                     </div>
                   </div>
                   <div className="text-xs font-bold text-[#14243A] tabular-nums shrink-0">
@@ -598,7 +599,7 @@ export function DashboardPage({
                     </div>
                   </div>
                   <span className="text-[10px] text-[#758195] shrink-0">
-                    {act.created_at.slice(0, 16)}
+                    {formatDateTimeDDMMYYYY(act.created_at)}
                   </span>
                 </div>
               ))}

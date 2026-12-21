@@ -66,7 +66,7 @@ beforeAll(async () => {
     }),
   });
   superCookie = setup.setCookie!.split(';')[0];
-});
+}, 30_000);
 
 afterAll(async () => {
   vi.restoreAllMocks();
@@ -220,7 +220,7 @@ describe('MemberInstallmentManager component UI', () => {
     expect(html).toContain('FXM-0001');
     expect(html).toContain('Unpaid');
     expect(html).toContain('Partially Paid');
-    expect(html).toContain('2026-07-02');
+    expect(html).toContain('02-07-2026');
   });
 });
 

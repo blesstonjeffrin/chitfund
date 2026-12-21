@@ -9,12 +9,15 @@ import {
   Eye,
   FileText,
   Fingerprint,
+  Flame,
   History,
   Image as ImageIcon,
   ShieldCheck,
   Trash2,
   UploadCloud,
 } from 'lucide-react';
+import { formatDateTimeDDMMYYYY } from '@shared/businessDate';
+import { extractAddressFromGasBillFile } from '@/lib/gasBillExtractor';
 import { api, isApiPreviewMode } from '@/lib/api';
 import {
   Badge,
@@ -56,6 +59,8 @@ export interface CustomerKycSummaryResponse {
     id: number;
     customerCode: string;
     fullName: string;
+    address?: string;
+    pinCode?: string | null;
     kycStatus: CustomerKycStatus;
     identityMode: KycIdentityMode;
     alternativeIdType: string | null;
@@ -63,6 +68,7 @@ export interface CustomerKycSummaryResponse {
     consentAt: string | null;
   };
   aadhaar: SimpleKycItemSummary;
+  gasBill?: SimpleKycItemSummary;
   pan: SimpleKycItemSummary;
   evaluation: KycEvaluationResult;
   categories: KycDocumentCategory[];
@@ -158,8 +164,7 @@ function formatFileSize(bytes: number): string {
 }
 
 function formatDateTime(value: string | null | undefined): string {
-  if (!value) return tr('Not Available');
-  return value.replace('T', ' ').slice(0, 16);
+  return formatDateTimeDDMMYYYY(value, tr('Not Available'));
 }
 
 function uploadFileWithProgress(
@@ -220,20 +225,29 @@ export function CustomerKycSection({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [maxFileBytes, setMaxFileBytes] = useState(KYC_MAX_FILE_SIZE_BYTES);
 
-  // Independent status update controls for Aadhaar and PAN
+  // Independent status update controls for Aadhaar, Gas Cylinder Bill, and PAN
   const [aadhaarDraftStatus, setAadhaarDraftStatus] = useState<SimpleKycStatus>('NOT_SUBMITTED');
   const [aadhaarRejectReason, setAadhaarRejectReason] = useState('');
   const [aadhaarIdInput, setAadhaarIdInput] = useState('');
   const [savingAadhaar, setSavingAadhaar] = useState(false);
+
+  const [gasDraftStatus, setGasDraftStatus] = useState<SimpleKycStatus>('NOT_SUBMITTED');
+  const [gasRejectReason, setGasRejectReason] = useState('');
+  const [gasIdInput, setGasIdInput] = useState('');
+  const [savingGas, setSavingGas] = useState(false);
 
   const [panDraftStatus, setPanDraftStatus] = useState<SimpleKycStatus>('NOT_SUBMITTED');
   const [panRejectReason, setPanRejectReason] = useState('');
   const [panIdInput, setPanIdInput] = useState('');
   const [savingPan, setSavingPan] = useState(false);
 
-  // Upload Modal state (clean per-document upload for Aadhaar or PAN)
-  const [uploadTarget, setUploadTarget] = useState<'AADHAAR_FRONT' | 'PAN_CARD' | null>(null);
+  // Upload Modal state (Aadhaar Card, Gas Cylinder Bill, or optional PAN Card)
+  const [uploadTarget, setUploadTarget] = useState<'AADHAAR_FRONT' | 'GAS_CYLINDER_BILL' | 'PAN_CARD' | null>(null);
   const [uploadIdNumber, setUploadIdNumber] = useState('');
+  const [billAddressInput, setBillAddressInput] = useState('');
+  const [billPinInput, setBillPinInput] = useState('');
+  const [extractingBillAddress, setExtractingBillAddress] = useState(false);
+  const [billExtractionNote, setBillExtractionNote] = useState<string | null>(null);
   const [consentChecked, setConsentChecked] = useState(true);
   const [queuedFile, setQueuedFile] = useState<File | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
@@ -270,6 +284,8 @@ export function CustomerKycSection({
       setData(summary);
       setAadhaarDraftStatus(summary.aadhaar?.status || 'NOT_SUBMITTED');
       setAadhaarRejectReason(summary.aadhaar?.rejectionReason || '');
+      setGasDraftStatus(summary.gasBill?.status || 'NOT_SUBMITTED');
+      setGasRejectReason(summary.gasBill?.rejectionReason || '');
       setPanDraftStatus(summary.pan?.status || 'NOT_SUBMITTED');
       setPanRejectReason(summary.pan?.rejectionReason || '');
       setMaxFileBytes(catRes.maxFileSizeBytes || KYC_MAX_FILE_SIZE_BYTES);
@@ -291,15 +307,32 @@ export function CustomerKycSection({
     };
   }, [previewDoc?.signedUrl]);
 
-  const handleSaveSimpleStatus = async (category: 'AADHAAR' | 'PAN') => {
+  const handleSaveSimpleStatus = async (category: 'AADHAAR' | 'GAS_BILL' | 'PAN') => {
     setError(null);
     setSuccessMsg(null);
-    const isAadhaar = category === 'AADHAAR';
-    const status = isAadhaar ? aadhaarDraftStatus : panDraftStatus;
-    const rejectionReason = isAadhaar ? aadhaarRejectReason : panRejectReason;
-    const idNumber = isAadhaar ? aadhaarIdInput : panIdInput;
+    const status =
+      category === 'AADHAAR'
+        ? aadhaarDraftStatus
+        : category === 'GAS_BILL'
+          ? gasDraftStatus
+          : panDraftStatus;
+    const rejectionReason =
+      category === 'AADHAAR'
+        ? aadhaarRejectReason
+        : category === 'GAS_BILL'
+          ? gasRejectReason
+          : panRejectReason;
+    const idNumber =
+      category === 'AADHAAR' ? aadhaarIdInput : category === 'GAS_BILL' ? gasIdInput : panIdInput;
+    const categoryLabel =
+      category === 'AADHAAR'
+        ? tr('Aadhaar Card')
+        : category === 'GAS_BILL'
+          ? tr('Gas Cylinder Bill')
+          : tr('PAN Card');
 
-    if (isAadhaar) setSavingAadhaar(true);
+    if (category === 'AADHAAR') setSavingAadhaar(true);
+    else if (category === 'GAS_BILL') setSavingGas(true);
     else setSavingPan(true);
 
     try {
@@ -313,22 +346,23 @@ export function CustomerKycSection({
         },
       );
       setData(updated);
-      if (isAadhaar) setAadhaarIdInput('');
+      if (category === 'AADHAAR') setAadhaarIdInput('');
+      else if (category === 'GAS_BILL') setGasIdInput('');
       else setPanIdInput('');
-      setSuccessMsg(
-        `${isAadhaar ? tr('Aadhaar Card') : tr('PAN Card')} ${tr('KYC status updated successfully.')}`,
-      );
+      setSuccessMsg(`${categoryLabel} ${tr('KYC status updated successfully.')}`);
       onStatusChanged?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : tr('Failed to update KYC status'));
     } finally {
-      if (isAadhaar) setSavingAadhaar(false);
+      if (category === 'AADHAAR') setSavingAadhaar(false);
+      else if (category === 'GAS_BILL') setSavingGas(false);
       else setSavingPan(false);
     }
   };
 
   const validateAndQueueFile = (file: File) => {
     setUploadError(null);
+    setBillExtractionNote(null);
     if (!KYC_ALLOWED_MIME_TYPES.includes(file.type as (typeof KYC_ALLOWED_MIME_TYPES)[number])) {
       setUploadError(tr('Invalid file format. Only JPG, JPEG, PNG, and PDF files are permitted.'));
       return;
@@ -340,6 +374,28 @@ export function CustomerKycSection({
       return;
     }
     setQueuedFile(file);
+
+    if (uploadTarget === 'GAS_CYLINDER_BILL') {
+      setExtractingBillAddress(true);
+      void extractAddressFromGasBillFile(file)
+        .then((res) => {
+          if (res.parsed?.address) {
+            setBillAddressInput(res.parsed.address);
+            if (res.parsed.pinCode) setBillPinInput(res.parsed.pinCode);
+            setBillExtractionNote(tr('Address extracted automatically from Gas Cylinder Bill.'));
+          } else {
+            setBillExtractionNote(
+              tr('Could not detect a clear address from this scan automatically; enter or review below if needed.'),
+            );
+          }
+        })
+        .catch(() => {
+          setBillExtractionNote(
+            tr('Unable to auto-read text from this file; enter or review the bill address below.'),
+          );
+        })
+        .finally(() => setExtractingBillAddress(false));
+    }
   };
 
   const handleUploadSubmit = async () => {
@@ -363,14 +419,29 @@ export function CustomerKycSection({
       if (uploadIdNumber.trim()) {
         formData.append('idNumber', uploadIdNumber.trim());
       }
+      if (uploadTarget === 'GAS_CYLINDER_BILL' && billAddressInput.trim()) {
+        formData.append('extractedAddress', billAddressInput.trim());
+        if (billPinInput.trim()) {
+          formData.append('extractedPinCode', billPinInput.trim());
+        }
+      }
 
-      await uploadFileWithProgress(customerId, formData, setUploadProgress);
+      const uploadOutcome = (await uploadFileWithProgress(customerId, formData, setUploadProgress)) as {
+        updatedAddress?: string | null;
+      };
       setQueuedFile(null);
       setUploadIdNumber('');
+      setBillAddressInput('');
+      setBillPinInput('');
+      setBillExtractionNote(null);
       setUploadProgress(null);
       setUploadTarget(null);
       if (fileInputRef.current) fileInputRef.current.value = '';
-      setSuccessMsg(tr('Document uploaded to private storage and marked Pending Verification.'));
+      setSuccessMsg(
+        uploadOutcome?.updatedAddress
+          ? tr('Document uploaded and customer address automatically updated from Gas Cylinder Bill.')
+          : tr('Document uploaded to private storage and marked Pending Verification.'),
+      );
       await loadKyc();
       onStatusChanged?.();
     } catch (err) {
@@ -386,7 +457,12 @@ export function CustomerKycSection({
       const res = await api.post<{ signedUrl: string; expiresAt: string; fileType: string }>(
         `/api/kyc/documents/${doc.id}/signed-url`,
       );
-      const label = doc.document_type === 'PAN_CARD' ? tr('PAN Card') : tr('Aadhaar Card');
+      const label =
+        doc.document_type === 'PAN_CARD'
+          ? tr('PAN Card')
+          : doc.document_type === 'GAS_CYLINDER_BILL'
+            ? tr('Gas Cylinder Bill')
+            : tr('Aadhaar Card');
       let previewUrl = res.signedUrl;
       if (import.meta.env.DEV && isApiPreviewMode()) {
         const file = await fetch(previewUrl, {
@@ -432,13 +508,24 @@ export function CustomerKycSection({
   if (!data) return <ErrorBanner message={error || tr('Unable to load KYC')} onRetry={loadKyc} />;
 
   const { aadhaar, pan, evaluation, auditLogs } = data;
+  const gasBill: SimpleKycItemSummary = data.gasBill || {
+    status: 'NOT_SUBMITTED',
+    maskedNumber: null,
+    rejectionReason: null,
+    updatedAt: null,
+    verifiedByName: null,
+    documentAvailable: false,
+    document: null,
+  };
   const canManage = hasPermission('customers.manage');
   const canVerify = hasPermission('kyc.verify');
 
   const renderKycCard = (params: {
-    key: 'AADHAAR' | 'PAN';
+    key: 'AADHAAR' | 'GAS_BILL' | 'PAN';
     title: string;
     subtitle: string;
+    requirementLabel: string;
+    isOptional?: boolean;
     item: SimpleKycItemSummary;
     draftStatus: SimpleKycStatus;
     setDraftStatus: (s: SimpleKycStatus) => void;
@@ -448,10 +535,11 @@ export function CustomerKycSection({
     setIdInput: (v: string) => void;
     idPlaceholder: string;
     saving: boolean;
-    docTypeCode: 'AADHAAR_FRONT' | 'PAN_CARD';
+    docTypeCode: 'AADHAAR_FRONT' | 'GAS_CYLINDER_BILL' | 'PAN_CARD';
   }) => {
     const doc = params.item.document;
-    const CardIcon = params.key === 'AADHAAR' ? Fingerprint : CreditCard;
+    const CardIcon =
+      params.key === 'AADHAAR' ? Fingerprint : params.key === 'GAS_BILL' ? Flame : CreditCard;
     return (
       <div className="border border-[#E2E8F0] rounded-lg p-4 bg-white flex flex-col justify-between gap-3.5">
         <div className="space-y-3">
@@ -461,7 +549,12 @@ export function CustomerKycSection({
                 <CardIcon className="w-4 h-4" />
               </div>
               <div>
-                <h4 className="text-sm font-bold text-[#14243A]">{params.title}</h4>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <h4 className="text-sm font-bold text-[#14243A]">{params.title}</h4>
+                  <Badge tone={params.isOptional ? 'neutral' : 'info'}>
+                    {params.requirementLabel}
+                  </Badge>
+                </div>
                 <p className="text-[11px] text-[#758195]">{params.subtitle}</p>
               </div>
             </div>
@@ -474,7 +567,9 @@ export function CustomerKycSection({
               <span>
                 {params.key === 'AADHAAR'
                   ? tr('Aadhaar verification has not been submitted.')
-                  : tr('PAN verification has not been submitted.')}
+                  : params.key === 'GAS_BILL'
+                    ? tr('Gas Cylinder Bill has not been uploaded.')
+                    : tr('PAN verification is optional and has not been submitted.')}
               </span>
             </div>
           )}
@@ -572,6 +667,9 @@ export function CustomerKycSection({
                   setUploadTarget(params.docTypeCode);
                   setQueuedFile(null);
                   setUploadIdNumber('');
+                  setBillAddressInput(params.docTypeCode === 'GAS_CYLINDER_BILL' ? data.customer.address || '' : '');
+                  setBillPinInput(params.docTypeCode === 'GAS_CYLINDER_BILL' ? data.customer.pinCode || '' : '');
+                  setBillExtractionNote(null);
                   setUploadError(null);
                 }}
               >
@@ -651,19 +749,20 @@ export function CustomerKycSection({
             </div>
             <p className="text-[11px] text-[#758195] mt-0.5">
               {evaluation.overallStatus === 'NOT_SUBMITTED'
-                ? tr('Aadhaar/PAN verification has not been submitted.')
-                : tr('Required KYC Documents: Aadhaar Card & PAN Card · Masked numbers & private storage protected.')}
+                ? tr('Aadhaar Card & Gas Cylinder Bill verification has not been submitted.')
+                : tr('Mandatory KYC: Aadhaar Card & Gas Cylinder Bill (auto-fills address) · PAN Card is optional.')}
             </p>
           </div>
         </div>
       </div>
 
-      {/* ONLY Aadhaar Card & PAN Card */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Aadhaar Card (Mandatory), Gas Cylinder Bill (Mandatory), PAN Card (Optional) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {renderKycCard({
           key: 'AADHAAR',
           title: tr('Aadhaar Card'),
-          subtitle: tr('Primary Identity & Address Proof'),
+          subtitle: tr('Primary Identity Proof'),
+          requirementLabel: tr('Mandatory'),
           item: aadhaar,
           draftStatus: aadhaarDraftStatus,
           setDraftStatus: setAadhaarDraftStatus,
@@ -677,9 +776,28 @@ export function CustomerKycSection({
         })}
 
         {renderKycCard({
+          key: 'GAS_BILL',
+          title: tr('Gas Cylinder Bill'),
+          subtitle: tr('Address Proof & Auto-Fill'),
+          requirementLabel: tr('Mandatory'),
+          item: gasBill,
+          draftStatus: gasDraftStatus,
+          setDraftStatus: setGasDraftStatus,
+          rejectReason: gasRejectReason,
+          setRejectReason: setGasRejectReason,
+          idInput: gasIdInput,
+          setIdInput: setGasIdInput,
+          idPlaceholder: tr('Consumer / Bill Ref (Optional)'),
+          saving: savingGas,
+          docTypeCode: 'GAS_CYLINDER_BILL',
+        })}
+
+        {renderKycCard({
           key: 'PAN',
           title: tr('PAN Card'),
-          subtitle: tr('Permanent Account Number Verification'),
+          subtitle: tr('Permanent Account Number'),
+          requirementLabel: tr('Optional'),
+          isOptional: true,
           item: pan,
           draftStatus: panDraftStatus,
           setDraftStatus: setPanDraftStatus,
@@ -716,7 +834,7 @@ export function CustomerKycSection({
                     <span className="font-semibold text-[#14243A]">
                       {log.action.replace(/_/g, ' ')}
                     </span>
-                    <span className="text-[10px] text-[#758195]">{log.created_at.slice(0, 16)}</span>
+                    <span className="text-[10px] text-[#758195]">{formatDateTimeDDMMYYYY(log.created_at)}</span>
                   </div>
                   <p className="text-[11px] text-[#475569] mt-0.5">{log.description}</p>
                   <div className="text-[10px] text-[#758195] mt-0.5">
@@ -735,8 +853,10 @@ export function CustomerKycSection({
         onClose={() => setUploadTarget(null)}
         title={
           uploadTarget === 'PAN_CARD'
-            ? tr('Upload PAN Card Document')
-            : tr('Upload Aadhaar Card Document')
+            ? tr('Upload PAN Card Document (Optional)')
+            : uploadTarget === 'GAS_CYLINDER_BILL'
+              ? tr('Upload Gas Cylinder Bill (Mandatory)')
+              : tr('Upload Aadhaar Card Document (Mandatory)')
         }
         subtitle={tr('Files are stored securely in private storage. Never exposed publicly.')}
         size="md"
@@ -747,14 +867,18 @@ export function CustomerKycSection({
             label={
               uploadTarget === 'PAN_CARD'
                 ? tr('PAN Number (Optional, Auto-Masked)')
-                : tr('Aadhaar Number (Optional, Auto-Masked)')
+                : uploadTarget === 'GAS_CYLINDER_BILL'
+                  ? tr('LPG Consumer / Bill Number (Optional, Auto-Masked)')
+                  : tr('Aadhaar Number (Optional, Auto-Masked)')
             }
             value={uploadIdNumber}
             onChange={(e) => setUploadIdNumber(e.target.value)}
             placeholder={
               uploadTarget === 'PAN_CARD'
                 ? tr('e.g. ABCDE1234F (stored as ABXXX1234F)')
-                : tr('12 digits (stored as XXXX-XXXX-1234)')
+                : uploadTarget === 'GAS_CYLINDER_BILL'
+                  ? tr('Optional consumer number or cash memo ID')
+                  : tr('12 digits (stored as XXXX-XXXX-1234)')
             }
           />
 
@@ -791,6 +915,32 @@ export function CustomerKycSection({
               </div>
             )}
           </div>
+
+          {uploadTarget === 'GAS_CYLINDER_BILL' && (
+            <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#14243A]">
+                <span>{tr('Address from Gas Cylinder Bill (Auto-fills Customer Profile)')}</span>
+                {extractingBillAddress && (
+                  <span className="text-[11px] text-[#3676B8]">{tr('Reading bill...')}</span>
+                )}
+              </div>
+              {billExtractionNote && (
+                <p className="text-[11px] text-[#475569]">{billExtractionNote}</p>
+              )}
+              <InputField
+                label={tr('Detected Residential Address')}
+                value={billAddressInput}
+                onChange={(e) => setBillAddressInput(e.target.value)}
+                placeholder={tr('Auto-filled once you select the Gas Cylinder Bill')}
+              />
+              <InputField
+                label={tr('Detected PIN Code (Optional)')}
+                value={billPinInput}
+                onChange={(e) => setBillPinInput(e.target.value)}
+                placeholder={tr('e.g. 600018')}
+              />
+            </div>
+          )}
 
           {uploadProgress !== null && (
             <div className="space-y-1">

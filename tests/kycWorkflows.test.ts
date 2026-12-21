@@ -3,9 +3,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   DEFAULT_KYC_CATEGORIES,
   evaluateCustomerKycStatus,
+  extractAddressFromGasBillText,
   maskAadhaarNumber,
   maskPanNumber,
 } from '@shared/kycEngine';
+import { formatDateDDMMYYYY } from '@shared/businessDate';
+import { computeMonthlyDueDate15th } from '@shared/fixedChitEngine';
 import { resetMockKycStorageForTests } from '../server/services/kycStorageService';
 import {
   assertIsolatedTestDatabase,
@@ -21,10 +24,12 @@ let superCookie = '';
 let secondAdminCookie = '';
 let customerId = 0;
 
-// Minimal valid magic-byte buffers for JPEG, PNG, and PDF
+// Minimal valid magic-byte buffers for JPEG, PNG, and PDF (with readable gas bill text stream)
 const VALID_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
 const VALID_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]);
-const VALID_PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF');
+const VALID_PDF = Buffer.from(
+  '%PDF-1.4\n1 0 obj\n<<>>\nendobj\n2 0 obj\n<< /Length 120 >>\nstream\nBT\n(INDANE GAS CYLINDER BILL) Tj\n(Address: 42 Anna Salai, Tambaram, Chennai - 600045) Tj\nET\nendstream\nendobj\ntrailer\n<<>>\n%%EOF',
+);
 
 async function jsonReq(pathname: string, options: RequestInit & { cookie?: string } = {}) {
   const { cookie, ...init } = options;
@@ -134,7 +139,7 @@ describe('KYC Pure Engine & Masking Unit Rules', () => {
     expect(() => maskPanNumber('INVALID')).toThrow();
   });
 
-  it('calculates KYC statuses accurately across Aadhaar mode and Alternative ID mode', () => {
+  it('calculates KYC statuses accurately with Aadhaar + Gas Cylinder Bill mandatory and PAN optional', () => {
     const categories = DEFAULT_KYC_CATEGORIES.map((c, idx) => ({ ...c, id: idx + 1 }));
 
     // 0 docs -> NOT_SUBMITTED
@@ -146,7 +151,7 @@ describe('KYC Pure Engine & Masking Unit Rules', () => {
       }).overallStatus,
     ).toBe('NOT_SUBMITTED');
 
-    // 1 doc -> INCOMPLETE
+    // 1 doc (Aadhaar only) -> INCOMPLETE with GAS_CYLINDER_BILL pending (PAN is optional)
     const inc = evaluateCustomerKycStatus({
       identityMode: 'AADHAAR_AND_PAN',
       categories,
@@ -156,37 +161,54 @@ describe('KYC Pure Engine & Masking Unit Rules', () => {
     });
     expect(inc.overallStatus).toBe('INCOMPLETE');
     expect(inc.completionPercentage).toBe(50);
-    expect(inc.pendingDocuments).toEqual(['PAN_CARD']);
+    expect(inc.pendingDocuments).toEqual(['GAS_CYLINDER_BILL']);
 
+    // Aadhaar + Gas Cylinder Bill approved -> VERIFIED even without PAN Card
     const verified = evaluateCustomerKycStatus({
       identityMode: 'AADHAAR_AND_PAN',
       categories,
       currentDocuments: [
         { documentType: 'AADHAAR_FRONT', verificationStatus: 'APPROVED', uploadStatus: 'SUBMITTED' },
-        { documentType: 'PAN_CARD', verificationStatus: 'APPROVED', uploadStatus: 'SUBMITTED' },
+        { documentType: 'GAS_CYLINDER_BILL', verificationStatus: 'APPROVED', uploadStatus: 'SUBMITTED' },
       ],
     });
     expect(verified.overallStatus).toBe('VERIFIED');
     expect(verified.completionPercentage).toBe(100);
+    expect(verified.pendingDocuments).toEqual([]);
 
-    // Alternative ID mode: Passport + PAN approved -> VERIFIED without Aadhaar
+    // Alternative ID mode: Passport + Gas Cylinder Bill approved -> VERIFIED without Aadhaar or PAN
     const altVerified = evaluateCustomerKycStatus({
       identityMode: 'ALTERNATIVE_ID_AND_PAN',
       alternativeIdType: 'PASSPORT',
       categories,
       currentDocuments: [
         { documentType: 'PASSPORT', verificationStatus: 'APPROVED', uploadStatus: 'SUBMITTED' },
-        { documentType: 'PAN_CARD', verificationStatus: 'APPROVED', uploadStatus: 'SUBMITTED' },
+        { documentType: 'GAS_CYLINDER_BILL', verificationStatus: 'APPROVED', uploadStatus: 'SUBMITTED' },
       ],
     });
     expect(altVerified.overallStatus).toBe('VERIFIED');
     expect(altVerified.completionPercentage).toBe(100);
+  });
+
+  it('formats dates as DD-MM-YYYY, schedules due dates on 15th, and extracts gas bill addresses', () => {
+    expect(formatDateDDMMYYYY('2026-12-01')).toBe('01-12-2026');
+    expect(formatDateDDMMYYYY('2026-12-15T10:30:00Z')).toBe('15-12-2026');
+    expect(computeMonthlyDueDate15th('2026-12-01', 1)).toBe('2026-12-15');
+    expect(computeMonthlyDueDate15th('2026-12-01', 2)).toBe('2027-01-15');
+
+    const extracted = extractAddressFromGasBillText(
+      'INDANE GAS\nConsumer No: 12345\nAddress: 42 Anna Salai, Tambaram, Chennai - 600045\nAmount Rs. 905.00',
+    );
+    expect(extracted).not.toBeNull();
+    expect(extracted?.address).toContain('42 Anna Salai');
+    expect(extracted?.pinCode).toBe('600045');
   });
 });
 
 describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Security', () => {
   let aadhaarFrontId = 0;
   let aadhaarBackId = 0;
+  let gasBillDocId = 0;
   let panDocId = 0;
 
   it('rejects unauthenticated uploads, missing consent, invalid file signatures, and oversized files', async () => {
@@ -240,7 +262,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     expect(oversized.body.error).toMatch(/exceeds maximum/i);
   });
 
-  it('uploads Aadhaar Front (JPEG), Aadhaar Back (PNG), and PAN (PDF) into private storage with status tracking', async () => {
+  it('uploads Aadhaar Front (JPEG), Aadhaar Back (PNG), and Gas Cylinder Bill (PDF) and auto-fills address', async () => {
     const fRes = await uploadDoc({
       custId: customerId,
       cookie: superCookie,
@@ -266,6 +288,20 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     aadhaarBackId = bRes.body.documentId;
     expect(bRes.body.evaluation.overallStatus).toBe('INCOMPLETE');
 
+    const gRes = await uploadDoc({
+      custId: customerId,
+      cookie: superCookie,
+      documentType: 'GAS_CYLINDER_BILL',
+      fileName: 'gas_bill.pdf',
+      mimeType: 'application/pdf',
+      buffer: VALID_PDF,
+    });
+    expect(gRes.status).toBe(201);
+    gasBillDocId = gRes.body.documentId;
+    expect(gRes.body.evaluation.overallStatus).toBe('PENDING_VERIFICATION');
+    expect(gRes.body.updatedAddress).toContain('42 Anna Salai');
+
+    // Upload optional PAN Card too (masks ID strictly)
     const pRes = await uploadDoc({
       custId: customerId,
       cookie: superCookie,
@@ -277,12 +313,13 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     });
     expect(pRes.status).toBe(201);
     panDocId = pRes.body.documentId;
-    expect(pRes.body.evaluation.overallStatus).toBe('PENDING_VERIFICATION');
 
-    // Verify metadata never leaks storage_path or raw Aadhaar/PAN
+    // Verify metadata never leaks storage_path or raw Aadhaar/PAN, and address auto-filled
     const kycInfo = await jsonReq(`/api/kyc/customers/${customerId}`, { cookie: superCookie });
     expect(kycInfo.status).toBe(200);
-    expect(kycInfo.body.documents).toHaveLength(3);
+    expect(kycInfo.body.documents).toHaveLength(4);
+    expect(kycInfo.body.customer.address).toContain('42 Anna Salai');
+    expect(kycInfo.body.customer.pinCode).toBe('600045');
     for (const d of kycInfo.body.documents) {
       expect(d.storage_path).toBeUndefined();
     }
@@ -292,13 +329,13 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
 
   it('enforces short-lived signed URLs and blocks unauthorized/cross-admin file retrieval', async () => {
     // Direct file retrieval without signed token blocked
-    const noToken = await fetch(`${baseUrl}/api/kyc/documents/${panDocId}/file`, {
+    const noToken = await fetch(`${baseUrl}/api/kyc/documents/${gasBillDocId}/file`, {
       headers: { Cookie: superCookie },
     });
     expect(noToken.status).toBe(403);
 
     // Generate short-lived signed URL for Super Admin
-    const signedRes = await jsonReq(`/api/kyc/documents/${panDocId}/signed-url`, {
+    const signedRes = await jsonReq(`/api/kyc/documents/${gasBillDocId}/signed-url`, {
       method: 'POST',
       cookie: superCookie,
     });
@@ -326,7 +363,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     expect(fetchedBuf.equals(VALID_PDF)).toBe(true);
   });
 
-  it('handles Under Review, Rejection with reason, Re-upload versioning, Approval, and Verification RBAC', async () => {
+  it('handles Under Review, Rejection with reason, Re-upload versioning, Approval without PAN, and Verification RBAC', async () => {
     // 1. Mark Aadhaar Front as UNDER_REVIEW -> customer KYC becomes UNDER_REVIEW
     const reviewRes = await jsonReq(`/api/kyc/documents/${aadhaarFrontId}/review`, {
       method: 'POST',
@@ -380,7 +417,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     expect(backVersions[0].version_number).toBe(2);
     expect(backVersions[1].version_number).toBe(1);
 
-    // 5. Approve all 3 documents -> customer KYC becomes VERIFIED
+    // 5. Approve Aadhaar Front, Aadhaar Back, and Gas Cylinder Bill -> VERIFIED even with PAN pending!
     await jsonReq(`/api/kyc/documents/${aadhaarFrontId}/review`, {
       method: 'POST',
       cookie: superCookie,
@@ -391,7 +428,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
       cookie: superCookie,
       body: JSON.stringify({ decision: 'APPROVED' }),
     });
-    const finalApprove = await jsonReq(`/api/kyc/documents/${panDocId}/review`, {
+    const finalApprove = await jsonReq(`/api/kyc/documents/${gasBillDocId}/review`, {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({ decision: 'APPROVED' }),
@@ -401,7 +438,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     expect(finalApprove.body.evaluation.completionPercentage).toBe(100);
 
     // 6. Approved documents cannot be deleted
-    const delApproved = await jsonReq(`/api/kyc/documents/${panDocId}`, {
+    const delApproved = await jsonReq(`/api/kyc/documents/${gasBillDocId}`, {
       method: 'DELETE',
       cookie: superCookie,
     });

@@ -282,15 +282,15 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
     });
     expect((await tryPayout('2026-07-05')).status).toBe(400);
     expect((await tryPayout('2027-01-05')).status).toBe(400);
-    vi.spyOn(clock, 'businessNow').mockReturnValue({ date: '2027-01-05', time: '09:30' });
-    expect((await tryPayout('2026-12-31')).status).toBe(400);
-    expect((await tryPayout('2027-01-06')).status).toBe(400);
+    vi.spyOn(clock, 'businessNow').mockReturnValue({ date: '2027-01-15', time: '09:30' });
+    expect((await tryPayout('2027-01-14')).status).toBe(400);
+    expect((await tryPayout('2027-01-16')).status).toBe(400);
     // 6. Disburse Fixed Payout & prevent duplicate payout
     const payout1 = await req(`/api/fixed-chit/memberships/${reg1.body.membership.id}/payout`, {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
-        payoutDate: '2027-01-05',
+        payoutDate: '2027-01-15',
         paymentMethod: 'BANK_TRANSFER',
         transactionRef: 'NEFT-OUT-1',
       }),
@@ -301,7 +301,7 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
-        payoutDate: '2027-01-06',
+        payoutDate: '2027-01-15',
         paymentMethod: 'BANK_TRANSFER',
       }),
     });

@@ -185,7 +185,7 @@ describe('Phase 6B.5 & 6B.6 PostgreSQL Financial Concurrency, Dashboards & Repor
         method: 'POST',
         cookie: superCookie,
         body: JSON.stringify({
-          payoutDate: '2026-08-05',
+          payoutDate: '2026-08-15',
           paymentMethod: 'BANK_TRANSFER',
           transactionRef: 'CONC-PO-1',
         }),
@@ -194,7 +194,7 @@ describe('Phase 6B.5 & 6B.6 PostgreSQL Financial Concurrency, Dashboards & Repor
         method: 'POST',
         cookie: superCookie,
         body: JSON.stringify({
-          payoutDate: '2026-08-05',
+          payoutDate: '2026-08-15',
           paymentMethod: 'BANK_TRANSFER',
           transactionRef: 'CONC-PO-2',
         }),

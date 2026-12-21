@@ -52,7 +52,7 @@ describe('Phase 6B.1 PostgreSQL Foundation & Test Isolation', () => {
     expect(status.fixedScheduleCount).toBe(80);
     expect(status.bidSchemeCount).toBe(4);
     expect(status.bidStandardScheduleCount).toBe(10);
-    expect(status.kycCategoriesCount).toBe(8);
+    expect(status.kycCategoriesCount).toBe(9);
     expect(status.companySettingsCount).toBe(1);
   });
 

@@ -1,5 +1,7 @@
 import { CustomerMonthlyPayments, type ScheduledDue } from '@/components/CustomerMonthlyPayments';
 import { PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
+import { formatDateDDMMYYYY } from '@shared/businessDate';
+import { extractAddressFromGasBillFile } from '@/lib/gasBillExtractor';
 import { t as tr } from '@/lib/language';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -299,6 +301,9 @@ export function CustomersPage({
   const [form, setForm] = useState(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [billFillBusy, setBillFillBusy] = useState(false);
+  const [billFillNotice, setBillFillNotice] = useState<string | null>(null);
+  const billFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   // Selected customer profile state
   const [selectedId, setSelectedId] = useState<number | null>(initialCustomerId || null);
@@ -407,6 +412,7 @@ export function CustomersPage({
     setNewlyCreatedCustomerId(null);
     setForm(EMPTY_FORM);
     setFormError(null);
+    setBillFillNotice(null);
     setModalOpen(true);
   };
 
@@ -960,7 +966,7 @@ export function CustomersPage({
                         <div className="text-xs text-[#758195] font-medium">{tr('Customer Status')}</div>
                         <div className="mt-1.5">{statusBadge(c.status)}</div>
                         <div className="text-[11px] text-[#758195] mt-1">
-                          {tr('Joined')}: {c.registration_date}
+                          {tr('Joined')}: {formatDateDDMMYYYY(c.registration_date)}
                         </div>
                       </div>
                       <div className="w-10 h-10 rounded-lg bg-[#16865C]/10 text-[#16865C] flex items-center justify-center shrink-0">
@@ -1179,7 +1185,9 @@ export function CustomersPage({
                         <CalendarDays className="w-3.5 h-3.5" />
                         <span>{tr('Date of Birth')}</span>
                       </span>
-                      <span className="text-[#182230]">{displayOrNotProvided(c.date_of_birth)}</span>
+                      <span className="text-[#182230]">
+                        {c.date_of_birth ? formatDateDDMMYYYY(c.date_of_birth) : tr('Not Provided')}
+                      </span>
                     </div>
                     <div className="flex items-center justify-between py-1.5 border-b border-[#F1F5F9]">
                       <span className="text-[#758195]">{tr('Gender')}</span>
@@ -1191,7 +1199,7 @@ export function CustomersPage({
                     </div>
                     <div className="flex items-center justify-between py-1.5">
                       <span className="text-[#758195]">{tr('Registration Date')}</span>
-                      <span className="text-[#182230]">{c.registration_date}</span>
+                      <span className="text-[#182230]">{formatDateDDMMYYYY(c.registration_date)}</span>
                     </div>
                   </div>
 
@@ -1309,7 +1317,7 @@ export function CustomersPage({
             {profileSection === 'kyc' && (
               <Card
                 title={tr('KYC Documents')}
-                subtitle={tr('Aadhaar Card and PAN Card verification')}
+                subtitle={tr('Aadhaar Card & Gas Cylinder Bill mandatory (PAN Card optional)')}
                 action={<ShieldCheck className="w-4 h-4 text-[#3676B8]" />}
               >
                 <CustomerKycSection
@@ -1420,7 +1428,7 @@ export function CustomersPage({
                                       </div>
                                     </td>
                                     <td className="px-3 py-2.5 tabular-nums">
-                                      {fm.joined_date || fm.registration_date}
+                                      {formatDateDDMMYYYY(fm.joined_date || fm.registration_date)}
                                     </td>
                                     <td className="px-3 py-2.5">
                                       {statusBadge(fm.group_status || fm.membership_status)}
@@ -1526,7 +1534,7 @@ export function CustomersPage({
                                         {bm.has_won ? ` · ${tr('Won M')}${bm.won_month}` : ''}
                                       </div>
                                     </td>
-                                    <td className="px-3 py-2.5 tabular-nums">{bm.joined_date}</td>
+                                    <td className="px-3 py-2.5 tabular-nums">{formatDateDDMMYYYY(bm.joined_date)}</td>
                                     <td className="px-3 py-2.5">
                                       {statusBadge(bm.group_status || bm.status)}
                                     </td>
@@ -1683,7 +1691,7 @@ export function CustomersPage({
                               'Method',
                             ],
                             filteredPaymentRows.map((r) => [
-                              r.date,
+                              formatDateDDMMYYYY(r.date),
                               r.groupName,
                               r.chitCategory,
                               `Month ${r.monthNumber}`,
@@ -1778,7 +1786,7 @@ export function CustomersPage({
                           key: 'date',
                           header: tr('Date'),
                           sortValue: (r) => r.date,
-                          render: (r) => <span className="tabular-nums">{r.date}</span>,
+                          render: (r) => <span className="tabular-nums">{formatDateDDMMYYYY(r.date)}</span>,
                         },
                         {
                           key: 'group',
@@ -2015,7 +2023,7 @@ export function CustomersPage({
         {regStep === 'kyc' && newlyCreatedCustomerId ? (
           <div className="space-y-4">
             <div className="p-3 rounded-lg bg-[#16865C]/10 border border-[#16865C]/25 text-xs text-[#16865C] font-medium">
-              {tr('Customer saved. You can update Aadhaar & PAN KYC now or later from the customer profile.')}
+              {tr('Customer saved. Upload Aadhaar Card & Gas Cylinder Bill (PAN Card optional) now or later from the customer profile.')}
             </div>
             <CustomerKycSection
               customerId={newlyCreatedCustomerId}
@@ -2113,6 +2121,58 @@ export function CustomersPage({
                 <option value="CLOSED">{tr('Closed')}</option>
                 <option value="BLACKLISTED">{tr('Blacklisted')}</option>
               </SelectField>
+            </div>
+
+            <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#14243A]">
+                  {tr('Auto-fill Address from Gas Cylinder Bill')}
+                </span>
+                <input
+                  ref={billFileInputRef}
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setBillFillBusy(true);
+                    setBillFillNotice(null);
+                    void extractAddressFromGasBillFile(f)
+                      .then((res) => {
+                        if (res.parsed?.address) {
+                          setForm((prev) => ({
+                            ...prev,
+                            address: res.parsed!.address,
+                            pinCode: res.parsed!.pinCode || prev.pinCode,
+                          }));
+                          setBillFillNotice(tr('Address auto-filled from Gas Cylinder Bill.'));
+                        } else {
+                          setBillFillNotice(tr('No address could be extracted automatically from that bill. Please verify or enter manually.'));
+                        }
+                      })
+                      .catch(() => {
+                        setBillFillNotice(tr('Could not read text from the Gas Cylinder Bill file.'));
+                      })
+                      .finally(() => {
+                        setBillFillBusy(false);
+                        if (billFileInputRef.current) billFileInputRef.current.value = '';
+                      });
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  loading={billFillBusy}
+                  onClick={() => billFileInputRef.current?.click()}
+                >
+                  {tr('Read Gas Cylinder Bill')}
+                </Button>
+              </div>
+              {billFillNotice && (
+                <p className="text-[11px] text-[#475569]">{billFillNotice}</p>
+              )}
             </div>
 
             <InputField

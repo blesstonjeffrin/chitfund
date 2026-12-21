@@ -1,4 +1,4 @@
-import { businessNow } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { BillButton } from '@/components/BillButton';
 import { receiptPayload } from '@/lib/installmentReceipt';
 import { PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
@@ -266,7 +266,7 @@ export function PaymentsPage({ onViewReceipt }: { onViewReceipt?: (receiptId: nu
         </select>
       ),
     },
-    { key: 'due', header: tr("Due date"), sortValue: (r) => r.due_date, render: (r) => r.due_date },
+    { key: 'due', header: tr("Due date"), sortValue: (r) => r.due_date, render: (r) => formatDateDDMMYYYY(r.due_date) },
     {
       key: 'bal',
       header: tr("Balance due"),
@@ -308,7 +308,7 @@ export function PaymentsPage({ onViewReceipt }: { onViewReceipt?: (receiptId: nu
         </div>
       ),
     },
-    { key: 'date', header: tr("Date"), sortValue: (r) => r.payment_date, render: (r) => r.payment_date },
+    { key: 'date', header: tr("Date"), sortValue: (r) => r.payment_date, render: (r) => formatDateDDMMYYYY(r.payment_date) },
     {
       key: 'method',
       header: tr("Method"),
@@ -686,7 +686,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
           { key: 'num', header: tr('Receipt #'), render: (r) => <span className="font-semibold text-[#14243A]">{r.receipt_number}</span> },
           { key: 'cust', header: tr("Customer"), render: (r) => `${r.customer_name} (${r.customer_code})` },
           { key: 'grp', header: tr("Chit Group"), render: (r) => `${r.group_name} (${r.chit_category} M${r.month_number})` },
-          { key: 'date', header: tr("Date"), render: (r) => r.issued_date },
+          { key: 'date', header: tr("Date"), render: (r) => formatDateDDMMYYYY(r.issued_date) },
           { key: 'method', header: tr("Method"), render: (r) => tr(r.payment_method.replace('_', ' ')) },
           {
             key: 'amt',
@@ -764,7 +764,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
                     {tr(detail.receipt.payment_status === 'REVERSED' ? 'Reversed receipt' : 'Payment Receipt')}
                   </div>
                   <div className="text-sm font-bold mt-0.5">{detail.receipt.receipt_number}</div>
-                  <div className="text-[11px] text-white/80">{tr("Date:")} {detail.receipt.issued_date}</div>
+                  <div className="text-[11px] text-white/80">{tr("Date:")} {formatDateDDMMYYYY(detail.receipt.issued_date)}</div>
                 </div>
               </div>
 
@@ -850,7 +850,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
                   <tbody>{detail.history?.map(row => (
                     <tr key={row.receipt_number ?? row.month_number} className="border-b border-slate-200">
                       <td className="py-2">{row.month_number}</td><td>{row.payment_status === 'UNPAID' ? <strong className="text-red-700">{tr('Unpaid')}</strong> : row.receipt_number || tr('Not billed')}</td>
-                      <td>{row.payment_date || '—'}</td><td>{tr(row.payment_method?.replaceAll('_', ' ') || '—')}</td>
+                      <td>{row.payment_date ? formatDateDDMMYYYY(row.payment_date) : '—'}</td><td>{tr(row.payment_method?.replaceAll('_', ' ') || '—')}</td>
                       <td>{row.payment_status === 'REVERSED' ? tr("Reversed") : row.amount_paise == null ? '—' : <CurrencyText paise={row.amount_paise} />}</td>
                     </tr>
                   ))}</tbody>

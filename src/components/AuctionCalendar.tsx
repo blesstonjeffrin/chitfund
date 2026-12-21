@@ -1,6 +1,7 @@
 import { t as tr } from '@/lib/language';
 import React, { useEffect, useState } from 'react';
 import { CalendarDays } from 'lucide-react';
+import { formatDateDDMMYYYY } from '@shared/businessDate';
 import { api } from '@/lib/api';
 import { Button, ErrorBanner, Tabs } from '@/components/ui/Primitives';
 
@@ -56,7 +57,7 @@ export function AuctionCalendar({ today, onOpen, disabled }: {
           {lists[filter].map((r) => (
             <div key={r.id} className="flex flex-wrap items-center justify-between py-2 gap-2">
               <span>{r.group_name} {tr("· Month")} {r.month_number}</span>
-              <span className="ml-auto">{r.auction_date} {r.auction_time && r.auction_time + ' IST'}</span>
+              <span className="ml-auto">{formatDateDDMMYYYY(r.auction_date)} {r.auction_time && r.auction_time + ' IST'}</span>
               <Button variant="secondary" size="sm" disabled={disabled} onClick={(e) => {
                 e.currentTarget.closest('details')?.removeAttribute('open');
                 onOpen(r.bid_group_id, r.month_number);

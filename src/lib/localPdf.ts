@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { formatDateDDMMYYYY } from '@shared/businessDate';
 import { formatINR } from '@shared/money';
 import { t } from './language';
 import type { CustomerExportPayload, ReceiptPdfPayload } from './pdfGenerator';
@@ -85,7 +86,7 @@ export function localReceipt(d: ReceiptPdfPayload, save = true) {
   const due = d.history.reduce((sum, r) => sum + (r.payment_status === 'UNPAID' ? r.amount_paise ?? 0 : 0), 0);
   const status = bill ? 'Monthly bill' : d.status === 'REVERSED' ? 'Reversed receipt' : 'Payment Receipt';
   return localTablePdf(d.receiptNumber, t(status) + ' · ' + d.receiptNumber, [
-    d.companyName, d.companyAddress, [d.companyPhone, d.companyEmail, d.issuedDate].filter(Boolean).join(' · '),
+    d.companyName, d.companyAddress, [d.companyPhone, d.companyEmail, formatDateDDMMYYYY(d.issuedDate)].filter(Boolean).join(' · '),
     [d.customerName, d.customerCode, d.customerMobile].join(' · '),
     [d.groupName, t(d.chitCategory === 'FIXED' ? 'Fixed Chit' : 'Bid Chit'), t('Month') + ' ' + d.monthNumber].join(' · '),
     [t('Amount'), formatINR(d.amountPaise), t(d.paymentMethod.replaceAll('_', ' ')), d.transactionRef].filter(Boolean).join(' · '),
@@ -93,7 +94,7 @@ export function localReceipt(d: ReceiptPdfPayload, save = true) {
     t('Remaining months') + ' ' + d.remainingMonths,
     d.footerNote, t('Payment history') + ' · 1 – ' + d.monthNumber,
   ], ['Month','Status','Receipt #','Date','Method','Amount'].map(t), d.history.map(r => [
-    String(r.month_number), t(r.payment_status === 'UNPAID' ? 'Unpaid' : r.payment_status === 'REVERSED' ? 'Reversed' : r.payment_status === 'NOT_BILLED' ? 'Not billed' : 'Paid'), r.receipt_number || '-', r.payment_date || '—',
+    String(r.month_number), t(r.payment_status === 'UNPAID' ? 'Unpaid' : r.payment_status === 'REVERSED' ? 'Reversed' : r.payment_status === 'NOT_BILLED' ? 'Not billed' : 'Paid'), r.receipt_number || '-', r.payment_date ? formatDateDDMMYYYY(r.payment_date) : '—',
     t(r.payment_method?.replaceAll('_',' ') || '—'), r.payment_status === 'REVERSED' ? t('Reversed') :
       r.amount_paise == null ? '—' : formatINR(r.amount_paise),
   ]), false, save);
@@ -103,7 +104,7 @@ export function localCustomerPdf(data: CustomerExportPayload) {
   const c = data.customer;
   const rows: string[][] = [
     ...(data.payments || []).map((p) => [
-      p.payment_date,
+      formatDateDDMMYYYY(p.payment_date),
       p.payment_code,
       `${p.group_name || p.chit_category} (${p.chit_category})`,
       `M${p.month_number}`,

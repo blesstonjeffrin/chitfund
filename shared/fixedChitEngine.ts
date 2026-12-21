@@ -189,3 +189,11 @@ export function addMonthsIsoDate(startDateIso: string, monthsToAdd: number): str
 
   return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
 }
+
+/**
+ * Monthly chit installment due dates fall on the 15th of each schedule month.
+ */
+export function computeMonthlyDueDate15th(startDateIso: string, monthNumber: number): string {
+  const targetMonthIso = addMonthsIsoDate(startDateIso, monthNumber - 1);
+  return `${targetMonthIso.slice(0, 7)}-15`;
+}

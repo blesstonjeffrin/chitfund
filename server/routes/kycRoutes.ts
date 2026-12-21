@@ -27,6 +27,7 @@ import {
   saveUploadedCustomerDocument,
   updateSimpleCustomerKycStatus,
 } from '../services/kycService';
+import { extractAddressFromGasBillPdfBuffer } from '../services/gasBillParser';
 
 export const kycRouter = Router();
 
@@ -230,7 +231,7 @@ kycRouter.patch(
   async (req: AuthenticatedRequest, res) => {
     const customerId = Number(req.params.customerId);
     const schema = z.object({
-      documentCategory: z.enum(['AADHAAR', 'PAN']),
+      documentCategory: z.enum(['AADHAAR', 'GAS_BILL', 'PAN']),
       status: z.enum(['NOT_SUBMITTED', 'PENDING_VERIFICATION', 'VERIFIED', 'REJECTED']),
       rejectionReason: z.string().max(500).optional().nullable(),
       idNumber: z.string().max(40).optional().nullable(),
@@ -291,6 +292,8 @@ kycRouter.post(
     const consentRecorded =
       req.body.consentGiven === 'true' || req.body.consentGiven === true || req.body.consentGiven === '1';
     const rawIdNumber = req.body.idNumber ? String(req.body.idNumber) : null;
+    const rawExtractedAddress = req.body.extractedAddress ? String(req.body.extractedAddress).trim() : '';
+    const rawExtractedPin = req.body.extractedPinCode ? String(req.body.extractedPinCode).trim() : '';
 
     if (!consentRecorded) {
       res.status(400).json({
@@ -314,6 +317,16 @@ kycRouter.post(
       );
       const maskedIdNumber = maskOptionalIdForDocument(documentType, rawIdNumber);
 
+      let resolvedBillAddress = rawExtractedAddress || null;
+      let resolvedBillPin = rawExtractedPin || null;
+      if (documentType === 'GAS_CYLINDER_BILL' && !resolvedBillAddress && verifiedMime === 'application/pdf') {
+        const parsedPdf = extractAddressFromGasBillPdfBuffer(req.file.buffer);
+        if (parsedPdf?.address) {
+          resolvedBillAddress = parsedPdf.address;
+          resolvedBillPin = resolvedBillPin || parsedPdf.pinCode || null;
+        }
+      }
+
       uploadedStoragePath = await savePrivateKycFile({
         customerId,
         documentType,
@@ -330,6 +343,8 @@ kycRouter.post(
         fileSize: req.file.size,
         maskedIdNumber,
         consentRecorded,
+        extractedAddress: resolvedBillAddress,
+        extractedPinCode: resolvedBillPin,
         user: req.user!,
         ipAddress: req.ip,
       });

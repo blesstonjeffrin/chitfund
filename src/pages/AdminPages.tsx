@@ -1,5 +1,6 @@
 import { changeLanguage, useLanguage } from '@/lib/language';
 import { t as tr } from '@/lib/language';
+import { formatDateTimeDDMMYYYY } from '@shared/businessDate';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -149,7 +150,7 @@ export function NotificationsPage() {
                       {!n.is_read && <Badge tone="info">{tr("New")}</Badge>}
                     </div>
                     <p className="text-xs text-[#475569] mt-1">{n.message}</p>
-                    <p className="text-[10px] text-[#758195] mt-1">{n.created_at}</p>
+                    <p className="text-[10px] text-[#758195] mt-1">{formatDateTimeDDMMYYYY(n.created_at)}</p>
                   </div>
                 </div>
                 {!n.is_read && (
@@ -498,7 +499,7 @@ interface SettingsPayload {
   address: string;
   phone: string;
   email: string;
-  date_format: 'DD/MM/YYYY' | 'YYYY-MM-DD' | 'DD-MMM-YYYY';
+  date_format: 'DD-MM-YYYY' | 'DD/MM/YYYY' | 'YYYY-MM-DD' | 'DD-MMM-YYYY';
   receipt_prefix: string;
   receipt_footer_note: string;
   default_member_count: number;
@@ -854,6 +855,7 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
                 value={settings.date_format}
                 onChange={(e) => setSettings({ ...settings, date_format: e.target.value as SettingsPayload['date_format'] })}
               >
+                <option value="DD-MM-YYYY">DD-MM-YYYY</option>
                 <option value="DD/MM/YYYY">DD/MM/YYYY</option>
                 <option value="YYYY-MM-DD">YYYY-MM-DD</option>
                 <option value="DD-MMM-YYYY">DD-MMM-YYYY</option>
@@ -1138,7 +1140,7 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
               rows={auditLogs}
               keyExtractor={(r) => r.id}
               columns={[
-                { key: 'time', header: tr("Timestamp"), render: (r) => r.created_at },
+                { key: 'time', header: tr("Timestamp"), render: (r) => formatDateTimeDDMMYYYY(r.created_at) },
                 { key: 'user', header: tr("User"), render: (r) => r.username || 'SYSTEM' },
                 { key: 'action', header: tr("Action"), render: (r) => <Badge tone="navy">{r.action}</Badge> },
                 { key: 'entity', header: tr("Entity"), render: (r) => `${r.entity_type}${r.entity_id ? ` #${r.entity_id}` : ''}` },

@@ -2,7 +2,7 @@ import { BillButton } from '@/components/BillButton';
 import { PaymentStatusFilter, type PaymentFilter, matchesPaymentStatus } from '@/components/PaymentStatusFilter';
 import { getInstallmentReceipt } from '@/lib/installmentReceipt';
 import { t as tr } from '@/lib/language';
-import { businessNow } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { buildInstallmentWhatsAppLink, isDemoContactMobile } from '@shared/reminders';
 import { formatINR } from '@shared/money';
 import React, { useMemo, useState } from 'react';
@@ -398,11 +398,11 @@ export function MemberInstallmentManager({
                   }`}
             </div>
             <div className="text-[11px] text-[#758195]">
-              {tr('Registered')}: {info.registrationDate}
+              {tr('Registered')}: {formatDateDDMMYYYY(info.registrationDate)}
             </div>
             {info.payoutStatus === 'PAID' && (
               <div className="text-[11px] text-[#16865C] font-medium mt-0.5">
-                {tr('Payout Paid')} {info.payoutDate ? `(${info.payoutDate})` : ''}
+                {tr('Payout Paid')} {info.payoutDate ? `(${formatDateDDMMYYYY(info.payoutDate)})` : ''}
               </div>
             )}
           </div>
@@ -696,7 +696,7 @@ export function MemberInstallmentManager({
                       </td>
 
                       {/* 2. Due Date */}
-                      <td className="px-3.5 py-3 tabular-nums text-[#182230]">{due.due_date}</td>
+                      <td className="px-3.5 py-3 tabular-nums text-[#182230]">{formatDateDDMMYYYY(due.due_date)}</td>
 
                       {/* 3. Installment Amount */}
                       <td className="px-3.5 py-3 text-right tabular-nums font-bold text-[#182230]">
@@ -738,7 +738,7 @@ export function MemberInstallmentManager({
 
                       {/* 7. Payment Date */}
                       <td className="px-3.5 py-3 tabular-nums text-[#475569]">
-                        {due.paid_date || '—'}
+                        {due.paid_date ? formatDateDDMMYYYY(due.paid_date) : '—'}
                       </td>
 
                       {/* 8. Actions (Mark as Paid, WhatsApp, Prepare Draft, Download Receipt, Reverse) */}
@@ -874,7 +874,7 @@ export function MemberInstallmentManager({
               <div className="flex justify-between">
                 <span className="text-[#758195]">{tr('Installment')}:</span>
                 <span className="font-semibold">
-                  {tr('Month')} {confirmDue.month_number} ({confirmDue.due_date})
+                  {tr('Month')} {confirmDue.month_number} ({formatDateDDMMYYYY(confirmDue.due_date)})
                 </span>
               </div>
               <div className="flex justify-between">

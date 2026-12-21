@@ -19,6 +19,28 @@ import { getActorUserId, recordAuditLog } from '../security/auth';
 import { deletePrivateKycFile } from './kycStorageService';
 
 export async function loadKycCategories(client?: PoolClient): Promise<KycDocumentCategory[]> {
+  // Ensure Gas Cylinder Bill is active & mandatory and PAN Card is optional without needing new migrations.
+  await pgExecute(
+    `INSERT INTO kyc_document_categories (code, label, description, is_mandatory_by_default, is_alternative_id, is_active, sort_order)
+     VALUES ('GAS_CYLINDER_BILL', 'Gas Cylinder Bill', 'Mandatory LPG / gas cylinder bill used to verify and auto-fill residential address.', TRUE, FALSE, TRUE, 2)
+     ON CONFLICT (code) DO UPDATE
+     SET label = EXCLUDED.label,
+         is_mandatory_by_default = TRUE,
+         is_active = TRUE,
+         sort_order = 2`,
+    [],
+    client,
+  );
+  await pgExecute(
+    `UPDATE kyc_document_categories
+     SET is_mandatory_by_default = FALSE,
+         description = 'Optional Permanent Account Number (PAN) card.',
+         sort_order = 3
+     WHERE code = 'PAN_CARD' AND is_mandatory_by_default = TRUE`,
+    [],
+    client,
+  );
+
   const rows = await pgQuery<{
     id: number;
     code: string;
@@ -285,6 +307,8 @@ export async function getCustomerKycSummary(customerId: number, client?: PoolCli
     id: number;
     customer_code: string;
     full_name: string;
+    address: string;
+    pin_code: string | null;
     kyc_status: CustomerKycStatus;
     kyc_identity_mode: KycIdentityMode;
     kyc_alternative_id_type: string | null;
@@ -301,7 +325,7 @@ export async function getCustomerKycSummary(customerId: number, client?: PoolCli
     pan_updated_at: string | null;
     pan_verified_by_name: string | null;
   }>(
-    `SELECT c.id, c.customer_code, c.full_name, c.kyc_status, c.kyc_identity_mode,
+    `SELECT c.id, c.customer_code, c.full_name, c.address, c.pin_code, c.kyc_status, c.kyc_identity_mode,
             c.kyc_alternative_id_type, c.kyc_consent_given, c.kyc_consent_at,
             c.aadhaar_kyc_status, c.aadhaar_masked_number, c.aadhaar_rejection_reason,
             c.aadhaar_updated_at, ua.full_name as aadhaar_verified_by_name,
@@ -375,6 +399,7 @@ export async function getCustomerKycSummary(customerId: number, client?: PoolCli
   const evaluation = await recalculateAndSyncCustomerKyc(customerId, client);
 
   const aadhaarDoc = currentDocs.find((d) => d.document_type === 'AADHAAR_FRONT') || null;
+  const gasBillDoc = currentDocs.find((d) => d.document_type === 'GAS_CYLINDER_BILL') || null;
   const panDoc = currentDocs.find((d) => d.document_type === 'PAN_CARD') || null;
 
   return {
@@ -382,6 +407,8 @@ export async function getCustomerKycSummary(customerId: number, client?: PoolCli
       id: customer.id,
       customerCode: customer.customer_code,
       fullName: customer.full_name,
+      address: customer.address,
+      pinCode: customer.pin_code,
       kycStatus: evaluation.overallStatus,
       identityMode: customer.kyc_identity_mode,
       alternativeIdType: customer.kyc_alternative_id_type,
@@ -396,6 +423,15 @@ export async function getCustomerKycSummary(customerId: number, client?: PoolCli
       verifiedByName: customer.aadhaar_verified_by_name || aadhaarDoc?.verified_by_name || null,
       documentAvailable: Boolean(aadhaarDoc),
       document: aadhaarDoc,
+    },
+    gasBill: {
+      status: docVerificationToSimpleStatus(gasBillDoc?.verification_status),
+      maskedNumber: gasBillDoc?.masked_id_number || null,
+      rejectionReason: gasBillDoc?.rejection_reason || null,
+      updatedAt: gasBillDoc?.verified_at || gasBillDoc?.uploaded_at || null,
+      verifiedByName: gasBillDoc?.verified_by_name || null,
+      documentAvailable: Boolean(gasBillDoc),
+      document: gasBillDoc,
     },
     pan: {
       status: customer.pan_kyc_status || 'NOT_SUBMITTED',
@@ -423,6 +459,8 @@ export async function saveUploadedCustomerDocument(params: {
   fileSize: number;
   maskedIdNumber: string | null;
   consentRecorded: boolean;
+  extractedAddress?: string | null;
+  extractedPinCode?: string | null;
   user: AuthUser;
   ipAddress?: string | null;
 }) {
@@ -492,6 +530,37 @@ export async function saveUploadedCustomerDocument(params: {
     }
 
     await syncSimpleKycColumnsFromDocs(params.customerId, client);
+
+    let updatedAddress: string | null = null;
+    if (params.documentType === 'GAS_CYLINDER_BILL' && params.extractedAddress?.trim()) {
+      const cleanAddr = params.extractedAddress.trim().slice(0, 400);
+      const cleanPin =
+        params.extractedPinCode && /^\d{6}$/.test(params.extractedPinCode.trim())
+          ? params.extractedPinCode.trim()
+          : null;
+      await pgExecute(
+        `UPDATE customers
+         SET address = $1,
+             pin_code = COALESCE($2, pin_code),
+             updated_at = NOW()
+         WHERE id = $3`,
+        [cleanAddr, cleanPin, params.customerId],
+        client,
+      );
+      updatedAddress = cleanAddr;
+      await recordKycAudit(
+        {
+          customerId: params.customerId,
+          documentId: inserted.id,
+          user: params.user,
+          action: 'ADDRESS_AUTO_FILLED_FROM_GAS_BILL',
+          description: `Customer residential address updated automatically from uploaded Gas Cylinder Bill (${params.fileName}).`,
+          ipAddress: params.ipAddress,
+        },
+        client,
+      );
+    }
+
     const evaluation = await recalculateAndSyncCustomerKyc(params.customerId, client);
 
     await recordKycAudit(
@@ -508,7 +577,7 @@ export async function saveUploadedCustomerDocument(params: {
       client,
     );
 
-    return { documentId: inserted.id, evaluation };
+    return { documentId: inserted.id, evaluation, updatedAddress };
   });
 }
 
@@ -708,7 +777,7 @@ export async function reviewCustomerDocument(params: {
 
 export async function updateSimpleCustomerKycStatus(params: {
   customerId: number;
-  documentCategory: 'AADHAAR' | 'PAN';
+  documentCategory: 'AADHAAR' | 'GAS_BILL' | 'PAN';
   status: SimpleKycStatus;
   rejectionReason?: string | null;
   idNumber?: string | null;
@@ -728,7 +797,9 @@ export async function updateSimpleCustomerKycStatus(params: {
     const masked = params.idNumber?.trim()
       ? params.documentCategory === 'AADHAAR'
         ? maskAadhaarNumber(params.idNumber)
-        : maskPanNumber(params.idNumber)
+        : params.documentCategory === 'PAN'
+          ? maskPanNumber(params.idNumber)
+          : maskOptionalIdForDocument('GAS_CYLINDER_BILL', params.idNumber)
       : null;
 
     const actorId = getActorUserId(params.user);
@@ -773,6 +844,34 @@ export async function updateSimpleCustomerKycStatus(params: {
           client,
         );
       }
+    } else if (params.documentCategory === 'GAS_BILL') {
+      const existingGas = await pgQueryOne<{ id: number }>(
+        `SELECT id FROM customer_documents
+         WHERE customer_id = $1 AND document_type = 'GAS_CYLINDER_BILL'
+           AND is_current = TRUE AND upload_status != 'REMOVED'
+         LIMIT 1`,
+        [params.customerId],
+        client,
+      );
+      if (!existingGas && params.status !== 'NOT_SUBMITTED') {
+        throw new Error('Please upload the Gas Cylinder Bill document before updating its verification status.');
+      }
+      if (existingGas && params.status !== 'NOT_SUBMITTED') {
+        const docStatus = simpleStatusToDocVerification(params.status);
+        const stampVerifiedAt = docStatus === 'APPROVED' || docStatus === 'REJECTED';
+        await pgExecute(
+          `UPDATE customer_documents
+           SET verification_status = $1,
+               rejection_reason = $2,
+               verified_by = $3,
+               verified_at = CASE WHEN $6::boolean THEN NOW() ELSE verified_at END,
+               masked_id_number = COALESCE($4, masked_id_number),
+               updated_at = NOW()
+           WHERE id = $5`,
+          [docStatus, cleanReason, actorId, masked, existingGas.id, stampVerifiedAt],
+          client,
+        );
+      }
     } else {
       await pgExecute(
         `UPDATE customers
@@ -813,12 +912,19 @@ export async function updateSimpleCustomerKycStatus(params: {
 
     const evaluation = await recalculateAndSyncCustomerKyc(params.customerId, client);
 
+    const categoryLabel =
+      params.documentCategory === 'AADHAAR'
+        ? 'Aadhaar Card'
+        : params.documentCategory === 'GAS_BILL'
+          ? 'Gas Cylinder Bill'
+          : 'PAN Card';
+
     await recordKycAudit(
       {
         customerId: params.customerId,
         user: params.user,
         action: `KYC_${params.documentCategory}_${params.status}`,
-        description: `Updated ${params.documentCategory === 'AADHAAR' ? 'Aadhaar Card' : 'PAN Card'} KYC status to ${params.status.replace(/_/g, ' ')}${cleanReason ? ` (Reason: ${cleanReason})` : ''}. Overall KYC: ${evaluation.overallStatus}.`,
+        description: `Updated ${categoryLabel} KYC status to ${params.status.replace(/_/g, ' ')}${cleanReason ? ` (Reason: ${cleanReason})` : ''}. Overall KYC: ${evaluation.overallStatus}.`,
         ipAddress: params.ipAddress,
       },
       client,

@@ -10,6 +10,7 @@ import {
   LoadingState,
   SelectField,
 } from '@/components/ui/Primitives';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '@shared/businessDate';
 import { formatINR } from '@shared/money';
 import { downloadCsv, downloadReportPdf } from '@/lib/pdfGenerator';
 
@@ -101,6 +102,12 @@ export function ReportsPage() {
     if (key.endsWith('_paise') && typeof val === 'number') {
       return formatINR(val);
     }
+    if (key.endsWith('_at') && typeof val === 'string') {
+      return formatDateTimeDDMMYYYY(val);
+    }
+    if (/(?:^|_)(?:date|dob)$/i.test(key) && typeof val === 'string') {
+      return formatDateDDMMYYYY(val);
+    }
     if (key === 'is_reserved') return val ? tr("Reserved") : tr("Auction");
     return /status|method|category/.test(key) ? tr(String(val)) : String(val);
   };
@@ -120,9 +127,9 @@ export function ReportsPage() {
     : [];
 
   const filterSummaryText = [
-    specificDate && `${tr('Date')}=${specificDate}`,
-    dateFrom && `${tr('From')}=${dateFrom}`,
-    dateTo && `${tr('To')}=${dateTo}`,
+    specificDate && `${tr('Date')}=${formatDateDDMMYYYY(specificDate)}`,
+    dateFrom && `${tr('From')}=${formatDateDDMMYYYY(dateFrom)}`,
+    dateTo && `${tr('To')}=${formatDateDDMMYYYY(dateTo)}`,
     month && `${tr('Month')}=${month}`,
     year && `${tr('Year')}=${year}`,
     chitCategory !== 'ALL' && `${tr('Type')}=${chitCategory}`,
@@ -318,7 +325,7 @@ export function ReportsPage() {
       ) : data ? (
         <Card
           title={REPORT_TYPES.find((r) => r.id === reportType)?.label}
-          subtitle={`Generated ${new Date().toLocaleDateString('en-IN')} · ${
+          subtitle={`Generated ${formatDateDDMMYYYY(new Date())} · ${
             filterSummaryText || tr("All Records")
           }`}
           noPadding

@@ -13,7 +13,7 @@ import {
   toJsonString,
 } from '../db/postgres';
 import { calculateBidMonth } from '../../shared/bidChitEngine';
-import { addMonthsIsoDate } from '../../shared/fixedChitEngine';
+import { computeMonthlyDueDate15th } from '../../shared/fixedChitEngine';
 import type { RoundingPolicy } from '../../shared/money';
 import type { BidMethod, BidScheme, BidStandardScheduleRow } from '../../shared/types';
 import {
@@ -182,7 +182,7 @@ bidChitRouter.post(
 
       for (let m = 1; m <= scheme.durationMonths; m += 1) {
         const isReserved = m === 2 || m === scheme.durationMonths;
-        const dueDate = addMonthsIsoDate(d.startDate, m - 1);
+        const dueDate = computeMonthlyDueDate15th(d.startDate, m);
         await client.query(
           `INSERT INTO bid_month (
             bid_group_id, month_number, due_date, is_reserved, installment_paise, status

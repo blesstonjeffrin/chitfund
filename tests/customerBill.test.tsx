@@ -28,7 +28,7 @@ it('prints one customer bill with monthly totals and separate histories for repe
   const doc = createCustomerBill(details,rows,'2026-12',monthlyPayments(rows,'2026-12'));
   const first = String(doc.internal.pages[1]);
   const next = String(doc.internal.pages[2]);
-  for (const text of ['ALAIAMMAN CHIT FUND','9566085667','Varatharajapuram','01/12/2026','INR 8,000','INR 15,000','F1','F2','BID1']) {
+  for (const text of ['ALAIAMMAN CHIT FUND','9566085667','Varatharajapuram','01-12-2026','INR 8,000','INR 15,000','F1','F2','BID1']) {
     expect(first.includes(text), text).toBe(true);
   }
   expect(first.includes('INR 4,750')).toBe(false);

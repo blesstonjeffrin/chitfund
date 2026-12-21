@@ -2,6 +2,7 @@ import { isTamil } from './language';
 import { localCustomerPdf, localReceipt, localTablePdf } from './localPdf';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
+import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '@shared/businessDate';
 import { formatINR } from '@shared/money';
 
 export interface HistoryRow {
@@ -78,7 +79,7 @@ export function createReceiptDocument(data: ReceiptPdfPayload) {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
   doc.text(data.receiptNumber, pageWidth - 40, 56, { align: 'right' });
-  doc.text(`Date: ${data.issuedDate}`, pageWidth - 40, 70, { align: 'right' });
+  doc.text(`Date: ${formatDateDDMMYYYY(data.issuedDate)}`, pageWidth - 40, 70, { align: 'right' });
 
   // Customer & Chit Details Card
   doc.setTextColor(24, 34, 48);
@@ -170,7 +171,7 @@ export function createReceiptDocument(data: ReceiptPdfPayload) {
     headStyles: { fillColor: [36, 74, 115] }, styles: { fontSize: 9 },
     head: [['Month', 'Status', 'Receipt #', 'Date', 'Method', 'Amount']],
     body: data.history.map(row => [String(row.month_number), row.payment_status === 'UNPAID' ? 'Unpaid' : row.payment_status === 'REVERSED' ? 'Reversed' : row.payment_status === 'NOT_BILLED' ? 'Not billed' : 'Paid', row.receipt_number || '-',
-      row.payment_date || '-', row.payment_method?.replaceAll('_', ' ') || '-',
+      row.payment_date ? formatDateDDMMYYYY(row.payment_date) : '-', row.payment_method?.replaceAll('_', ' ') || '-',
       row.payment_status === 'REVERSED' ? 'Reversed' : row.amount_paise == null ? '-' : formatPdfInr(row.amount_paise)]),
   });
   const sigY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 38;
@@ -222,7 +223,7 @@ export function downloadReportPdf(params: {
   doc.text(params.title, pageWidth - 36, 28, { align: 'right' });
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  doc.text(`Generated: ${new Date().toISOString().slice(0, 10)}`, pageWidth - 36, 46, {
+  doc.text(`Generated: ${formatDateDDMMYYYY(new Date())}`, pageWidth - 36, 46, {
     align: 'right',
   });
 
@@ -397,7 +398,7 @@ export function createCustomerDetailsDocument(data: CustomerExportPayload) {
   const marginX = 36;
   const c = data.customer;
   const companyName = data.company?.company_name || 'ChitPro Financial Services';
-  const generatedStr = data.generatedAt.replace('T', ' ').slice(0, 19);
+  const generatedStr = formatDateTimeDDMMYYYY(data.generatedAt);
 
   // Header Banner (ChitPro branding)
   doc.setFillColor(20, 36, 58); // #14243A
@@ -459,9 +460,9 @@ export function createCustomerDetailsDocument(data: CustomerExportPayload) {
     body: [
       ['Customer ID', c.customer_code, 'Customer Status', humanStatus(c.status)],
       ['Full Name', c.full_name, "Father's / Husband's", pdfVal(c.father_husband_name)],
-      ['Date of Birth', pdfVal(c.date_of_birth), 'Gender', pdfVal(c.gender)],
+      ['Date of Birth', c.date_of_birth ? formatDateDDMMYYYY(c.date_of_birth) : 'Not Provided', 'Gender', pdfVal(c.gender)],
       ['Mobile Number', c.mobile, 'Alternate Mobile', pdfVal(c.alternate_mobile)],
-      ['Email Address', pdfVal(c.email), 'Registration Date', c.registration_date],
+      ['Email Address', pdfVal(c.email), 'Registration Date', formatDateDDMMYYYY(c.registration_date)],
       ['City', pdfVal(c.city), 'District', pdfVal(c.district)],
       ['State', pdfVal(c.state), 'PIN Code', pdfVal(c.pin_code)],
       [
@@ -484,7 +485,7 @@ export function createCustomerDetailsDocument(data: CustomerExportPayload) {
         'Aadhaar Card',
         humanStatus(data.kyc.aadhaar.status),
         pdfVal(data.kyc.aadhaar.maskedNumber),
-        data.kyc.aadhaar.updatedAt ? data.kyc.aadhaar.updatedAt.slice(0, 16) : 'Not Available',
+        data.kyc.aadhaar.updatedAt ? formatDateTimeDDMMYYYY(data.kyc.aadhaar.updatedAt) : 'Not Available',
         pdfVal(data.kyc.aadhaar.verifiedByName),
         data.kyc.aadhaar.status === 'REJECTED' ? pdfVal(data.kyc.aadhaar.rejectionReason) : '-',
       ],
@@ -492,7 +493,7 @@ export function createCustomerDetailsDocument(data: CustomerExportPayload) {
         'PAN Card',
         humanStatus(data.kyc.pan.status),
         pdfVal(data.kyc.pan.maskedNumber),
-        data.kyc.pan.updatedAt ? data.kyc.pan.updatedAt.slice(0, 16) : 'Not Available',
+        data.kyc.pan.updatedAt ? formatDateTimeDDMMYYYY(data.kyc.pan.updatedAt) : 'Not Available',
         pdfVal(data.kyc.pan.verifiedByName),
         data.kyc.pan.status === 'REJECTED' ? pdfVal(data.kyc.pan.rejectionReason) : '-',
       ],
@@ -541,7 +542,7 @@ export function createCustomerDetailsDocument(data: CustomerExportPayload) {
             formatPdfInr(fm.chit_value_paise),
             instText,
             `${fm.duration_months || 20} Months`,
-            fm.joined_date || fm.registration_date || '-',
+            formatDateDDMMYYYY(fm.joined_date || fm.registration_date),
             humanStatus(fm.group_status || fm.membership_status),
             humanStatus(fm.current_payment_status || 'PENDING'),
           ];
@@ -580,7 +581,7 @@ export function createCustomerDetailsDocument(data: CustomerExportPayload) {
           formatPdfInr(bm.chit_value_paise),
           bm.base_installment_paise ? formatPdfInr(bm.base_installment_paise) : '-',
           `${bm.duration_months || '-'} Months`,
-          bm.joined_date || '-',
+          formatDateDDMMYYYY(bm.joined_date),
           humanStatus(bm.group_status || bm.status),
           humanStatus(bm.current_payment_status || 'PENDING'),
         ]),
@@ -614,7 +615,7 @@ export function createCustomerDetailsDocument(data: CustomerExportPayload) {
         'Status',
       ]],
       body: data.payments.map((p) => [
-        p.payment_date,
+        formatDateDDMMYYYY(p.payment_date),
         `${p.group_name || p.chit_category}\n(${p.chit_category})`,
         `M${p.month_number}`,
         formatPdfInr(p.amount_due_paise ?? p.amount_paise),

@@ -388,7 +388,35 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
     expect(r1.body.aadhaar.maskedNumber).toBe('XXXX-XXXX-9012');
     expect(r1.body.pan.status).toBe('NOT_SUBMITTED');
 
-    // PAN -> PENDING_VERIFICATION
+    // Upload Gas Cylinder Bill first, then verify -> customer VERIFIED even without PAN (PAN is optional)
+    const gasForm = new FormData();
+    const gasPdf = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<<>>\nendobj\n2 0 obj\n<< /Length 90 >>\nstream\nBT\n(INDANE GAS BILL) Tj\n(Address: 10 Anna Nagar, Madurai - 625020) Tj\nET\nendstream\nendobj\ntrailer\n<<>>\n%%EOF',
+    );
+    gasForm.append('file', new Blob([new Uint8Array(gasPdf)], { type: 'application/pdf' }), 'gas-bill.pdf');
+    gasForm.append('documentType', 'GAS_CYLINDER_BILL');
+    gasForm.append('consentGiven', 'true');
+    const gasUpload = await fetch(`${baseUrl}/api/kyc/customers/${custFixedOnlyId}/documents`, {
+      method: 'POST',
+      headers: { Cookie: superCookie },
+      body: gasForm,
+    });
+    expect(gasUpload.status).toBe(201);
+
+    const rGas = await req(`/api/kyc/customers/${custFixedOnlyId}/status`, {
+      method: 'PATCH',
+      cookie: superCookie,
+      body: JSON.stringify({
+        documentCategory: 'GAS_BILL',
+        status: 'VERIFIED',
+      }),
+    });
+    expect(rGas.status).toBe(200);
+    expect(rGas.body.gasBill.status).toBe('VERIFIED');
+    expect(rGas.body.pan.status).toBe('NOT_SUBMITTED');
+    expect(rGas.body.evaluation.overallStatus).toBe('VERIFIED');
+
+    // Optional PAN -> PENDING_VERIFICATION
     const r2 = await req(`/api/kyc/customers/${custFixedOnlyId}/status`, {
       method: 'PATCH',
       cookie: superCookie,
@@ -403,9 +431,9 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
     expect(r2.body.pan.status).toBe('PENDING_VERIFICATION');
     expect(r2.body.pan.maskedNumber).toBe('ABXXX1234F');
 
-    // Filter customers by KYC = PENDING_VERIFICATION finds custFixedOnlyId
-    const kycPending = await req('/api/customers?kycStatus=PENDING_VERIFICATION', { cookie: superCookie });
-    expect(kycPending.body.customers.some((c: { id: number }) => c.id === custFixedOnlyId)).toBe(true);
+    // Filter customers by KYC = VERIFIED finds custFixedOnlyId (Aadhaar + Gas Bill verified; optional PAN still pending)
+    const kycVerified = await req('/api/customers?kycStatus=VERIFIED', { cookie: superCookie });
+    expect(kycVerified.body.customers.some((c: { id: number }) => c.id === custFixedOnlyId)).toBe(true);
 
     // Reject PAN with optional rejection reason
     const r3 = await req(`/api/kyc/customers/${custFixedOnlyId}/status`, {
@@ -420,9 +448,8 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
     expect(r3.status).toBe(200);
     expect(r3.body.pan.status).toBe('REJECTED');
     expect(r3.body.pan.rejectionReason).toBe('Name mismatch on PAN card');
-    expect(r3.body.evaluation.overallStatus).toBe('REJECTED');
 
-    // Approve PAN -> overall VERIFIED
+    // Approve optional PAN -> still VERIFIED
     const r4 = await req(`/api/kyc/customers/${custFixedOnlyId}/status`, {
       method: 'PATCH',
       cookie: superCookie,

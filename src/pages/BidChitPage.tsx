@@ -2,7 +2,7 @@ import { bidMemberPaymentStatus } from '@shared/bidMemberPayment';
 import { PaymentStatusFilter, type PaymentFilter, matchesPaymentStatus, PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
 import { t as tr } from '@/lib/language';
 import { AuctionCalendar } from '@/components/AuctionCalendar';
-import { businessNow } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -1248,10 +1248,10 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
               </div>
               <div>
                 <div className="text-[#758195]">{tr("Due Date")}</div>
-                <div className="font-bold text-sm text-[#182230] mt-0.5">{m.due_date}</div>
+                <div className="font-bold text-sm text-[#182230] mt-0.5">{formatDateDDMMYYYY(m.due_date)}</div>
                 {m.auction_date && !m.is_reserved && group.bid_method === 'LIVE_AUCTION' && (
                   <div className="text-[11px] text-[#758195]">
-                    {tr("Auction:")} {m.auction_date} {m.auction_time}
+                    {tr("Auction:")} {formatDateDDMMYYYY(m.auction_date)} {m.auction_time}
                   </div>
                 )}
               </div>
@@ -1709,7 +1709,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
                               <Badge tone="navy" className="mt-0.5">{tr("Company Reserved")}</Badge>
                             )}
                           </td>
-                          <td className="px-3.5 py-3 text-[#182230]">{m.due_date}</td>
+                          <td className="px-3.5 py-3 text-[#182230]">{formatDateDDMMYYYY(m.due_date)}</td>
                           <td className="px-3.5 py-3 text-[#182230]">
                             {m.is_reserved ? (
                               <span className="text-[#758195] font-medium">{tr("Company Reserved")}</span>

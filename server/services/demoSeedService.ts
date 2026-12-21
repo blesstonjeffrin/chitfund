@@ -6,7 +6,7 @@ import {
   pgQueryOne,
   runPgTransaction,
 } from '../db/postgres';
-import { addMonthsIsoDate, generateFixedRegistrationPreview } from '../../shared/fixedChitEngine';
+import { computeMonthlyDueDate15th, generateFixedRegistrationPreview } from '../../shared/fixedChitEngine';
 import { calculateBidMonth, getBidSchemeByCode } from '../../shared/bidChitEngine';
 import { FIXED_SCHEDULE_DATA } from '../../shared/fixedChitData';
 import { BID_1L_STANDARD_SCHEDULE } from '../../shared/bidChitData';
@@ -101,7 +101,7 @@ export async function seedDemoData(userId: number | null): Promise<{ created: bo
       );
 
       for (const row of preview.schedule) {
-        const dueDate = addMonthsIsoDate(startDate, row.monthNumber - 1);
+        const dueDate = computeMonthlyDueDate15th(startDate, row.monthNumber);
         const isPaid = row.monthNumber <= paidUpToMonth;
         const status = isPaid ? 'PAID' : 'PENDING';
 
@@ -217,7 +217,7 @@ export async function seedDemoData(userId: number | null): Promise<{ created: bo
     }
 
     for (let m = 1; m <= scheme3L.durationMonths; m += 1) {
-      const dueDate = addMonthsIsoDate('2026-09-01', m - 1);
+      const dueDate = computeMonthlyDueDate15th('2026-09-01', m);
       const isReserved = m === 2 || m === scheme3L.durationMonths;
       if (m === 1) {
         const calc = calculateBidMonth({

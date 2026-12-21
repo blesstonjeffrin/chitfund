@@ -2,7 +2,7 @@ import { BillButton } from '@/components/BillButton';
 import { installmentStatus, PaymentLabel, type PaymentFilter } from './PaymentStatusFilter';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronLeft, ChevronRight, Download, MessageCircle, ReceiptText, Share2 } from 'lucide-react';
-import { businessNow } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { isDemoContactMobile, reminder, whatsappNumber } from '@shared/reminders';
 import { formatINR } from '@shared/money';
 import { api } from '@/lib/api';
@@ -64,7 +64,7 @@ export function defaultCollectionMonth(start: string, today = businessNow().date
   return Math.max(1, Math.min(20, index(today) - index(start) + 1));
 }
 
-const dateLabel = (date: string) => date.split('-').reverse().join('/');
+const dateLabel = (date: string) => formatDateDDMMYYYY(date);
 const waClass = 'inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-semibold px-3 min-h-10';
 
 export function FixedCollections({ group, members, month, setMonth, filter, details, refresh }: Props) {

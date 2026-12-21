@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { parseJsonValue, pgExecute, pgQuery, pgQueryOne, runPgTransaction, toJsonString } from '../db/postgres';
+import { formatDateDDMMYYYY } from '../../shared/businessDate';
 import {
   hashPassword,
   recordAuditLog,
@@ -67,7 +68,7 @@ adminRouter.post(
              VALUES ('DUE_REMINDER', $1, $2, 'WARNING', 'fixed_dues', $3)`,
             [
               `Unpaid Fixed Chit Due — ${row.full_name}`,
-              `Month ${row.month_number} due on ${row.due_date} has ₹${(row.bal / 100).toLocaleString('en-IN')} pending.`,
+              `Month ${row.month_number} due on ${formatDateDDMMYYYY(row.due_date)} has ₹${(row.bal / 100).toLocaleString('en-IN')} pending.`,
               row.id,
             ],
             client,
@@ -353,7 +354,7 @@ adminRouter.put(
       address: z.string().min(2).max(400),
       phone: z.string().min(4).max(40),
       email: z.string().email(),
-      dateFormat: z.enum(['DD/MM/YYYY', 'YYYY-MM-DD', 'DD-MMM-YYYY']),
+      dateFormat: z.enum(['DD-MM-YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD', 'DD-MMM-YYYY']),
       receiptPrefix: z.string().min(2).max(15),
       receiptFooterNote: z.string().max(500),
       defaultMemberCount: z.number().int().min(2).max(100),

@@ -2,7 +2,7 @@ import { PaymentStatusFilter, type PaymentFilter } from '@/components/PaymentSta
 import { FixedCollections, defaultCollectionMonth } from '@/components/FixedCollections';
 import { FIXED_CAPACITY, fixedGroupSlots, unusedGroupName } from '@shared/fixedGroups';
 import { t as tr } from '@/lib/language';
-import { businessNow } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
@@ -728,7 +728,7 @@ export function FixedChitPage() {
                           </td>
                           <td className="px-3 tabular-nums">{used > FIXED_CAPACITY ? used : used + ' / ' + FIXED_CAPACITY}</td>
                           <td className="px-3">{group?.status === 'ACTIVE' ? Math.max(0, FIXED_CAPACITY - used) : '—'}</td>
-                          <td className="px-3">{group?.start_date ?? '—'}</td>
+                          <td className="px-3">{group?.start_date ? formatDateDDMMYYYY(group.start_date) : '—'}</td>
                           <td className="px-3">{group.status === 'ACTIVE' && full ? tr('Full') : statusBadge(group.status)}</td>
                           <td className="px-3 py-2">
                             <Button size="sm" variant="secondary" onClick={() => openMembers(group.id)}>{tr('View Members')}</Button>

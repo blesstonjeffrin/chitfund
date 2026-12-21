@@ -12,18 +12,18 @@ export const KYC_ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.pdf'] as const
 export const DEFAULT_KYC_CATEGORIES: Array<Omit<KycDocumentCategory, 'id'>> = [
   {
     code: 'AADHAAR_FRONT',
-    label: 'Aadhaar Card Front',
-    description: 'Clear front image or PDF of Aadhaar card (or use an accepted alternative ID below).',
+    label: 'Aadhaar Card',
+    description: 'Mandatory clear front image or PDF of Aadhaar card.',
     isMandatoryByDefault: true,
     isAlternativeId: false,
     isActive: true,
     sortOrder: 1,
   },
   {
-    code: 'AADHAAR_BACK',
-    label: 'Aadhaar Card – Back',
-    description: 'Clear back image or PDF showing residential address.',
-    isMandatoryByDefault: false,
+    code: 'GAS_CYLINDER_BILL',
+    label: 'Gas Cylinder Bill',
+    description: 'Mandatory LPG / gas cylinder bill used to verify and auto-fill residential address.',
+    isMandatoryByDefault: true,
     isAlternativeId: false,
     isActive: true,
     sortOrder: 2,
@@ -31,11 +31,20 @@ export const DEFAULT_KYC_CATEGORIES: Array<Omit<KycDocumentCategory, 'id'>> = [
   {
     code: 'PAN_CARD',
     label: 'PAN Card',
-    description: 'Clear copy of Permanent Account Number (PAN) card.',
-    isMandatoryByDefault: true,
+    description: 'Optional Permanent Account Number (PAN) card.',
+    isMandatoryByDefault: false,
     isAlternativeId: false,
     isActive: true,
     sortOrder: 3,
+  },
+  {
+    code: 'AADHAAR_BACK',
+    label: 'Aadhaar Card – Back',
+    description: 'Optional back image or PDF of Aadhaar card.',
+    isMandatoryByDefault: false,
+    isAlternativeId: false,
+    isActive: true,
+    sortOrder: 4,
   },
   {
     code: 'PASSPORT',
@@ -44,7 +53,7 @@ export const DEFAULT_KYC_CATEGORIES: Array<Omit<KycDocumentCategory, 'id'>> = [
     isMandatoryByDefault: false,
     isAlternativeId: true,
     isActive: true,
-    sortOrder: 4,
+    sortOrder: 5,
   },
   {
     code: 'VOTER_ID',
@@ -53,7 +62,7 @@ export const DEFAULT_KYC_CATEGORIES: Array<Omit<KycDocumentCategory, 'id'>> = [
     isMandatoryByDefault: false,
     isAlternativeId: true,
     isActive: true,
-    sortOrder: 5,
+    sortOrder: 6,
   },
   {
     code: 'DRIVING_LICENSE',
@@ -62,7 +71,7 @@ export const DEFAULT_KYC_CATEGORIES: Array<Omit<KycDocumentCategory, 'id'>> = [
     isMandatoryByDefault: false,
     isAlternativeId: true,
     isActive: true,
-    sortOrder: 6,
+    sortOrder: 7,
   },
   {
     code: 'ADDRESS_PROOF',
@@ -71,7 +80,7 @@ export const DEFAULT_KYC_CATEGORIES: Array<Omit<KycDocumentCategory, 'id'>> = [
     isMandatoryByDefault: false,
     isAlternativeId: false,
     isActive: true,
-    sortOrder: 7,
+    sortOrder: 8,
   },
   {
     code: 'BANK_PASSBOOK',
@@ -80,7 +89,7 @@ export const DEFAULT_KYC_CATEGORIES: Array<Omit<KycDocumentCategory, 'id'>> = [
     isMandatoryByDefault: false,
     isAlternativeId: false,
     isActive: true,
-    sortOrder: 8,
+    sortOrder: 9,
   },
 ];
 
@@ -132,9 +141,8 @@ export interface KycEvaluationResult {
 }
 
 /**
- * Determines required documents for a customer based on their identity mode
- * (Aadhaar Front + PAN, OR an accepted Alternative ID + PAN)
- * plus any additional active mandatory categories.
+ * Determines required documents for a customer:
+ * Aadhaar Card + Gas Cylinder Bill are mandatory; PAN Card is strictly optional.
  */
 export function getRequiredDocumentCodes(params: {
   identityMode: KycIdentityMode;
@@ -150,24 +158,92 @@ export function getRequiredDocumentCodes(params: {
         ? params.alternativeIdType
         : 'PASSPORT';
     required.add(altCode);
-    if (active.some((c) => c.code === 'PAN_CARD')) {
-      required.add('PAN_CARD');
-    }
-    // Include any non-Aadhaar mandatory custom categories
     for (const cat of active) {
-      if (cat.isMandatoryByDefault && cat.code !== 'AADHAAR_FRONT' && cat.code !== 'AADHAAR_BACK') {
+      if (cat.isMandatoryByDefault && cat.code !== 'AADHAAR_FRONT' && cat.code !== 'AADHAAR_BACK' && cat.code !== 'PAN_CARD') {
         required.add(cat.code);
       }
     }
   } else {
     for (const cat of active) {
-      if (cat.isMandatoryByDefault) {
+      if (cat.isMandatoryByDefault && cat.code !== 'PAN_CARD') {
         required.add(cat.code);
       }
+    }
+    if (!required.has('AADHAAR_FRONT')) required.add('AADHAAR_FRONT');
+    if (active.some((c) => c.code === 'GAS_CYLINDER_BILL') || !required.has('GAS_CYLINDER_BILL')) {
+      required.add('GAS_CYLINDER_BILL');
     }
   }
 
   return Array.from(required);
+}
+
+export interface ParsedGasBillAddress {
+  address: string;
+  pinCode?: string;
+}
+
+const GAS_BILL_STOP_LABELS = /^(?:mobile|phone|tel|email|gstin|sv\s*no|cash\s*memo|invoice|bill\s*(?:no|date)|order|refill|cylinder|qty|amount|total|rs\.?|inr|cgst|sgst|distributor|agency|consumer\s*(?:no|id|number)|lpg\s*id|aadhaar|pan\b)/i;
+
+/**
+ * Extracts residential address (and optional 6-digit PIN code) from Gas Cylinder Bill text.
+ */
+export function extractAddressFromGasBillText(rawText: string): ParsedGasBillAddress | null {
+  const normalized = rawText
+    .replace(/\r/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+  if (!normalized) return null;
+
+  const lines = normalized
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  // Strategy 1: Explicit Address / Delivery Address / Consumer Address label
+  for (let i = 0; i < lines.length; i += 1) {
+    const labelMatch = lines[i].match(
+      /^(?:delivery\s+address|consumer\s+address|customer\s+address|billing\s+address|res(?:idential)?\.?\s*address|address(?:\s*&\s*phone)?)\s*[:\-–]\s*(.*)$/i,
+    );
+    if (!labelMatch) continue;
+
+    const collected: string[] = [];
+    const inlineRest = labelMatch[1].trim();
+    if (inlineRest) {
+      const strippedInline = inlineRest.replace(/\b(?:mob(?:ile)?|ph(?:one)?|tel)\b.*$/i, '').trim();
+      if (strippedInline) collected.push(strippedInline);
+    }
+
+    for (let j = i + 1; j < Math.min(lines.length, i + 6); j += 1) {
+      const nextLine = lines[j];
+      if (GAS_BILL_STOP_LABELS.test(nextLine)) break;
+      const cleaned = nextLine.replace(/\b(?:mob(?:ile)?|ph(?:one)?|tel)\s*[:\-]?\s*\+?[\d\s-]{8,}.*$/i, '').trim();
+      if (cleaned) collected.push(cleaned);
+      if (/\b[1-9]\d{5}\b/.test(cleaned)) break;
+    }
+
+    const combined = collected.join(', ').replace(/\s*,\s*,+/g, ', ').replace(/^,\s*|,\s*$/g, '').trim();
+    if (combined.length >= 6) {
+      const pinMatch = combined.match(/\b([1-9]\d{5})\b/);
+      return { address: combined.slice(0, 400), pinCode: pinMatch?.[1] };
+    }
+  }
+
+  // Strategy 2: Pin-code window fallback for bills without explicit "Address:" prefix
+  const pinIdx = lines.findIndex((l) => /\b[1-9]\d{5}\b/.test(l) && !/^(?:gstin|hsn|sac|order|invoice|cash\s*memo)/i.test(l));
+  if (pinIdx >= 0) {
+    const sliceStart = Math.max(0, pinIdx - 2);
+    const candidateLines = lines
+      .slice(sliceStart, pinIdx + 1)
+      .filter((l) => !GAS_BILL_STOP_LABELS.test(l) && !/^(?:indane|bharat\s*gas|hp\s*gas|indian\s*oil|tax\s*invoice|cash\s*memo)/i.test(l));
+    const combined = candidateLines.join(', ').replace(/\s*,\s*,+/g, ', ').trim();
+    if (combined.length >= 8) {
+      const pinMatch = combined.match(/\b([1-9]\d{5})\b/);
+      return { address: combined.slice(0, 400), pinCode: pinMatch?.[1] };
+    }
+  }
+
+  return null;
 }
 
 /**
