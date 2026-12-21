@@ -27,7 +27,10 @@ import {
   saveUploadedCustomerDocument,
   updateSimpleCustomerKycStatus,
 } from '../services/kycService';
-import { extractAddressFromGasBillPdfBuffer } from '../services/gasBillParser';
+import {
+  extractAddressFromGasBillPdfBuffer,
+  extractIdNumberFromPdfBuffer,
+} from '../services/gasBillParser';
 import { prepareCompressedDocumentBuffer } from '../services/documentCompressionService';
 
 export const kycRouter = Router();
@@ -311,7 +314,16 @@ kycRouter.post(
         req.file.mimetype,
         req.file.originalname,
       );
-      const maskedIdNumber = maskOptionalIdForDocument(documentType, rawIdNumber);
+
+      let resolvedRawIdNumber = rawIdNumber?.trim() || null;
+      if (
+        !resolvedRawIdNumber &&
+        verifiedMime === 'application/pdf' &&
+        (documentType === 'AADHAAR_FRONT' || documentType === 'AADHAAR_BACK' || documentType === 'PAN_CARD')
+      ) {
+        resolvedRawIdNumber = extractIdNumberFromPdfBuffer(req.file.buffer, documentType);
+      }
+      const maskedIdNumber = maskOptionalIdForDocument(documentType, resolvedRawIdNumber);
 
       let resolvedBillAddress = rawExtractedAddress || null;
       let resolvedBillPin = rawExtractedPin || null;
@@ -358,7 +370,7 @@ kycRouter.post(
         ipAddress: req.ip,
       });
 
-      res.status(201).json(outcome);
+      res.status(201).json({ ...outcome, detectedIdNumber: maskedIdNumber });
     } catch (err) {
       // Safe compensating cleanup: only delete the newly created object key if DB metadata failed.
       if (uploadedStoragePath) {

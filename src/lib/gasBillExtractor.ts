@@ -1,4 +1,11 @@
-import { extractAddressFromGasBillText, type ParsedGasBillAddress } from '@shared/kycEngine';
+import {
+  extractAadhaarNumberFromText,
+  extractAddressFromGasBillText,
+  extractPanNumberFromText,
+  maskAadhaarNumber,
+  maskPanNumber,
+  type ParsedGasBillAddress,
+} from '@shared/kycEngine';
 
 async function extractTextViaPdfJs(buffer: ArrayBuffer): Promise<{ text: string; scannedCanvas?: HTMLCanvasElement }> {
   const pdfjs = await import('pdfjs-dist');
@@ -69,26 +76,41 @@ export interface GasBillExtractionOutcome {
   rawTextPreview: string;
 }
 
+async function extractDocumentText(file: File): Promise<string> {
+  if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+    const buffer = await file.arrayBuffer();
+    const pdfRes = await extractTextViaPdfJs(buffer);
+    if (pdfRes.text) return pdfRes.text;
+    if (pdfRes.scannedCanvas) return runImageOcr(pdfRes.scannedCanvas);
+    return '';
+  }
+  return runImageOcr(file);
+}
+
 /**
  * Extracts text from an uploaded Gas Cylinder Bill (PDF or JPG/PNG) in the browser
  * and parses the customer's residential address + optional PIN code.
  */
 export async function extractAddressFromGasBillFile(file: File): Promise<GasBillExtractionOutcome> {
-  let rawText = '';
-
-  if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-    const buffer = await file.arrayBuffer();
-    const pdfRes = await extractTextViaPdfJs(buffer);
-    rawText = pdfRes.text;
-    if (!rawText && pdfRes.scannedCanvas) {
-      rawText = await runImageOcr(pdfRes.scannedCanvas);
-    }
-  } else {
-    rawText = await runImageOcr(file);
-  }
-
+  const rawText = await extractDocumentText(file);
   return {
     parsed: extractAddressFromGasBillText(rawText),
     rawTextPreview: rawText.slice(0, 500),
   };
+}
+
+/**
+ * Extracts Aadhaar (12-digit) or PAN (10-char) ID number from an uploaded KYC image or PDF.
+ */
+export async function extractIdNumberFromKycFile(
+  file: File,
+  documentType: 'AADHAAR_FRONT' | 'AADHAAR_BACK' | 'PAN_CARD',
+): Promise<{ idNumber: string | null; maskedIdNumber: string | null }> {
+  const rawText = await extractDocumentText(file);
+  if (documentType === 'PAN_CARD') {
+    const pan = extractPanNumberFromText(rawText);
+    return { idNumber: pan, maskedIdNumber: pan ? maskPanNumber(pan) : null };
+  }
+  const aadhaar = extractAadhaarNumberFromText(rawText);
+  return { idNumber: aadhaar, maskedIdNumber: aadhaar ? maskAadhaarNumber(aadhaar) : null };
 }

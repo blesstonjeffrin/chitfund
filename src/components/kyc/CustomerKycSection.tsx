@@ -17,7 +17,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { formatDateTimeDDMMYYYY } from '@shared/businessDate';
-import { extractAddressFromGasBillFile } from '@/lib/gasBillExtractor';
+import { extractAddressFromGasBillFile, extractIdNumberFromKycFile } from '@/lib/gasBillExtractor';
 import { compressDocumentToMaxBytes } from '@/lib/documentCompressor';
 import { api, isApiPreviewMode } from '@/lib/api';
 import {
@@ -245,6 +245,8 @@ export function CustomerKycSection({
   // Upload Modal state (Aadhaar Card, Gas Cylinder Bill, or optional PAN Card)
   const [uploadTarget, setUploadTarget] = useState<'AADHAAR_FRONT' | 'GAS_CYLINDER_BILL' | 'PAN_CARD' | null>(null);
   const [uploadIdNumber, setUploadIdNumber] = useState('');
+  const [extractingIdNumber, setExtractingIdNumber] = useState(false);
+  const [idExtractionNote, setIdExtractionNote] = useState<string | null>(null);
   const [billAddressInput, setBillAddressInput] = useState('');
   const [billPinInput, setBillPinInput] = useState('');
   const [extractingBillAddress, setExtractingBillAddress] = useState(false);
@@ -366,6 +368,7 @@ export function CustomerKycSection({
   const validateAndQueueFile = (file: File) => {
     setUploadError(null);
     setBillExtractionNote(null);
+    setIdExtractionNote(null);
     setCompressionNote(null);
     setQueuedFile(null);
 
@@ -403,6 +406,30 @@ export function CustomerKycSection({
           );
         })
         .finally(() => setExtractingBillAddress(false));
+    } else if (uploadTarget === 'AADHAAR_FRONT' || uploadTarget === 'PAN_CARD') {
+      const targetType = uploadTarget;
+      setExtractingIdNumber(true);
+      void extractIdNumberFromKycFile(file, targetType)
+        .then((res) => {
+          if (res.idNumber) {
+            setUploadIdNumber(res.idNumber);
+            setIdExtractionNote(
+              targetType === 'PAN_CARD'
+                ? tr('PAN number detected and auto-filled from document.')
+                : tr('Aadhaar number detected and auto-filled from document.'),
+            );
+          } else {
+            setIdExtractionNote(
+              tr('Could not detect a clear ID number from this scan automatically; you can type it manually below.'),
+            );
+          }
+        })
+        .catch(() => {
+          setIdExtractionNote(
+            tr('Unable to auto-read ID number from this file; you can enter it manually below.'),
+          );
+        })
+        .finally(() => setExtractingIdNumber(false));
     }
 
     const effectiveMax = Math.min(maxFileBytes, KYC_MAX_FILE_SIZE_BYTES);
@@ -456,9 +483,11 @@ export function CustomerKycSection({
 
       const uploadOutcome = (await uploadFileWithProgress(customerId, formData, setUploadProgress)) as {
         updatedAddress?: string | null;
+        detectedIdNumber?: string | null;
       };
       setQueuedFile(null);
       setUploadIdNumber('');
+      setIdExtractionNote(null);
       setBillAddressInput('');
       setBillPinInput('');
       setBillExtractionNote(null);
@@ -468,7 +497,9 @@ export function CustomerKycSection({
       setSuccessMsg(
         uploadOutcome?.updatedAddress
           ? tr('Document uploaded and customer address automatically updated from Gas Cylinder Bill.')
-          : tr('Document uploaded to private storage and marked Pending Verification.'),
+          : uploadOutcome?.detectedIdNumber
+            ? `${tr('Document uploaded and ID number automatically filled:')} ${uploadOutcome.detectedIdNumber}`
+            : tr('Document uploaded to private storage and marked Pending Verification.'),
       );
       await loadKyc();
       onStatusChanged?.();
@@ -696,6 +727,7 @@ export function CustomerKycSection({
                   setQueuedFile(null);
                   setCompressionNote(null);
                   setUploadIdNumber('');
+                  setIdExtractionNote(null);
                   setBillAddressInput(params.docTypeCode === 'GAS_CYLINDER_BILL' ? data.customer.address || '' : '');
                   setBillPinInput(params.docTypeCode === 'GAS_CYLINDER_BILL' ? data.customer.pinCode || '' : '');
                   setBillExtractionNote(null);
@@ -729,7 +761,11 @@ export function CustomerKycSection({
                 label={tr('ID Number (Optional, Auto-Masked)')}
                 value={params.idInput}
                 onChange={(e) => params.setIdInput(e.target.value)}
-                placeholder={params.idPlaceholder}
+                placeholder={
+                  params.item.maskedNumber
+                    ? `${params.item.maskedNumber} (${tr('Auto-filled')})`
+                    : params.idPlaceholder
+                }
               />
             </div>
 
@@ -892,25 +928,6 @@ export function CustomerKycSection({
       >
         <div className="space-y-4">
           {uploadError && <ErrorBanner message={uploadError} />}
-          <InputField
-            label={
-              uploadTarget === 'PAN_CARD'
-                ? tr('PAN Number (Optional, Auto-Masked)')
-                : uploadTarget === 'GAS_CYLINDER_BILL'
-                  ? tr('LPG Consumer / Bill Number (Optional, Auto-Masked)')
-                  : tr('Aadhaar Number (Optional, Auto-Masked)')
-            }
-            value={uploadIdNumber}
-            onChange={(e) => setUploadIdNumber(e.target.value)}
-            placeholder={
-              uploadTarget === 'PAN_CARD'
-                ? tr('e.g. ABCDE1234F (stored as ABXXX1234F)')
-                : uploadTarget === 'GAS_CYLINDER_BILL'
-                  ? tr('Optional consumer number or cash memo ID')
-                  : tr('12 digits (stored as XXXX-XXXX-1234)')
-            }
-          />
-
           <div
             onClick={() => fileInputRef.current?.click()}
             className="border-2 border-dashed border-[#CBD5E1] hover:border-[#3676B8] rounded-lg p-5 text-center cursor-pointer bg-[#F8FAFC]"
@@ -947,6 +964,32 @@ export function CustomerKycSection({
                 </p>
               </div>
             )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-[#475569]">
+                {extractingIdNumber ? tr('Reading ID number from document...') : idExtractionNote || ''}
+              </span>
+            </div>
+            <InputField
+              label={
+                uploadTarget === 'PAN_CARD'
+                  ? tr('PAN Number (Auto-Filled & Auto-Masked)')
+                  : uploadTarget === 'GAS_CYLINDER_BILL'
+                    ? tr('LPG Consumer / Bill Number (Optional, Auto-Masked)')
+                    : tr('Aadhaar Number (Auto-Filled & Auto-Masked)')
+              }
+              value={uploadIdNumber}
+              onChange={(e) => setUploadIdNumber(e.target.value)}
+              placeholder={
+                uploadTarget === 'PAN_CARD'
+                  ? tr('e.g. ABCDE1234F (auto-detected from file)')
+                  : uploadTarget === 'GAS_CYLINDER_BILL'
+                    ? tr('Optional consumer number or cash memo ID')
+                    : tr('12 digits (auto-detected from file)')
+              }
+            />
           </div>
 
           {uploadTarget === 'GAS_CYLINDER_BILL' && (
@@ -1006,7 +1049,7 @@ export function CustomerKycSection({
             </Button>
             <Button
               type="button"
-              disabled={!queuedFile || uploadProgress !== null}
+              disabled={!queuedFile || compressingFile || extractingIdNumber || uploadProgress !== null}
               loading={uploadProgress !== null}
               icon={<UploadCloud className="w-4 h-4" />}
               onClick={() => void handleUploadSubmit()}

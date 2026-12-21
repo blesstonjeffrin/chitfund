@@ -184,6 +184,81 @@ export interface ParsedGasBillAddress {
   pinCode?: string;
 }
 
+/**
+ * Extracts a 12-digit Indian Aadhaar number from OCR or PDF text, ignoring 16-digit VIDs and masked values.
+ */
+export function extractAadhaarNumberFromText(rawText: string): string | null {
+  const normalized = rawText.replace(/\r/g, '\n').trim();
+  if (!normalized) return null;
+
+  const lines = normalized.split('\n');
+  let bestDigits: string | null = null;
+  let bestScore = -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/\b(?:vid|virtual\s*id|enrol(?:lment)?|ack(?:nowledgement)?)\b/i.test(line)) {
+      continue;
+    }
+
+    const regex = /(?:^|[^\d])([2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4})(?=$|[^\d])/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(line)) !== null) {
+      const digits = match[1].replace(/\D/g, '');
+      if (digits.length !== 12) continue;
+
+      const context = `${lines[i - 1] || ''} ${line} ${lines[i + 1] || ''}`;
+      let score = 1;
+      if (/\b(?:aadhaar|uidai|unique\s*identification|your\s*aadhaar)\b/i.test(context)) {
+        score += 10;
+      }
+      if (/[\s-]/.test(match[1])) {
+        score += 3;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestDigits = digits;
+      }
+    }
+  }
+
+  return bestDigits;
+}
+
+/**
+ * Extracts a 10-character Indian PAN number (e.g., ABCDE1234F) from OCR or PDF text.
+ */
+export function extractPanNumberFromText(rawText: string): string | null {
+  const upper = rawText.replace(/\r/g, '\n').toUpperCase().trim();
+  if (!upper) return null;
+
+  const lines = upper.split('\n');
+  let bestPan: string | null = null;
+  let bestScore = -1;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const regex = /(?:^|[^A-Z0-9])([A-Z]{5}\s*[0-9]{4}\s*[A-Z])(?=$|[^A-Z0-9])/g;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(line)) !== null) {
+      const candidate = match[1].replace(/\s+/g, '');
+      if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(candidate)) continue;
+
+      const context = `${lines[i - 1] || ''} ${line} ${lines[i + 1] || ''}`;
+      let score = 1;
+      if (/[PCHFATBLJG]/.test(candidate[3])) score += 4;
+      if (/\b(?:pan|permanent\s*account|income\s*tax)\b/i.test(context)) score += 10;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestPan = candidate;
+      }
+    }
+  }
+
+  return bestPan;
+}
+
 const GAS_BILL_STOP_LABELS = /^(?:mobile|phone|tel|email|gstin|sv\s*no|cash\s*memo|invoice|bill\s*(?:no|date)|order|refill|cylinder|qty|amount|total|rs\.?|inr|cgst|sgst|distributor|agency|consumer\s*(?:no|id|number)|lpg\s*id|aadhaar|pan\b)/i;
 
 /**

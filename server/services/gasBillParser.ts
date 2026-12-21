@@ -1,5 +1,10 @@
 import zlib from 'node:zlib';
-import { extractAddressFromGasBillText, type ParsedGasBillAddress } from '../../shared/kycEngine';
+import {
+  extractAadhaarNumberFromText,
+  extractAddressFromGasBillText,
+  extractPanNumberFromText,
+  type ParsedGasBillAddress,
+} from '../../shared/kycEngine';
 
 function decodePdfLiteralString(raw: string): string {
   return raw
@@ -81,4 +86,15 @@ export function extractTextFromPdfBuffer(buffer: Buffer): string {
 export function extractAddressFromGasBillPdfBuffer(buffer: Buffer): ParsedGasBillAddress | null {
   const text = extractTextFromPdfBuffer(buffer);
   return extractAddressFromGasBillText(text);
+}
+
+export function extractIdNumberFromPdfBuffer(buffer: Buffer, documentType: string): string | null {
+  const text = extractTextFromPdfBuffer(buffer);
+  if (documentType === 'PAN_CARD') {
+    return extractPanNumberFromText(text);
+  }
+  if (documentType === 'AADHAAR_FRONT' || documentType === 'AADHAAR_BACK') {
+    return extractAadhaarNumberFromText(text);
+  }
+  return null;
 }
