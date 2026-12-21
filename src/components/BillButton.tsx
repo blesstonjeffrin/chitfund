@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Download } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { getMonthlyBill } from '@/lib/installmentReceipt';
-import { downloadReceiptPdf } from '@/lib/pdfGenerator';
+import { downloadBillReceiptImage } from '@/lib/billImageGenerator';
 import { t } from '@/lib/language';
 import { Button } from './ui/Primitives';
 
@@ -18,7 +18,7 @@ export function BillButton({ category, dueId }: { category: 'FIXED' | 'BID'; due
         setBusy(true);
         setError('');
         try {
-          downloadReceiptPdf(await getMonthlyBill(category, dueId));
+          await downloadBillReceiptImage(await getMonthlyBill(category, dueId));
         } catch (err) {
           setError((err as Error).message);
         } finally {

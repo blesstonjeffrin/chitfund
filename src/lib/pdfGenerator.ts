@@ -13,6 +13,24 @@ export interface HistoryRow {
   amount_paise?: number;
   payment_status?: string;
 }
+export interface CustomerMonthSlotSummary {
+  chit_category: 'FIXED' | 'BID';
+  due_id: number;
+  membership_id: number;
+  membership_code: string;
+  group_name: string;
+  group_start_date: string;
+  chit_value_paise: number;
+  month_number: number;
+  due_date: string;
+  withdrawal_month: number | null;
+  payout_status: string;
+  applied_bid_paise: number;
+  installment_paise: number;
+  amount_paid_paise: number;
+  balance_paise: number;
+}
+
 export interface ReceiptPdfPayload {
   history: HistoryRow[];
   status: string;
@@ -35,6 +53,12 @@ export interface ReceiptPdfPayload {
   paymentMethod: string;
   transactionRef: string | null;
   footerNote: string;
+  groupStartDate?: string | null;
+  chitValuePaise?: number | null;
+  withdrawalMonth?: number | null;
+  payoutStatus?: string | null;
+  dueDate?: string | null;
+  customerMonthSlots?: CustomerMonthSlotSummary[];
 }
 
 /**

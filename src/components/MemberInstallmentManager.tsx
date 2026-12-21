@@ -37,7 +37,7 @@ import {
   SelectField,
 } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
-import { downloadReceiptPdf } from '@/lib/pdfGenerator';
+import { downloadBillReceiptImage } from '@/lib/billImageGenerator';
 
 export interface InstallmentDueItem {
   id: number;
@@ -306,7 +306,7 @@ export function MemberInstallmentManager({
   const handleDownloadReceipt = async (receiptId: number) => {
     setDownloadingReceiptId(receiptId);
     try {
-      downloadReceiptPdf(await getInstallmentReceipt(receiptId, info));
+      await downloadBillReceiptImage(await getInstallmentReceipt(receiptId, info));
     } catch (err) {
       setActionBanner(err instanceof Error ? err.message : tr('Unable to download receipt'));
     } finally {

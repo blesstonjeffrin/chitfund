@@ -31,7 +31,8 @@ import {
 } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
 import { formatINR } from '@shared/money';
-import { downloadReceiptPdf, type HistoryRow } from '@/lib/pdfGenerator';
+import { type CustomerMonthSlotSummary, type HistoryRow } from '@/lib/pdfGenerator';
+import { buildReferenceBillFromReceiptPayload, downloadBillReceiptImage } from '@/lib/billImageGenerator';
 
 import { customerDues, dueKey, type OpenDueRow, type DueOption } from '@/lib/paymentDues';
 
@@ -78,6 +79,12 @@ interface ReceiptDetailResponse {
     customer_mobile: string;
     customer_address: string;
     membership_code?: string | null;
+    group_start_date?: string | null;
+    chit_value_paise?: number | null;
+    withdrawal_month?: number | null;
+    payout_status?: string | null;
+    due_date?: string | null;
+    customer_month_slots?: CustomerMonthSlotSummary[];
   };
   company: {
     company_name: string;
@@ -648,7 +655,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
   }, [initialReceiptId, openReceipt]);
 
   const handleDownloadPdf = (d: ReceiptDetailResponse) => {
-    downloadReceiptPdf(receiptPayload(d));
+    void downloadBillReceiptImage(receiptPayload(d));
   };
 
   return (
@@ -732,9 +739,81 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
                 icon={<Download className="w-3.5 h-3.5" />}
                 onClick={() => handleDownloadPdf(detail)}
               >
-                {tr("Download PDF")}
+                {tr("Download Receipt Image")}
               </Button>
             </div>
+
+            {/* Reference Excel-Structure Bill Preview */}
+            {(() => {
+              const billModel = buildReferenceBillFromReceiptPayload(receiptPayload(detail));
+              return (
+                <div className="border border-black rounded-sm overflow-x-auto bg-white">
+                  <table className="w-full border-collapse text-xs min-w-[780px]">
+                    <thead>
+                      <tr>
+                        <th colSpan={8} className="bg-[#92D050] text-black font-bold text-sm py-2 px-3 border border-black text-center">
+                          {billModel.companyBanner}
+                        </th>
+                        <th colSpan={2} className="bg-[#FFFF00] text-black font-bold text-xs py-2 px-2 border border-black text-center">
+                          {billModel.monthBanner}
+                        </th>
+                      </tr>
+                      <tr className="bg-[#DCEEF8] text-black font-bold text-[11px]">
+                        <th className="border border-black px-2 py-2 text-center">SL NO</th>
+                        <th className="border border-black px-2 py-2 text-left">CUSTOMER NAME</th>
+                        <th className="border border-black px-2 py-2 text-center">GROUP</th>
+                        <th className="border border-black px-2 py-2 text-center">MONTH</th>
+                        <th className="border border-black px-2 py-2 text-center">CHIT</th>
+                        <th className="border border-black px-2 py-2 text-center">CHIT MONTH</th>
+                        <th className="border border-black px-2 py-2 text-center">BID MONTH</th>
+                        <th className="border border-black px-2 py-2 text-center">CHIT TAKEN MONTH</th>
+                        <th className="border border-black px-2 py-2 text-center">STATUS</th>
+                        <th className="border border-black px-2 py-2 text-right">CHIT AMOUNT</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {billModel.rows.map((r) => (
+                        <tr
+                          key={r.slNo}
+                          className={
+                            r.isCollected
+                              ? 'bg-[#FF0000] text-[#FFFF00] font-bold'
+                              : 'bg-white text-black font-semibold'
+                          }
+                        >
+                          <td className="border border-black px-2 py-1.5 text-center">{r.slNo}</td>
+                          <td className="border border-black px-2 py-1.5 text-left">{r.customerName}</td>
+                          <td className="border border-black px-2 py-1.5 text-center">{r.groupName}</td>
+                          <td className="border border-black px-2 py-1.5 text-center">{r.startMonthLabel}</td>
+                          <td className="border border-black px-2 py-1.5 text-center">{r.chitLabel}</td>
+                          <td className="border border-black px-2 py-1.5 text-center">{r.chitMonth}</td>
+                          <td className="border border-black px-2 py-1.5 text-center">{r.bidMonth}</td>
+                          <td className="border border-black px-2 py-1.5 text-center">{r.chitTakenMonth}</td>
+                          <td className="border border-black px-2 py-1.5 text-center">{r.statusText}</td>
+                          <td className="border border-black px-2 py-1.5 text-right tabular-nums">
+                            {Math.round(r.amountPaise / 100).toLocaleString('en-IN')}
+                          </td>
+                        </tr>
+                      ))}
+                      <tr>
+                        <td colSpan={7} className="border border-slate-300 px-2 py-1.5 text-[11px] text-slate-600">
+                          <span className="inline-block w-2.5 h-2.5 bg-[#FF0000] border border-black align-middle mr-1" />
+                          {tr('Red = Chit Collected / Taken')} ·{' '}
+                          <span className="inline-block w-2.5 h-2.5 bg-white border border-black align-middle mx-1" />
+                          {tr('White = Not Collected Yet')}
+                        </td>
+                        <td colSpan={2} className="bg-[#92D050] text-black font-bold border border-black px-2 py-1.5 text-center">
+                          {billModel.footerLabel}
+                        </td>
+                        <td className="bg-[#92D050] text-black font-bold border border-black px-2 py-1.5 text-right tabular-nums">
+                          {Math.round(billModel.totalPaise / 100).toLocaleString('en-IN')}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
 
             {/* Crisp Financial Document Preview */}
             <div className="border border-[#CBD5E1] rounded-lg overflow-hidden bg-white">

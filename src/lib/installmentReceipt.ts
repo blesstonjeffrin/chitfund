@@ -1,5 +1,5 @@
 import { api } from './api';
-import type { HistoryRow, ReceiptPdfPayload } from './pdfGenerator';
+import type { CustomerMonthSlotSummary, HistoryRow, ReceiptPdfPayload } from './pdfGenerator';
 
 interface ReceiptDetailPayload {
   history?: HistoryRow[];
@@ -19,6 +19,12 @@ interface ReceiptDetailPayload {
     remaining_months: number;
     payment_method: string;
     transaction_ref: string | null;
+    group_start_date?: string | null;
+    chit_value_paise?: number | null;
+    withdrawal_month?: number | null;
+    payout_status?: string | null;
+    due_date?: string | null;
+    customer_month_slots?: CustomerMonthSlotSummary[];
   };
   company: {
     company_name: string;
@@ -64,6 +70,12 @@ export function receiptPayload(d: ReceiptDetailPayload, info: {
     remainingMonths: d.receipt.remaining_months,
     paymentMethod: d.receipt.payment_method,
     transactionRef: d.receipt.transaction_ref,
+    groupStartDate: d.receipt.group_start_date ?? null,
+    chitValuePaise: d.receipt.chit_value_paise ?? null,
+    withdrawalMonth: d.receipt.withdrawal_month ?? null,
+    payoutStatus: d.receipt.payout_status ?? null,
+    dueDate: d.receipt.due_date ?? null,
+    customerMonthSlots: d.receipt.customer_month_slots ?? [],
     footerNote: d.receipt.payment_status === 'UNPAID' ? 'Monthly bill. Please retain your receipt after payment.' : d.company.receipt_footer_note,
   };
 }

@@ -1,6 +1,7 @@
 import { Download } from 'lucide-react';
 import { Button } from './ui/Primitives';
-import { createCustomerBill, type BillDetails } from '@/lib/customerBill';
+import { type BillDetails } from '@/lib/customerBill';
+import { downloadMonthlyCustomerBillImage } from '@/lib/billImageGenerator';
 import { useState } from 'react';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { formatINR } from '@shared/money';
@@ -50,8 +51,7 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
         </select>
       </label>
       {canDownload && <Button disabled={!rows.length} icon={<Download size={17}/>} onClick={() => {
-        const doc = createCustomerBill(details, schedule, month, { rows, total, paid, remaining });
-        doc.save('Bill-' + details.customer.customer_code + '-' + month + '.pdf');
+        void downloadMonthlyCustomerBillImage(details, schedule, month);
       }}>{t('Download Monthly Bill')}</Button>}
       <PaymentStatusFilter value={filter} onChange={setFilter}/>
     </div>

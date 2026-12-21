@@ -859,6 +859,56 @@ async function statement(category: string, memberId: number, month: number) {
   };
 }
 
+async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
+  return pgQuery<{
+    chit_category: 'FIXED' | 'BID';
+    due_id: number;
+    membership_id: number;
+    membership_code: string;
+    group_name: string;
+    group_start_date: string;
+    chit_value_paise: number;
+    month_number: number;
+    due_date: string;
+    withdrawal_month: number | null;
+    payout_status: string;
+    applied_bid_paise: number;
+    installment_paise: number;
+    amount_paid_paise: number;
+    balance_paise: number;
+  }>(
+    `SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id, fc.membership_code,
+            fg.group_name, fg.start_date::text AS group_start_date, fs.chit_value_paise,
+            fd.month_number, fd.due_date::text AS due_date, fc.withdrawal_month,
+            fc.payout_status, 0::bigint AS applied_bid_paise,
+            fd.installment_paise, fd.amount_paid_paise,
+            (fd.installment_paise - fd.amount_paid_paise) AS balance_paise
+     FROM fixed_dues fd
+     JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
+     JOIN fixed_groups fg ON fg.id = fc.group_id
+     JOIN fixed_series fs ON fs.series_code = fc.series_code
+     WHERE fd.customer_id = $1 AND TO_CHAR(fd.due_date, 'YYYY-MM') = $2
+       AND fc.membership_status != 'CANCELLED'
+     UNION ALL
+     SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id, bm.membership_code,
+            bg.group_name, bg.start_date::text AS group_start_date, bs.chit_value_paise,
+            md.month_number, md.due_date::text AS due_date, bm.won_month AS withdrawal_month,
+            CASE WHEN bm.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status,
+            COALESCE(bmo.applied_bid_paise, 0) AS applied_bid_paise,
+            md.installment_paise, md.amount_paid_paise,
+            (md.installment_paise - md.amount_paid_paise) AS balance_paise
+     FROM member_dues md
+     JOIN bid_members bm ON bm.id = md.bid_member_id
+     JOIN bid_group bg ON bg.id = bm.bid_group_id
+     JOIN bid_scheme bs ON bs.id = bg.scheme_id
+     JOIN bid_month bmo ON bmo.id = md.bid_month_id
+     WHERE md.customer_id = $1 AND TO_CHAR(md.due_date, 'YYYY-MM') = $2
+       AND bm.status != 'REMOVED'
+     ORDER BY group_name ASC, membership_id ASC`,
+    [customerId, yearMonth],
+  );
+}
+
 paymentRouter.get('/bills/:category/:id', requireAuth, requirePermission('receipts.view'), async (req, res) => {
   const { category, id } = req.params;
   if (!['FIXED', 'BID'].includes(String(category)) || !Number.isSafeInteger(Number(id))) {
@@ -867,14 +917,22 @@ paymentRouter.get('/bills/:category/:id', requireAuth, requirePermission('receip
   }
   const fixed = category === 'FIXED';
   const due = await pgQueryOne<{
+    customer_id: number;
     month_number: number;
     due_date: string;
     amount_paise: number;
     membership_id: number;
     duration_months: number;
+    group_start_date: string;
+    chit_value_paise: number;
+    withdrawal_month: number | null;
+    payout_status: string;
   } & Record<string, unknown>>(
-    `SELECT d.month_number, d.due_date, (d.installment_paise - d.amount_paid_paise) AS amount_paise,
-            m.id AS membership_id, m.membership_code, g.group_name, g.group_code, s.duration_months,
+    `SELECT d.customer_id, d.month_number, d.due_date, (d.installment_paise - d.amount_paid_paise) AS amount_paise,
+            d.installment_paise, d.amount_paid_paise,
+            m.id AS membership_id, m.membership_code, g.group_name, g.group_code,
+            g.start_date::text AS group_start_date, s.chit_value_paise, s.duration_months,
+            ${fixed ? 'm.withdrawal_month, m.payout_status' : "m.won_month AS withdrawal_month, CASE WHEN m.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status"},
             c.full_name AS customer_name, c.customer_code, c.mobile AS customer_mobile
      FROM ${
        fixed
@@ -889,6 +947,8 @@ paymentRouter.get('/bills/:category/:id', requireAuth, requirePermission('receip
     return;
   }
   const month = Number(due.month_number);
+  const yearMonth = String(due.due_date).slice(0, 7);
+  const customerMonthSlots = await loadCustomerMonthSlots(Number(due.customer_id), yearMonth);
   res.json({
     ...(await statement(String(category), Number(due.membership_id), month)),
     receipt: {
@@ -900,6 +960,7 @@ paymentRouter.get('/bills/:category/:id', requireAuth, requirePermission('receip
       remaining_months: Math.max(0, Number(due.duration_months) - month),
       payment_method: '-',
       transaction_ref: null,
+      customer_month_slots: customerMonthSlots,
     },
   });
 });
@@ -908,9 +969,11 @@ paymentRouter.get('/receipts/:id', requireAuth, requirePermission('receipts.view
   const id = Number(req.params.id);
   const receipt = await pgQueryOne<
     {
+      customer_id: number;
       chit_category: string;
       membership_id: number;
       month_number: number;
+      due_date: string;
       snapshot_json: unknown;
     } & Record<string, unknown>
   >(
@@ -918,7 +981,12 @@ paymentRouter.get('/receipts/:id', requireAuth, requirePermission('receipts.view
             p.payment_code, p.payment_status, COALESCE(p.fixed_customer_id, p.bid_member_id) AS membership_id,
             GREATEST(0, COALESCE(fs.duration_months, bs.duration_months) - r.month_number) AS remaining_months,
             COALESCE(fc.membership_code, bm.membership_code) as membership_code,
-            COALESCE(fg.group_code, bg.group_code) as group_code
+            COALESCE(fg.group_code, bg.group_code) as group_code,
+            COALESCE(fg.start_date, bg.start_date)::text as group_start_date,
+            COALESCE(fs.chit_value_paise, bs.chit_value_paise) as chit_value_paise,
+            COALESCE(fc.withdrawal_month, bm.won_month) as withdrawal_month,
+            COALESCE(fc.payout_status, CASE WHEN bm.has_won THEN 'PAID' ELSE 'PENDING' END) as payout_status,
+            COALESCE(fd.due_date, md.due_date, r.issued_date)::text as due_date
      FROM receipts r
      JOIN customers c ON c.id = r.customer_id
      JOIN payments p ON p.id = r.payment_id
@@ -928,6 +996,8 @@ paymentRouter.get('/receipts/:id', requireAuth, requirePermission('receipts.view
      LEFT JOIN bid_group bg ON bg.id = bm.bid_group_id
      LEFT JOIN fixed_series fs ON fs.series_code = fc.series_code
      LEFT JOIN bid_scheme bs ON bs.id = bg.scheme_id
+     LEFT JOIN fixed_dues fd ON fd.id = p.fixed_due_id
+     LEFT JOIN member_dues md ON md.id = p.member_due_id
      WHERE r.id = $1`,
     [id],
   );
@@ -937,8 +1007,15 @@ paymentRouter.get('/receipts/:id', requireAuth, requirePermission('receipts.view
     return;
   }
 
+  const yearMonth = String(receipt.due_date || receipt.issued_date || '').slice(0, 7);
+  const customerMonthSlots =
+    yearMonth.length === 7
+      ? await loadCustomerMonthSlots(Number(receipt.customer_id), yearMonth)
+      : [];
+
   const normalizedReceipt = {
     ...receipt,
+    customer_month_slots: customerMonthSlots,
     snapshot_json: toJsonString(receipt.snapshot_json, '{}'),
   };
 

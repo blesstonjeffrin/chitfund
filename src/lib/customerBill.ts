@@ -10,8 +10,20 @@ import type { ScheduledDue, monthlyPayments } from '@/components/CustomerMonthly
 export interface BillDetails {
   customer: { full_name: string; customer_code: string; mobile: string };
   contact?: { address: string; phone: string };
-  memberships: { id: number; category: 'FIXED' | 'BID'; group_name: string; membership_code: string;
-    duration_months: number; joined_date: string }[];
+  memberships: {
+    id: number;
+    category: 'FIXED' | 'BID';
+    group_name: string;
+    membership_code: string;
+    duration_months: number;
+    joined_date: string;
+    group_start_date?: string;
+    chit_value_paise?: number;
+    withdrawal_month?: number | null;
+    payout_status?: string;
+    has_won?: number | boolean;
+    won_month?: number | null;
+  }[];
   payments: { fixed_due_id?: number | null; member_due_id?: number | null; payment_status: string;
     amount_paise: number; payment_date: string; receipt_number?: string | null; payment_method: string }[];
 }

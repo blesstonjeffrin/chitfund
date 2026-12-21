@@ -8,8 +8,7 @@ import { formatINR } from '@shared/money';
 import { api } from '@/lib/api';
 import { isTamil, t } from '@/lib/language';
 import { getInstallmentReceipt } from '@/lib/installmentReceipt';
-import { createReceiptDocument } from '@/lib/pdfGenerator';
-import { localReceipt } from '@/lib/localPdf';
+import { createReceiptImageBlob } from '@/lib/billImageGenerator';
 import { useAuth } from '@/context/AuthContext';
 import type { FixedMembershipRow as Member } from '@/pages/FixedChitPage';
 import { Button, ErrorBanner, InputField, Modal, SelectField } from './ui/Primitives';
@@ -151,8 +150,8 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
       const data = await getInstallmentReceipt(due.receipt_id, { memberNumber: member.membership_code, groupCode: group.group_code });
       if (data.status !== 'COMPLETED' || data.customerCode !== member.customer_code || data.monthNumber !== due.month_number)
         throw new Error(t('Check the latest receipt before sharing.'));
-      const doc = isTamil() || /[\u0B80-\u0BFF]/.test(JSON.stringify(data)) ? localReceipt(data, false) : createReceiptDocument(data);
-      const file = new File([doc.output('blob')], data.receiptNumber + '.pdf', { type: 'application/pdf' });
+      const blob = await createReceiptImageBlob(data);
+      const file = new File([blob], data.receiptNumber + '.png', { type: 'image/png' });
       const phone = whatsappNumber(data.customerMobile || '');
       const text = [data.companyName, t('Payment Receipt') + ' ' + data.receiptNumber,
         data.customerName, group.group_name + ' · ' + member.membership_code + ' · ' + t('Month') + ' ' + data.monthNumber,
@@ -352,15 +351,15 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
           <div className="flex gap-2 flex-wrap">
             {canShare && <Button icon={<Share2 size={16}/>} onClick={async () => {
               try { await navigator.share({ files: [receipt.file] }); }
-              catch (err) { if ((err as Error).name !== 'AbortError') setError(t('Download the PDF and attach it in WhatsApp.')); }
-            }}>{t('Share PDF')}</Button>}
+              catch (err) { if ((err as Error).name !== 'AbortError') setError(t('Download the receipt image and attach it in WhatsApp.')); }
+            }}>{t('Share Image')}</Button>}
             <Button variant="secondary" icon={<Download size={16}/>} onClick={() => {
               const a = document.createElement('a');
               a.href = URL.createObjectURL(receipt.file); a.download = receipt.file.name; a.click();
               setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-            }}>{t('Download PDF')}</Button>
+            }}>{t('Download Image')}</Button>
           </div>
-          {!canShare && <p className="text-xs">{t('Download the PDF and attach it in WhatsApp.')}</p>}
+          {!canShare && <p className="text-xs">{t('Download the receipt image and attach it in WhatsApp.')}</p>}
           {error && <ErrorBanner message={error}/>}
         </div>}
       </Modal>
