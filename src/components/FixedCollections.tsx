@@ -75,6 +75,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
   const [version, reload] = useState(0);
   const [error, setError] = useState('');
   const [pay, setPay] = useState<Target & { key: string }>();
+  const [payAmountRupees, setPayAmountRupees] = useState('');
   const [method, setMethod] = useState('UPI');
   const [date, setDate] = useState('');
   const [ref, setRef] = useState('');
@@ -95,18 +96,41 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
   async function record(e: React.FormEvent) {
     e.preventDefault();
     if (!pay || busy) return;
+
+    const { due, member } = pay;
+    const amountPaise = Math.round(Number(payAmountRupees) * 100);
+    if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
+      setError(t('Please enter a valid payment amount.'));
+      return;
+    }
+    if (amountPaise > due.balance_paise) {
+      setError(`${t('Payment amount exceeds remaining pending balance')} (${formatINR(due.balance_paise)}).`);
+      return;
+    }
+
     setBusy(true);
     setError('');
     try {
-      const { due, member } = pay;
       const result = await api.post<{ receipt: { id: number; receipt_number: string } }>('/api/payments', {
-        chitCategory: 'FIXED', dueId: due.id, amountPaise: due.balance_paise,
-        paymentDate: date, paymentMethod: method, paymentStatus: 'COMPLETED',
-        transactionRef: ref.trim() || null, idempotencyKey: pay.key, settleFixedBalance: true,
+        chitCategory: 'FIXED',
+        dueId: due.id,
+        amountPaise,
+        paymentDate: date,
+        paymentMethod: method,
+        paymentStatus: 'COMPLETED',
+        transactionRef: ref.trim() || null,
+        idempotencyKey: pay.key,
+        settleFixedBalance: amountPaise === due.balance_paise,
       });
-      const updated = { ...due, balance_paise: 0, amount_paid_paise: due.amount_paid_paise + due.balance_paise,
-        receipt_id: result.receipt.id, receipt_number: result.receipt.receipt_number,
-        receipt_amount: due.balance_paise, paid_date: date };
+      const updated = {
+        ...due,
+        balance_paise: due.balance_paise - amountPaise,
+        amount_paid_paise: due.amount_paid_paise + amountPaise,
+        receipt_id: result.receipt.id,
+        receipt_number: result.receipt.receipt_number,
+        receipt_amount: amountPaise,
+        paid_date: date,
+      };
       setDues(rows => rows?.map(row => row.id === due.id ? updated : row));
       setSaved({ member, due: updated });
       setPay(undefined);
@@ -180,7 +204,15 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
       </div>
       {error && !pay && !receipt && <ErrorBanner message={error} onRetry={close}/>}
       {saved && <div role="status" className="flex flex-wrap items-center gap-2 bg-emerald-50 text-emerald-800 text-sm p-3">
-        <CheckCircle2 size={18}/> {saved.member.customer_name} · {formatINR(saved.due.receipt_amount!)} {t('Paid')}
+        <CheckCircle2 size={18}/>
+        <span>
+          {saved.member.customer_name} · {formatINR(saved.due.receipt_amount!)} {t('Paid')}
+          {saved.due.balance_paise > 0 && (
+            <strong className="ml-2 text-amber-800">
+              · {t('Pending')}: {formatINR(saved.due.balance_paise)}
+            </strong>
+          )}
+        </span>
         {filter !== 'ALL' && filter !== 'PAID' && receiptButton(saved)}
         <button className="ml-auto underline" onClick={() => setSaved(undefined)}>{t('Dismiss')}</button>
       </div>}
@@ -203,17 +235,25 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
                   <button className="text-xs text-blue-700 underline" onClick={() => details(member.id)}>{t('View Details')}</button>
                 </div>
                 {due && state ? <>
-                  <div className="min-w-24">
+                  <div className="min-w-28">
                     <div className="font-bold tabular-nums">{formatINR(due.amount_paid_paise + due.balance_paise)}</div>
                     <PaymentLabel status={state} balance={due.balance_paise}/>
+                    {due.amount_paid_paise > 0 && due.balance_paise > 0 && (
+                      <div className="text-[11px] text-slate-600 tabular-nums mt-0.5">
+                        {t('Paid')}: {formatINR(due.amount_paid_paise)} · {t('Pending')}: <strong className="text-amber-800">{formatINR(due.balance_paise)}</strong>
+                      </div>
+                    )}
                     {!!due.awaiting_verification && <div className="text-xs">{t('Awaiting verification')}</div>}
                   </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {active && !paid && !due.awaiting_verification && <>
                     {canPay && <Button icon={<CheckCircle2 size={17}/>} onClick={() => {
-                      setError(''); setDate(businessNow().date); setRef('');
+                      setError('');
+                      setDate(businessNow().date);
+                      setRef('');
+                      setPayAmountRupees(String(due.balance_paise / 100));
                       setPay({ member, due, key: 'FIXED-' + due.id + '-' + Date.now() });
-                    }}>{t('Mark as Paid')}</Button>}
+                    }}>{due.amount_paid_paise > 0 ? t('Pay Balance / Partial') : t('Record Payment')}</Button>}
                     {link ? <a className={waClass} target="_blank" rel="noopener noreferrer" href={link}>
                       <MessageCircle size={17}/> {t('WhatsApp reminder')}
                     </a> : isDemoContactMobile(member.customer_mobile) ? (
@@ -249,24 +289,56 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
             <div className="ml-2.5 sm:ml-6 border-l-2 border-blue-200 bg-blue-50/40">{split}</div>
           </details>;
         })}
-      <Modal open={!!pay} onClose={close} title={t('Confirm Payment')} size="sm">
-        {pay && <form onSubmit={record} className="space-y-4">
-          <div className="rounded-xl bg-blue-50 p-4">
-            <div className="font-semibold">{pay.member.customer_name} · {group.group_name} · {pay.member.membership_code}</div>
-            <div className="text-sm">{t('Month')} {pay.due.month_number} · {dateLabel(pay.due.due_date)}</div>
-            <div className="text-2xl font-bold mt-2">{formatINR(pay.due.balance_paise)}</div>
-          </div>
-          <SelectField label={t('Payment Method')} value={method} onChange={e => setMethod(e.target.value)}>
-            {['UPI','CASH','BANK_TRANSFER','CHEQUE','OTHER'].map(m => <option key={m} value={m}>{t(m.replaceAll('_',' '))}</option>)}
-          </SelectField>
-          <InputField type="date" required label={t('Payment Date')} value={date} onChange={e => setDate(e.target.value)}/>
-          <InputField label={t('Transaction reference (optional)')} maxLength={120} value={ref} onChange={e => setRef(e.target.value)}/>
-          {error && <ErrorBanner message={error}/>}
-          <div className="flex flex-wrap gap-2 justify-end">
-            <Button type="button" variant="secondary" disabled={busy} onClick={close}>{t('Cancel')}</Button>
-            <Button type="submit" loading={busy} disabled={busy}>{t('Confirm Payment')}</Button>
-          </div>
-        </form>}
+      <Modal open={!!pay} onClose={close} title={t('Record Installment Payment')} size="sm">
+        {pay && (() => {
+          const enteredPaise = Math.round(Number(payAmountRupees || 0) * 100);
+          const remainingAfter = Math.max(0, pay.due.balance_paise - (Number.isFinite(enteredPaise) ? enteredPaise : 0));
+          return (
+            <form onSubmit={record} className="space-y-4">
+              <div className="rounded-xl bg-blue-50 p-4 space-y-1">
+                <div className="font-semibold">{pay.member.customer_name} · {group.group_name} · {pay.member.membership_code}</div>
+                <div className="text-sm">{t('Month')} {pay.due.month_number} · {dateLabel(pay.due.due_date)}</div>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs pt-1 text-slate-700">
+                  <span>{t('Installment')}: <strong>{formatINR(pay.due.amount_paid_paise + pay.due.balance_paise)}</strong></span>
+                  {pay.due.amount_paid_paise > 0 && (
+                    <span>{t('Already Paid')}: <strong className="text-emerald-700">{formatINR(pay.due.amount_paid_paise)}</strong></span>
+                  )}
+                </div>
+                <div className="text-xl font-bold mt-1 text-blue-950">
+                  {t('Pending Balance')}: {formatINR(pay.due.balance_paise)}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <InputField
+                  label={t('Payment Amount (INR)')}
+                  type="number"
+                  step="1"
+                  min="1"
+                  max={pay.due.balance_paise / 100}
+                  required
+                  value={payAmountRupees}
+                  onChange={e => { setPayAmountRupees(e.target.value); setError(''); }}
+                />
+                {Number.isFinite(enteredPaise) && enteredPaise > 0 && enteredPaise < pay.due.balance_paise && (
+                  <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                    {t('Partial payment')}: {t('Remaining pending balance for this customer')}{' '}
+                    <strong>{formatINR(remainingAfter)}</strong>
+                  </p>
+                )}
+              </div>
+              <SelectField label={t('Payment Method')} value={method} onChange={e => setMethod(e.target.value)}>
+                {['UPI','CASH','BANK_TRANSFER','CHEQUE','OTHER'].map(m => <option key={m} value={m}>{t(m.replaceAll('_',' '))}</option>)}
+              </SelectField>
+              <InputField type="date" required label={t('Payment Date')} value={date} onChange={e => setDate(e.target.value)}/>
+              <InputField label={t('Transaction reference (optional)')} maxLength={120} value={ref} onChange={e => setRef(e.target.value)}/>
+              {error && <ErrorBanner message={error}/>}
+              <div className="flex flex-wrap gap-2 justify-end">
+                <Button type="button" variant="secondary" disabled={busy} onClick={close}>{t('Cancel')}</Button>
+                <Button type="submit" loading={busy} disabled={busy}>{t('Confirm Payment')}</Button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
       <Modal open={!!receipt} onClose={close} title={t('Send receipt')} size="sm">
         {receipt && <div className="space-y-3">

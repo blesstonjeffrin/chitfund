@@ -345,6 +345,32 @@ describe('End-to-End Fixed Chit & Bid Chit Group -> Member -> Payment -> Receipt
     expect(fxDue1After.receipt_id).toBe(fxReceiptId);
     expect(fxDue1After.receipt_number).toBe(fxReceiptNo);
 
+    // 6b. Record partial payment on Month 2 Fixed due & verify remaining pending balance
+    const fxDue2 = fxDetailAfter.body.dues.find((d: { month_number: number }) => d.month_number === 2);
+    const partialFxPaise = 200_000; // ₹2,000 partial
+    const payFxPart = await req('/api/payments', {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        chitCategory: 'FIXED',
+        dueId: fxDue2.id,
+        settleFixedBalance: false,
+        amountPaise: partialFxPaise,
+        paymentMethod: 'CASH',
+        paymentStatus: 'COMPLETED',
+        paymentDate: '2026-12-14',
+        idempotencyKey: `FX-PART-${fxDue2.id}`,
+      }),
+    });
+    expect(payFxPart.status).toBe(201);
+    const collectionsAfterPart = await collections();
+    expect(collectionsAfterPart[1]).toMatchObject({
+      id: fxDue2.id,
+      amount_paid_paise: partialFxPaise,
+      balance_paise: fxDue2.installment_paise - partialFxPaise,
+    });
+    expect(paymentStatus(collectionsAfterPart[1])).toBe('PARTIALLY_PAID');
+
     // 7. Verify Receipt endpoint & PDF generation contain memberNumber and Paid status
     const receiptRes = await req(`/api/payments/receipts/${fxReceiptId}`, { cookie: superCookie });
     expect(receiptRes.status).toBe(200);
@@ -493,7 +519,7 @@ describe('End-to-End Fixed Chit & Bid Chit Group -> Member -> Payment -> Receipt
       (p: { chit_category: string; payment_status: string }) =>
         p.chit_category === 'BID' && p.payment_status === 'COMPLETED',
     );
-    expect(fixedPaidTx).toHaveLength(1);
+    expect(fixedPaidTx).toHaveLength(2);
     expect(bidPaidTx).toHaveLength(1);
   });
 
