@@ -567,21 +567,6 @@ bidChitRouter.post(
           indirectName: d.indirectName,
         });
 
-        const existingActive = await pgQueryOne<{ id: number }>(
-          `SELECT id FROM bid_members
-           WHERE bid_group_id = $1 AND customer_id = $2
-             AND COALESCE(LOWER(slot_holder_name), '') = COALESCE(LOWER($3), '')
-             AND status = 'ACTIVE'`,
-          [groupId, resolvedCustomer.id, slotHolderName],
-          client,
-        );
-        if (existingActive) {
-          throw new EnrollmentValidationError(
-            `${slotHolderName || resolvedCustomer.full_name} is already an active member of ${group.group_name}.`,
-            409,
-          );
-        }
-
         const nextSlotRow = await pgQueryOne<{ max_slot: number }>(
           'SELECT COALESCE(MAX(slot_number), 0) as max_slot FROM bid_members WHERE bid_group_id = $1',
           [groupId],
@@ -819,11 +804,22 @@ bidChitRouter.post('/auctions/preview', requireAuth, requirePermission('bid_chit
   const schema = z.object({
     bidGroupId: z.number().int().positive(),
     monthNumber: z.number().int().min(1),
-    bidAmountPaise: z.number().int().nonnegative().nullable().optional(),
+    bidAmountPaise: z
+      .number()
+      .int()
+      .nonnegative()
+      .refine((v) => v % 100 === 0, {
+        message: 'Decimal bid values are not allowed. Enter a whole-number rupee amount.',
+      })
+      .nullable()
+      .optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid preview request', issues: parsed.error.issues });
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message || 'Invalid preview request',
+      issues: parsed.error.issues,
+    });
     return;
   }
 
@@ -955,11 +951,22 @@ bidChitRouter.post(
       auctionDate: z.iso.date().optional(),
       expectedMemberCount: z.number().int().positive().optional(),
       winnerMemberId: z.number().int().positive().nullable().optional(),
-      bidAmountPaise: z.number().int().nonnegative().nullable().optional(),
+      bidAmountPaise: z
+        .number()
+        .int()
+        .nonnegative()
+        .refine((v) => v % 100 === 0, {
+          message: 'Decimal bid values are not allowed. Enter a whole-number rupee amount.',
+        })
+        .nullable()
+        .optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid auction payload', issues: parsed.error.issues });
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid auction payload',
+        issues: parsed.error.issues,
+      });
       return;
     }
 

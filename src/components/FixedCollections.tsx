@@ -345,7 +345,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
           <p>{receipt.target.due.receipt_number} · {t('Month')} {receipt.target.due.month_number} · {formatINR(receipt.target.due.receipt_amount!)}</p>
           {receipt.url ? <a href={receipt.url} className={waClass + ' w-full'} target="_blank" rel="noopener noreferrer"><MessageCircle size={18}/>{t('WhatsApp receipt')}</a>
             : isDemoContactMobile(receipt.target.member.customer_mobile)
-              ? <p className="text-xs font-medium px-2.5 py-1.5 rounded bg-slate-100 text-slate-700">{t('External WhatsApp launch unavailable for this contact number. Download receipt PDF below.')}</p>
+              ? <p className="text-xs font-medium px-2.5 py-1.5 rounded bg-slate-100 text-slate-700">{t('External WhatsApp launch unavailable for this contact number. Download the receipt image below.')}</p>
               : <p>{t('Valid 10-digit Indian mobile number required for WhatsApp.')}</p>}
           <p className="text-sm text-slate-600">{t('WhatsApp opens a text receipt. Tap Send in the chat.')}</p>
           <div className="flex gap-2 flex-wrap">

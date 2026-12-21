@@ -17,6 +17,7 @@ interface ReceiptDetailPayload {
     month_number: number;
     issued_date: string;
     amount_paise: number;
+    remaining_outstanding_paise?: number | null;
     remaining_months: number;
     payment_method: string;
     transaction_ref: string | null;
@@ -69,6 +70,7 @@ export function receiptPayload(d: ReceiptDetailPayload, info: {
     monthNumber: d.receipt.month_number,
     issuedDate: d.receipt.issued_date,
     amountPaise: d.receipt.amount_paise,
+    remainingOutstandingPaise: d.receipt.remaining_outstanding_paise ?? null,
     remainingMonths: d.receipt.remaining_months,
     paymentMethod: d.receipt.payment_method,
     transactionRef: d.receipt.transaction_ref,

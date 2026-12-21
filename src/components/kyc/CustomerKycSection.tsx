@@ -377,12 +377,14 @@ export function CustomerKycSection({
       lowerName.endsWith('.jpg') ||
       lowerName.endsWith('.jpeg') ||
       lowerName.endsWith('.png') ||
+      lowerName.endsWith('.webp') ||
       lowerName.endsWith('.pdf');
     if (
       !isAllowedExt &&
-      !KYC_ALLOWED_MIME_TYPES.includes(file.type as (typeof KYC_ALLOWED_MIME_TYPES)[number])
+      !KYC_ALLOWED_MIME_TYPES.includes(file.type as (typeof KYC_ALLOWED_MIME_TYPES)[number]) &&
+      file.type !== 'image/webp'
     ) {
-      setUploadError(tr('Invalid file format. Only JPG, JPEG, PNG, and PDF files are permitted.'));
+      setUploadError(tr('Invalid file format. Only JPG, JPEG, PNG, WebP, and PDF files are permitted.'));
       return;
     }
 
@@ -935,7 +937,7 @@ export function CustomerKycSection({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+              accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -960,7 +962,7 @@ export function CustomerKycSection({
                   <span className="text-[#3676B8] underline">{tr('Choose a file')}</span>
                 </p>
                 <p className="text-[11px] text-[#758195] mt-1">
-                  JPG, JPEG, PNG, or PDF ({tr('Any size accepted · automatically compressed & stored ≤ 2 MB')})
+                  JPG, JPEG, PNG, WebP, or PDF ({tr('Any size accepted · automatically compressed & stored ≤ 2 MB')})
                 </p>
               </div>
             )}

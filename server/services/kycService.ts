@@ -450,21 +450,23 @@ export async function getCustomerKycSummary(customerId: number, client?: PoolCli
   };
 }
 
-export async function saveUploadedCustomerDocument(params: {
-  customerId: number;
-  documentType: string;
-  storagePath: string;
-  fileName: string;
-  fileType: string;
-  fileSize: number;
-  maskedIdNumber: string | null;
-  consentRecorded: boolean;
-  extractedAddress?: string | null;
-  extractedPinCode?: string | null;
-  user: AuthUser;
-  ipAddress?: string | null;
-}) {
-  return runPgTransaction(async (client) => {
+export async function saveUploadedCustomerDocumentInTx(
+  params: {
+    customerId: number;
+    documentType: string;
+    storagePath: string;
+    fileName: string;
+    fileType: string;
+    fileSize: number;
+    maskedIdNumber: string | null;
+    consentRecorded: boolean;
+    extractedAddress?: string | null;
+    extractedPinCode?: string | null;
+    user: AuthUser;
+    ipAddress?: string | null;
+  },
+  client: PoolClient,
+) {
     await pgQueryOne('SELECT id FROM customers WHERE id = $1 FOR UPDATE', [params.customerId], client);
 
     const existingCurrent = await pgQueryOne<{
@@ -578,7 +580,45 @@ export async function saveUploadedCustomerDocument(params: {
     );
 
     return { documentId: inserted.id, evaluation, updatedAddress };
-  });
+}
+
+export async function saveUploadedCustomerDocument(params: {
+  customerId: number;
+  documentType: string;
+  storagePath: string;
+  fileName: string;
+  fileType: string;
+  fileSize: number;
+  maskedIdNumber: string | null;
+  consentRecorded: boolean;
+  extractedAddress?: string | null;
+  extractedPinCode?: string | null;
+  user: AuthUser;
+  ipAddress?: string | null;
+}) {
+  return runPgTransaction(async (client) => saveUploadedCustomerDocumentInTx(params, client));
+}
+
+export async function getMissingMandatoryKycDocs(
+  customerId: number,
+  client?: PoolClient,
+): Promise<string[]> {
+  const rows = await pgQuery<{ document_type: string }>(
+    `SELECT document_type
+     FROM customer_documents
+     WHERE customer_id = $1 AND is_current = TRUE AND upload_status != 'REMOVED'`,
+    [customerId],
+    client,
+  );
+  const present = new Set(rows.map((r) => r.document_type));
+  const missing: string[] = [];
+  if (!present.has('AADHAAR_FRONT') && !present.has('AADHAAR_BACK')) {
+    missing.push('AADHAAR_FRONT');
+  }
+  if (!present.has('GAS_CYLINDER_BILL')) {
+    missing.push('GAS_CYLINDER_BILL');
+  }
+  return missing;
 }
 
 export async function removePendingCustomerDocument(params: {

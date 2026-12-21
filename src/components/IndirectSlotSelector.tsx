@@ -23,7 +23,7 @@ export function IndirectSlotSelector({
 }) {
   if (!customer) return null;
   const indirects = customer.indirect_customers ?? [];
-  const directDisabled = Boolean(customer.has_direct_slot);
+  const directSlotCount = customer.direct_slot_count ?? (customer.has_direct_slot ? 1 : 0);
 
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2.5 text-xs">
@@ -32,17 +32,18 @@ export function IndirectSlotSelector({
       </div>
 
       <div className="space-y-1.5">
-        <label className={`flex items-center gap-2 ${directDisabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}`}>
+        <label className="flex items-center gap-2 cursor-pointer">
           <input
             type="radio"
             name="slotHolderMode"
             checked={mode === 'direct'}
-            disabled={directDisabled}
             onChange={() => onChangeMode('direct')}
           />
           <span>
             <strong>{t('Direct Customer')}:</strong> {customer.full_name}
-            {directDisabled ? ` (${t('Already enrolled directly')})` : ''}
+            {directSlotCount > 0
+              ? ` (${t('Creates Membership')} #${directSlotCount + 1})`
+              : ''}
           </span>
         </label>
 

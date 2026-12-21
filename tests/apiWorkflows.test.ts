@@ -3,6 +3,7 @@ import type { Server } from 'node:http';
 import { afterAll, beforeAll, vi, describe, expect, it } from 'vitest';
 import {
   assertIsolatedTestDatabase,
+  registerTestCustomerWithKyc,
   resetSyntheticTestData,
   shutdownTestDbPool,
 } from './helpers/pgTestHelper';
@@ -97,46 +98,31 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
   });
 
   it('manages customers, prevents duplicate mobile numbers, and runs complete Fixed Chit + Payment + Receipt + Payout lifecycle', async () => {
-    // 1. Create two customers
-    const c1 = await req('/api/customers', {
-      method: 'POST',
-      cookie: superCookie,
-      body: JSON.stringify({
-        fullName: 'Test Customer One',
-        mobile: '9900112233',
-        email: 'c1@test.in',
-        address: '10 MG Road, Bengaluru',
-        registrationDate: '2026-07-01',
-        status: 'ACTIVE',
-      }),
+    // 1. Create two customers with mandatory Aadhaar + Gas Cylinder Bill (PAN optional)
+    const c1 = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Test Customer One',
+      mobile: '9900112233',
+      email: 'c1@test.in',
+      address: '10 MG Road, Bengaluru',
+      registrationDate: '2026-07-01',
     });
     expect(c1.status).toBe(201);
     const cust1Id = c1.body.customer.id;
 
     // Duplicate mobile prevented
-    const dup = await req('/api/customers', {
-      method: 'POST',
-      cookie: superCookie,
-      body: JSON.stringify({
-        fullName: 'Duplicate Mobile User',
-        mobile: '9900112233',
-        address: 'Other Address',
-        registrationDate: '2026-07-01',
-        status: 'ACTIVE',
-      }),
+    const dup = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Duplicate Mobile User',
+      mobile: '9900112233',
+      address: 'Other Address',
+      registrationDate: '2026-07-01',
     });
     expect(dup.status).toBe(409);
 
-    const c2 = await req('/api/customers', {
-      method: 'POST',
-      cookie: superCookie,
-      body: JSON.stringify({
-        fullName: 'Test Customer Two',
-        mobile: '9900112244',
-        address: '20 Residency Road, Bengaluru',
-        registrationDate: '2026-07-01',
-        status: 'ACTIVE',
-      }),
+    const c2 = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Test Customer Two',
+      mobile: '9900112244',
+      address: '20 Residency Road, Bengaluru',
+      registrationDate: '2026-07-01',
     });
     expect(c2.status).toBe(201);
     const cust2Id = c2.body.customer.id;
@@ -184,11 +170,19 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
     expect(sameMonthEnroll.status).toBe(201);
 
     // Month 1 is reserved for the company -> rejected
+    const companyMonthCust = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Company Month Check',
+      mobile: '9888811111',
+      address: 'Chennai',
+      registrationDate: '2026-07-01',
+    });
+    expect(companyMonthCust.status).toBe(201);
+
     const month1Attempt = await req('/api/fixed-chit/memberships', {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
-        customerDetails: { fullName: 'Company Month Check', mobile: '9888811111', address: 'Chennai' },
+        customerId: companyMonthCust.body.customer.id,
         groupId,
         withdrawalMonth: 1,
         registrationDate: '2026-07-01',
@@ -197,11 +191,19 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
     expect(month1Attempt.status).toBe(400);
 
     // Enrollment without predefined withdrawal month succeeds & Admin can edit withdrawal month anytime
+    const flexCust = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Flexible Withdrawal Member',
+      mobile: '9888822222',
+      address: 'Chennai',
+      registrationDate: '2026-07-01',
+    });
+    expect(flexCust.status).toBe(201);
+
     const flexEnroll = await req('/api/fixed-chit/memberships', {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
-        customerDetails: { fullName: 'Flexible Withdrawal Member', mobile: '9888822222', address: 'Chennai' },
+        customerId: flexCust.body.customer.id,
         groupId,
         registrationDate: '2026-07-01',
       }),
@@ -378,9 +380,11 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
     expect(mem.status).toBe(201);
 
     for (let i = 2; i <= 6; i++) {
-      const customer = await post('customers', {
-        fullName: 'Auction Customer ' + i, mobile: '990077880' + i, address: '10 MG Road',
-        registrationDate: '2026-07-01', status: 'ACTIVE',
+      const customer = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+        fullName: 'Auction Customer ' + i,
+        mobile: '990077880' + i,
+        address: '10 MG Road',
+        registrationDate: '2026-07-01',
       });
       expect(customer.status).toBe(201);
       const enrollment = await post('bid-chit/groups/' + groupId + '/members', {

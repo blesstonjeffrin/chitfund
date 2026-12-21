@@ -8,6 +8,7 @@ import { buildInstallmentWhatsAppLink } from '../shared/reminders';
 import { createReceiptDocument } from '../src/lib/pdfGenerator';
 import {
   assertIsolatedTestDatabase,
+  registerTestCustomerWithKyc,
   resetSyntheticTestData,
   shutdownTestDbPool,
 } from './helpers/pgTestHelper';
@@ -253,20 +254,24 @@ describe('End-to-End Fixed Chit & Bid Chit Group -> Member -> Payment -> Receipt
     expect(fgRes.status).toBe(201);
     const fixedGroupId = fgRes.body.group.id as number;
 
-    // 2. Enroll a customer directly in Fixed Chit
+    // 2. Register and enroll a customer in Fixed Chit
+    const custFx = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Lakshmi Narayanan',
+      mobile: '9880011223',
+      address: '42 MG Road',
+      city: 'Chennai',
+      district: 'Chennai',
+      state: 'Tamil Nadu',
+      pinCode: '600001',
+      registrationDate: '2026-10-01',
+    });
+    expect(custFx.status).toBe(201);
+
     const enrollFixed = await req('/api/fixed-chit/memberships', {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
-        customerDetails: {
-          fullName: 'Lakshmi Narayanan',
-          mobile: '9880011223',
-          address: '42 MG Road',
-          city: 'Chennai',
-          district: 'Chennai',
-          state: 'Tamil Nadu',
-          pinCode: '600001',
-        },
+        customerId: custFx.body.customer.id,
         groupId: fixedGroupId,
         withdrawalMonth: 7,
         registrationDate: '2026-10-01',
@@ -572,39 +577,47 @@ describe('End-to-End Fixed Chit & Bid Chit Group -> Member -> Payment -> Receipt
     const groupId = bgRes.body.group.id as number;
     const groupCode = bgRes.body.group.group_code as string;
 
-    // Enroll two members inline in this group
+    // Register and enroll two members in this group
+    const cust1Res = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Winner Candidate One',
+      mobile: '9876511101',
+      address: '10 First Street',
+      city: 'Chennai',
+      district: 'Chennai',
+      state: 'Tamil Nadu',
+      pinCode: '600002',
+      registrationDate: '2026-12-14',
+    });
+    expect(cust1Res.status).toBe(201);
+
     const mem1Res = await req(`/api/bid-chit/groups/${groupId}/members`, {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
-        customerDetails: {
-          fullName: 'Winner Candidate One',
-          mobile: '9876511101',
-          address: '10 First Street',
-          city: 'Chennai',
-          district: 'Chennai',
-          state: 'Tamil Nadu',
-          pinCode: '600002',
-        },
+        customerId: cust1Res.body.customer.id,
         joinedDate: '2026-12-14',
       }),
     });
     expect(mem1Res.status).toBe(201);
     const mem1Id = mem1Res.body.member.id as number;
 
+    const cust2Res = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Winner Candidate Two',
+      mobile: '9876511102',
+      address: '20 Second Street',
+      city: 'Chennai',
+      district: 'Chennai',
+      state: 'Tamil Nadu',
+      pinCode: '600003',
+      registrationDate: '2026-12-14',
+    });
+    expect(cust2Res.status).toBe(201);
+
     const mem2Res = await req(`/api/bid-chit/groups/${groupId}/members`, {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
-        customerDetails: {
-          fullName: 'Winner Candidate Two',
-          mobile: '9876511102',
-          address: '20 Second Street',
-          city: 'Chennai',
-          district: 'Chennai',
-          state: 'Tamil Nadu',
-          pinCode: '600003',
-        },
+        customerId: cust2Res.body.customer.id,
         joinedDate: '2026-12-14',
       }),
     });

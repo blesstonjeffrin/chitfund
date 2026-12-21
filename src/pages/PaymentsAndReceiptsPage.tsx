@@ -654,7 +654,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
     if (initialReceiptId) void openReceipt(initialReceiptId);
   }, [initialReceiptId, openReceipt]);
 
-  const handleDownloadPdf = (d: ReceiptDetailResponse) => {
+  const handleDownloadImage = (d: ReceiptDetailResponse) => {
     void downloadBillReceiptImage(receiptPayload(d));
   };
 
@@ -708,7 +708,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
             align: 'right',
             render: (r) => (
               <Button size="sm" variant="secondary" icon={<Eye className="w-3.5 h-3.5" />} onClick={() => openReceipt(r.id)}>
-                {tr("View / PDF")}
+                {tr("View Image")}
               </Button>
             ),
           },
@@ -737,7 +737,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
               <Button
                 size="sm"
                 icon={<Download className="w-3.5 h-3.5" />}
-                onClick={() => handleDownloadPdf(detail)}
+                onClick={() => handleDownloadImage(detail)}
               >
                 {tr("Download Receipt Image")}
               </Button>

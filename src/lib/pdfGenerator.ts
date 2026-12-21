@@ -51,6 +51,7 @@ export interface ReceiptPdfPayload {
   monthNumber: number;
   issuedDate: string;
   amountPaise: number;
+  remainingOutstandingPaise?: number | null;
   remainingMonths: number;
   paymentMethod: string;
   transactionRef: string | null;

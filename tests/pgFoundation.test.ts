@@ -46,6 +46,7 @@ describe('Phase 6B.1 PostgreSQL Foundation & Test Isolation', () => {
       '003_customer_profile_enhancements',
       '004_schema_alignment_and_security',
       '005_reference_seed_data',
+      '006_final_seven_requirements_alignment',
     ]);
     expect(status.userRolesCount).toBe(2);
     expect(status.fixedSeriesCount).toBe(4);

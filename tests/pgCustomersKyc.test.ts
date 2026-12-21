@@ -23,6 +23,7 @@ import { runPgTransaction } from '../server/db/postgres';
 import {
   apiReq,
   assertIsolatedTestDatabase,
+  registerTestCustomerWithKyc,
   resetSyntheticTestData,
   shutdownTestDbPool,
 } from './helpers/pgTestHelper';
@@ -112,16 +113,11 @@ describe('Phase 6B.3 & 6B.4 PostgreSQL Customers, Idempotency & Private KYC Stor
   });
 
   it('creates, searches, looks up, edits customers and persists enrollment idempotency in PostgreSQL', async () => {
-    const createRes = await apiReq(baseUrl, '/api/customers', {
-      method: 'POST',
-      cookie: superCookie,
-      body: JSON.stringify({
-        fullName: 'Synthetic Aravind',
-        mobile: '+91 90000 11111',
-        address: '10 Synthetic Street, Madurai',
-        registrationDate: '2026-12-18',
-        kycConsentGiven: true,
-      }),
+    const createRes = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Synthetic Aravind',
+      mobile: '+91 90000 11111',
+      address: '10 Synthetic Street, Madurai',
+      registrationDate: '2026-12-18',
     });
     expect(createRes.status).toBe(201);
     const cId = createRes.body.customer.id;
@@ -129,15 +125,11 @@ describe('Phase 6B.3 & 6B.4 PostgreSQL Customers, Idempotency & Private KYC Stor
     expect(createRes.body.customer.registration_date).toBe('2026-12-18');
 
     // Duplicate mobile rejected
-    const dupRes = await apiReq(baseUrl, '/api/customers', {
-      method: 'POST',
-      cookie: superCookie,
-      body: JSON.stringify({
-        fullName: 'Duplicate Person',
-        mobile: '+919000011111',
-        address: '12 Other Street',
-        registrationDate: '2026-12-18',
-      }),
+    const dupRes = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Duplicate Person',
+      mobile: '+919000011111',
+      address: '12 Other Street',
+      registrationDate: '2026-12-18',
     });
     expect(dupRes.status).toBe(409);
 
@@ -168,21 +160,21 @@ describe('Phase 6B.3 & 6B.4 PostgreSQL Customers, Idempotency & Private KYC Stor
     expect(updateRes.status).toBe(200);
     expect(updateRes.body.customer.full_name).toBe('Synthetic Aravind Updated');
 
-    // Direct TX helper + PostgreSQL durable idempotency test
-    const txCustomer = await runPgTransaction(async (client) => {
-      return resolveOrCreateCustomerInTx({
-        client,
-        customerDetails: {
-          fullName: 'Synthetic Inline',
-          mobile: '9000022222',
-          address: '20 Inline Road',
-        },
-        registrationDate: '2026-12-18',
-      });
-    });
-    expect(txCustomer.wasCreated).toBe(true);
-    expect(txCustomer.customer_code).toBe('CUS-0002');
-    expect((await findCustomersByMobile('9000022222')).length).toBe(1);
+    // Unverified inline customerDetails bypass is blocked in resolveOrCreateCustomerInTx
+    await expect(
+      runPgTransaction(async (client) => {
+        return resolveOrCreateCustomerInTx({
+          client,
+          customerDetails: {
+            fullName: 'Synthetic Inline',
+            mobile: '9000022222',
+            address: '20 Inline Road',
+          },
+          registrationDate: '2026-12-18',
+        });
+      }),
+    ).rejects.toThrow(/mandatory KYC registration/i);
+    expect((await findCustomersByMobile('9000022222')).length).toBe(0);
 
     await storeIdempotentResponse('enroll-idem-1', 'FIXED', 201, { membershipId: 99 });
     const replay = await getCachedIdempotentResponse('enroll-idem-1', 'FIXED');
@@ -194,12 +186,14 @@ describe('Phase 6B.3 & 6B.4 PostgreSQL Customers, Idempotency & Private KYC Stor
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
+        registrationMode: 'DRAFT',
         fullName: 'Synthetic Meena',
         mobile: '9000033333',
         address: '30 Synthetic Colony',
         registrationDate: '2026-12-18',
       }),
     });
+    expect(createRes.status).toBe(201);
     const customerId = createRes.body.customer.id;
 
     // Upload spoofed executable disguised as JPG -> rejected
@@ -299,5 +293,39 @@ describe('Phase 6B.3 & 6B.4 PostgreSQL Customers, Idempotency & Private KYC Stor
       cookie: superCookie,
     });
     expect(delPan.status).toBe(200);
+
+    // Draft customer cannot complete registration without Gas Cylinder Bill, succeeds once uploaded (PAN remains optional)
+    const prematureComplete = await apiReq(baseUrl, `/api/customers/${customerId}/complete-registration`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({}),
+    });
+    expect(prematureComplete.status).toBe(400);
+
+    const gasForm = new FormData();
+    gasForm.append('documentType', 'GAS_CYLINDER_BILL');
+    gasForm.append('consentGiven', 'true');
+    gasForm.append(
+      'file',
+      new Blob(
+        [Buffer.from('%PDF-1.4\n(Address: 99 Draft Completion Street, Madurai - 625002)\n%%EOF')],
+        { type: 'application/pdf' },
+      ),
+      'gas-bill.pdf',
+    );
+    const gasUpload = await fetch(`${baseUrl}/api/kyc/customers/${customerId}/documents`, {
+      method: 'POST',
+      headers: { Cookie: superCookie },
+      body: gasForm,
+    });
+    expect(gasUpload.status).toBe(201);
+
+    const completeOk = await apiReq(baseUrl, `/api/customers/${customerId}/complete-registration`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({}),
+    });
+    expect(completeOk.status).toBe(200);
+    expect(completeOk.body.customer.status).toBe('ACTIVE');
   });
 });

@@ -27,11 +27,14 @@ export async function apiRequest<T>(
   const devHeaders: Record<string, string> =
     import.meta.env.DEV && previewModeActive ? { 'X-Dev-Preview': '1' } : {};
 
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const baseHeaders: Record<string, string> = isFormData ? {} : { 'Content-Type': 'application/json' };
+
   const res = await fetch(path, {
     credentials: 'include',
     ...options,
     method,
-    headers: { 'Content-Type': 'application/json', ...devHeaders, ...(options.headers || {}) },
+    headers: { ...baseHeaders, ...devHeaders, ...(options.headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(data.error || 'Request failed (' + res.status + ')', res.status);
@@ -42,6 +45,8 @@ export const api = {
   get: <T>(path: string) => apiRequest<T>(path, { method: 'GET' }),
   post: <T>(path: string, body?: unknown) =>
     apiRequest<T>(path, { method: 'POST', body: body ? JSON.stringify(body) : undefined }),
+  postForm: <T>(path: string, formData: FormData) =>
+    apiRequest<T>(path, { method: 'POST', body: formData }),
   put: <T>(path: string, body?: unknown) =>
     apiRequest<T>(path, { method: 'PUT', body: body ? JSON.stringify(body) : undefined }),
   patch: <T>(path: string, body?: unknown) =>

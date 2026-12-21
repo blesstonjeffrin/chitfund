@@ -49,13 +49,13 @@ export function previewBid({
     calculationError = 'Add a customer to this group before entering a bid.';
   } else if (scheme && (standalone || currentAuctionMonthObj)) {
     try {
-      if (!reserved && !/^\d+(?:\.\d{1,2})?$/.test(bidText)) {
-        throw new Error('Enter a highest bid with up to two decimal places.');
+      if (!reserved && !/^\d+$/.test(bidText.trim())) {
+        throw new Error('Enter a whole-number bid amount in rupees (decimals are not allowed).');
       }
       if (!Number.isSafeInteger(memberCount) || memberCount < 1) {
         throw new Error('Check the group size.');
       }
-      const bid = reserved ? 0 : rupeesToPaise(bidText);
+      const bid = reserved ? 0 : rupeesToPaise(bidText.trim());
       if (!reserved && bid < minBid) throw new Error('Bid must cover the commission of ' + formatINR(minBid) + '.');
       if (!reserved && bid > maxBid) throw new Error('Bid exceeds the group limit of ' + formatINR(maxBid) + '.');
       const customSchedule = scheduled && !reserved && bid !== scheduledBid;

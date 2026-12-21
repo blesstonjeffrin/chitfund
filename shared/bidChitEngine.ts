@@ -114,6 +114,9 @@ export function calculateBidMonth(input: BidCalculationInput): BidMonthCalculati
       throw new Error(`Winning bid amount is required for live auction Month ${monthNumber}`);
     }
     applicableBidPaise = assertSafeIntegerPaise(bidAmountPaise, 'bidAmountPaise');
+    if (applicableBidPaise % 100 !== 0) {
+      throw new Error('Decimal bid values are not allowed. Enter a whole-number rupee amount.');
+    }
   }
 
   // 3. Validate bid constraints.

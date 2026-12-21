@@ -4,6 +4,7 @@ import { createCustomerDetailsDocument, type CustomerExportPayload } from '../sr
 import { pgExecute } from '../server/db/postgres';
 import {
   assertIsolatedTestDatabase,
+  registerTestCustomerWithKyc,
   resetSyntheticTestData,
   shutdownTestDbPool,
 } from './helpers/pgTestHelper';
@@ -112,56 +113,48 @@ beforeAll(async () => {
   bidGroupId = bg.body.group.id;
 
   // Create 4 test customers covering all scenarios
-  const c1 = await req('/api/customers', {
-    method: 'POST',
-    cookie: superCookie,
-    body: JSON.stringify({
-      fullName: 'Ananya Sharma',
-      fatherHusbandName: 'Vikram Sharma',
-      gender: 'Female',
-      mobile: '9800011101',
-      alternateMobile: '9800011199',
-      email: 'ananya@test.in',
-      address: '12 Lake View Road',
-      city: 'Bengaluru',
-      district: 'Bengaluru Urban',
-      state: 'Karnataka',
-      pinCode: '560001',
-      dateOfBirth: '1991-03-14',
-      registrationDate: '2026-07-01',
-      status: 'ACTIVE',
-    }),
+  const c1 = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+    fullName: 'Ananya Sharma',
+    fatherHusbandName: 'Vikram Sharma',
+    gender: 'Female',
+    mobile: '9800011101',
+    alternateMobile: '9800011199',
+    email: 'ananya@test.in',
+    address: '12 Lake View Road',
+    city: 'Bengaluru',
+    district: 'Bengaluru Urban',
+    state: 'Karnataka',
+    pinCode: '560001',
+    dateOfBirth: '1991-03-14',
+    registrationDate: '2026-07-01',
   });
   custFixedOnlyId = c1.body.customer.id;
 
-  const c2 = await req('/api/customers', {
-    method: 'POST',
-    cookie: superCookie,
-    body: JSON.stringify({
-      fullName: 'Karthik Rao',
-      mobile: '9800011102',
-      address: '44 Gandhi Bazaar',
-      registrationDate: '2026-08-01',
-      status: 'ACTIVE',
-    }),
+  const c2 = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+    fullName: 'Karthik Rao',
+    mobile: '9800011102',
+    address: '44 Gandhi Bazaar',
+    registrationDate: '2026-08-01',
   });
   custBidOnlyId = c2.body.customer.id;
 
-  const c3 = await req('/api/customers', {
-    method: 'POST',
-    cookie: superCookie,
-    body: JSON.stringify({
-      fullName: 'Deepa Menon',
-      mobile: '9800011103',
-      address: '88 MG Road',
-      registrationDate: '2026-08-15',
-      status: 'ACTIVE',
-    }),
+  const c3 = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+    fullName: 'Deepa Menon',
+    mobile: '9800011103',
+    address: '88 MG Road',
+    registrationDate: '2026-08-15',
   });
   custBothId = c3.body.customer.id;
 
-  const c4 = await req('/api/customers', {
-    method: 'POST',
+  const c4 = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+    fullName: 'Ramesh Iyer',
+    mobile: '9800011104',
+    address: '5 Temple Street',
+    registrationDate: '2026-09-01',
+  });
+  custNoGroupId = c4.body.customer.id;
+  await req(`/api/customers/${custNoGroupId}`, {
+    method: 'PUT',
     cookie: superCookie,
     body: JSON.stringify({
       fullName: 'Ramesh Iyer',
@@ -171,7 +164,6 @@ beforeAll(async () => {
       status: 'INACTIVE',
     }),
   });
-  custNoGroupId = c4.body.customer.id;
 
   // Enrollments:
   // c1 -> Fixed only (Alpha)

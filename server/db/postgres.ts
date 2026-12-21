@@ -314,9 +314,24 @@ export async function ensurePgInitialized(): Promise<void> {
           ALTER TABLE fixed_customers ADD COLUMN IF NOT EXISTS slot_holder_name VARCHAR(250);
           ALTER TABLE bid_members ADD COLUMN IF NOT EXISTS slot_holder_name VARCHAR(250);
           DROP INDEX IF EXISTS ux_bid_members_active_customer;
-          CREATE UNIQUE INDEX IF NOT EXISTS ux_bid_members_active_customer_slot
-            ON bid_members (bid_group_id, customer_id, COALESCE(LOWER(slot_holder_name), ''))
-            WHERE status = 'ACTIVE';
+          DROP INDEX IF EXISTS ux_bid_members_active_customer_slot;
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END;
+
+        BEGIN
+          ALTER TABLE bid_month DROP CONSTRAINT IF EXISTS bid_month_whole_rupee_amounts_check;
+          ALTER TABLE bid_month ADD CONSTRAINT bid_month_whole_rupee_amounts_check
+            CHECK (applied_bid_paise % 100 = 0 AND installment_paise % 100 = 0);
+          ALTER TABLE member_dues DROP CONSTRAINT IF EXISTS member_dues_whole_rupee_installment_check;
+          ALTER TABLE member_dues ADD CONSTRAINT member_dues_whole_rupee_installment_check
+            CHECK (installment_paise % 100 = 0);
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END;
+
+        BEGIN
+          UPDATE company_settings
+          SET kyc_max_file_size_bytes = 2097152
+          WHERE kyc_max_file_size_bytes > 2097152;
         EXCEPTION WHEN OTHERS THEN NULL;
         END;
       END $$;

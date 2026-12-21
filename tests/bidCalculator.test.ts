@@ -19,19 +19,19 @@ function scenario(index = 1) {
 }
 
 describe('Bid calculator', () => {
-  it('recalculates the winning bid to the paise using group rounding', () => {
+  it('recalculates whole-number winning bids cleanly using group rounding', () => {
     const initial = previewBid(scenario());
-    const edited = previewBid({ ...scenario(), draftBid: '60000.39' });
+    const edited = previewBid({ ...scenario(), draftBid: '60000' });
     expect(initial.bidText).toBe('');
     expect(initial.previewCalc).toBeNull();
     expect(edited.estimateOnly).toBe(false);
     expect(edited.previewCalc).toMatchObject({
-      appliedBidPaise: 6000039, payoutPaise: 23999961, commissionPaise: 900000,
-      dividendPoolPaise: 5100039, individualDividendPaise: 255001, installmentPaise: 1745000,
+      appliedBidPaise: 6000000, payoutPaise: 24000000, commissionPaise: 900000,
+      dividendPoolPaise: 5100000, individualDividendPaise: 255000, installmentPaise: 1745000,
     });
   });
 
-  it.each(['', '8999.99', '135000.01', '10000.001', '-1'])('clears invalid bid %s', (draftBid) => {
+  it.each(['', '8999.99', '135000.01', '10000.001', '60000.39', '1000.50', '1500.75', '-1'])('rejects invalid or decimal bid %s', (draftBid) => {
     const result = previewBid({ ...scenario(), draftBid });
     expect(result.previewCalc).toBeNull();
     expect(result.calculationError).toBeTruthy();

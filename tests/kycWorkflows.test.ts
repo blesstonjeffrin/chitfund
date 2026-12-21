@@ -14,8 +14,11 @@ import { computeMonthlyDueDate15th } from '@shared/fixedChitEngine';
 import { resetMockKycStorageForTests } from '../server/services/kycStorageService';
 import {
   assertIsolatedTestDatabase,
+  makeTestGasBillPdf,
+  registerTestCustomerWithKyc,
   resetSyntheticTestData,
   shutdownTestDbPool,
+  TEST_VALID_JPEG,
 } from './helpers/pgTestHelper';
 
 process.env.NODE_ENV = 'test';
@@ -108,22 +111,37 @@ beforeAll(async () => {
   });
   secondAdminCookie = login2.setCookie!.split(';')[0];
 
+  // Unverified direct JSON active creation must be rejected (Requirement 3 anti-bypass)
+  const blockedActiveJson = await jsonReq('/api/customers', {
+    method: 'POST',
+    cookie: superCookie,
+    body: JSON.stringify({
+      fullName: 'Bypass Attempt',
+      mobile: '9888777665',
+      address: 'Bypass Road',
+      status: 'ACTIVE',
+    }),
+  });
+  expect(blockedActiveJson.status).toBe(400);
+
   const custRes = await jsonReq('/api/customers', {
     method: 'POST',
     cookie: superCookie,
     body: JSON.stringify({
+      registrationMode: 'DRAFT',
       fullName: 'KYC Test Customer',
       mobile: '9888777666',
       email: 'kyc.cust@test.in',
       address: '100 Brigade Road, Bengaluru',
       registrationDate: '2026-12-01',
       governmentIdRef: '123456789012',
-      status: 'ACTIVE',
     }),
   });
+  expect(custRes.status).toBe(201);
   customerId = custRes.body.customer.id;
-  // Verify governmentIdRef was automatically masked on save
+  // Verify governmentIdRef was automatically masked on save and draft starts INACTIVE
   expect(custRes.body.customer.government_id_ref).toBe('XXXX-XXXX-9012');
+  expect(custRes.body.customer.status).toBe('INACTIVE');
 });
 
 afterAll(async () => {
@@ -295,7 +313,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
       consentGiven: true,
     });
     expect(oversized.status).toBe(400);
-    expect(oversized.body.error).toMatch(/exceeds maximum/i);
+    expect(oversized.body.error).toMatch(/exceeds the maximum 2 MB limit/i);
   });
 
   it('uploads Aadhaar Front (JPEG), Aadhaar Back (PNG), and Gas Cylinder Bill (PDF) and auto-fills address', async () => {
@@ -510,5 +528,55 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
       body: JSON.stringify({ decision: 'APPROVED' }),
     });
     expect(forbiddenVerify.status).toBe(403);
+  });
+
+  it('enforces mandatory Aadhaar + Gas Cylinder Bill on /api/customers/register, keeps PAN optional, and auto-fills address from PDF', async () => {
+    // 1. Missing Aadhaar rejected
+    const noAadhaar = new FormData();
+    noAadhaar.append('fullName', 'No Aadhaar Customer');
+    noAadhaar.append('mobile', '9777700001');
+    noAadhaar.append('address', 'Manual Address');
+    noAadhaar.append('gasCylinderBillFile', new Blob([VALID_PDF], { type: 'application/pdf' }), 'gas.pdf');
+    const noAadhaarRes = await fetch(`${baseUrl}/api/customers/register`, {
+      method: 'POST',
+      headers: { Cookie: superCookie },
+      body: noAadhaar,
+    });
+    expect(noAadhaarRes.status).toBe(400);
+
+    // 2. Missing Gas Cylinder Bill rejected
+    const noGas = new FormData();
+    noGas.append('fullName', 'No Gas Customer');
+    noGas.append('mobile', '9777700002');
+    noGas.append('address', 'Manual Address');
+    noGas.append('aadhaarFile', new Blob([TEST_VALID_JPEG], { type: 'image/jpeg' }), 'aadhaar.jpg');
+    const noGasRes = await fetch(`${baseUrl}/api/customers/register`, {
+      method: 'POST',
+      headers: { Cookie: superCookie },
+      body: noGas,
+    });
+    expect(noGasRes.status).toBe(400);
+
+    // 3. Backend bypass with oversized >2MB JPEG rejected with standard 2MB message
+    const hugeImg = Buffer.concat([TEST_VALID_JPEG, Buffer.alloc(2 * 1024 * 1024 + 512)]);
+    const overRes = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Huge Doc Customer',
+      mobile: '9777700003',
+      address: 'Large Street',
+      aadhaarBuffer: hugeImg,
+    });
+    expect(overRes.status).toBe(400);
+    expect(overRes.body.error).toContain('2 MB limit');
+
+    // 4. Register WITH Aadhaar + Gas Bill PDF (no manual address & NO PAN) -> 201 ACTIVE with auto-filled address
+    const validReg = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Auto Address No PAN',
+      mobile: '9777700004',
+      gasBillBuffer: makeTestGasBillPdf('Address: 77 Gandhi Road, Salem - 636001'),
+    });
+    expect(validReg.status, JSON.stringify(validReg.body)).toBe(201);
+    expect(validReg.body.customer.status).toBe('ACTIVE');
+    expect(validReg.body.customer.address).toContain('77 Gandhi Road');
+    expect(validReg.body.customer.pin_code).toBe('636001');
   });
 });

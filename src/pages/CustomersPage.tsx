@@ -2,7 +2,9 @@ import { CustomerMonthlyPayments, type ScheduledDue } from '@/components/Custome
 import { PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
 import { formatDateDDMMYYYY } from '@shared/businessDate';
 import { formatDirectIndirectName, type IndirectCustomerEntry } from '@shared/indirectCustomers';
-import { extractAddressFromGasBillFile } from '@/lib/gasBillExtractor';
+import { extractAddressFromGasBillFile, extractIdNumberFromKycFile } from '@/lib/gasBillExtractor';
+import { compressDocumentToMaxBytes } from '@/lib/documentCompressor';
+import { KYC_MAX_FILE_SIZE_BYTES } from '@shared/kycEngine';
 import { t as tr } from '@/lib/language';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
@@ -103,6 +105,7 @@ interface CustomerRow {
   outstanding_paise: number;
   associated_groups?: AssociatedGroupSummary[];
   indirect_customers?: IndirectCustomerEntry[];
+  missing_mandatory_kyc?: string[];
 }
 
 interface FilterOptions {
@@ -308,7 +311,20 @@ export function CustomersPage({
   const [saving, setSaving] = useState(false);
   const [billFillBusy, setBillFillBusy] = useState(false);
   const [billFillNotice, setBillFillNotice] = useState<string | null>(null);
+  const [billFillWarning, setBillFillWarning] = useState(false);
   const billFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const aadhaarFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const panFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [aadhaarUploadFile, setAadhaarUploadFile] = useState<File | null>(null);
+  const [aadhaarUploadNote, setAadhaarUploadNote] = useState<string | null>(null);
+  const [aadhaarNumberInput, setAadhaarNumberInput] = useState('');
+  const [aadhaarBusy, setAadhaarBusy] = useState(false);
+  const [gasBillUploadFile, setGasBillUploadFile] = useState<File | null>(null);
+  const [gasBillCompressionNote, setGasBillCompressionNote] = useState<string | null>(null);
+  const [panUploadFile, setPanUploadFile] = useState<File | null>(null);
+  const [panUploadNote, setPanUploadNote] = useState<string | null>(null);
+  const [panNumberInput, setPanNumberInput] = useState('');
+  const [panBusy, setPanBusy] = useState(false);
 
   // Selected customer profile state
   const [selectedId, setSelectedId] = useState<number | null>(initialCustomerId || null);
@@ -461,6 +477,15 @@ export function CustomersPage({
     setForm(EMPTY_FORM);
     setFormError(null);
     setBillFillNotice(null);
+    setBillFillWarning(false);
+    setAadhaarUploadFile(null);
+    setAadhaarUploadNote(null);
+    setAadhaarNumberInput('');
+    setGasBillUploadFile(null);
+    setGasBillCompressionNote(null);
+    setPanUploadFile(null);
+    setPanUploadNote(null);
+    setPanNumberInput('');
     setModalOpen(true);
   };
 
@@ -509,7 +534,110 @@ export function CustomersPage({
     if (form.pinCode.trim() && !/^\d{6}$/.test(form.pinCode.trim())) {
       return tr('PIN code must be exactly 6 digits.');
     }
+    if (!editingCustomer) {
+      if (!aadhaarUploadFile) {
+        return tr('Aadhaar Card document is mandatory to register a customer.');
+      }
+      if (!gasBillUploadFile) {
+        return tr('House Gas Cylinder Bill document is mandatory to register a customer.');
+      }
+      const cleanAadhaar = aadhaarNumberInput.replace(/\D/g, '');
+      if (aadhaarNumberInput.trim() && cleanAadhaar.length !== 12) {
+        return tr('Aadhaar number must contain 12 digits when provided.');
+      }
+      const cleanPan = panNumberInput.trim().toUpperCase();
+      if (cleanPan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(cleanPan)) {
+        return tr('PAN must match standard 10-character format (e.g. ABCDE1234F).');
+      }
+    }
     return null;
+  };
+
+  const handleSelectAadhaarFile = async (f: File) => {
+    setAadhaarBusy(true);
+    setAadhaarUploadNote(null);
+    setFormError(null);
+    try {
+      const compressed = await compressDocumentToMaxBytes(f, KYC_MAX_FILE_SIZE_BYTES);
+      setAadhaarUploadFile(compressed.file);
+      const sizeKb = (compressed.compressedSize / 1024).toFixed(0);
+      setAadhaarUploadNote(
+        compressed.wasCompressed
+          ? `${compressed.file.name} · Compressed ${(compressed.originalSize / (1024 * 1024)).toFixed(2)} MB → ${sizeKb} KB`
+          : `${compressed.file.name} · ${sizeKb} KB (<= 2 MB)`,
+      );
+      const extracted = await extractIdNumberFromKycFile(f, 'AADHAAR_FRONT').catch(() => null);
+      if (extracted?.idNumber && !aadhaarNumberInput.trim()) {
+        setAadhaarNumberInput(extracted.idNumber);
+      }
+    } catch (err) {
+      setAadhaarUploadFile(null);
+      setFormError(err instanceof Error ? err.message : tr('Unable to process Aadhaar Card document.'));
+    } finally {
+      setAadhaarBusy(false);
+    }
+  };
+
+  const handleSelectGasBillFile = async (f: File) => {
+    setBillFillBusy(true);
+    setBillFillNotice(null);
+    setBillFillWarning(false);
+    setGasBillCompressionNote(null);
+    setFormError(null);
+    try {
+      const compressed = await compressDocumentToMaxBytes(f, KYC_MAX_FILE_SIZE_BYTES);
+      setGasBillUploadFile(compressed.file);
+      const sizeKb = (compressed.compressedSize / 1024).toFixed(0);
+      setGasBillCompressionNote(
+        compressed.wasCompressed
+          ? `${compressed.file.name} · Compressed ${(compressed.originalSize / (1024 * 1024)).toFixed(2)} MB → ${sizeKb} KB`
+          : `${compressed.file.name} · ${sizeKb} KB (<= 2 MB)`,
+      );
+      const res = await extractAddressFromGasBillFile(f).catch(() => null);
+      if (res?.parsed?.address) {
+        setForm((prev) => ({
+          ...prev,
+          address: res.parsed!.address,
+          pinCode: res.parsed!.pinCode || prev.pinCode,
+        }));
+        setBillFillNotice(tr('Address auto-filled from Gas Cylinder Bill. Review or edit below if needed.'));
+      } else {
+        setBillFillWarning(true);
+        setBillFillNotice(
+          tr('Low OCR confidence: could not auto-extract address from this bill. The file is attached; please type or verify the address manually below.'),
+        );
+      }
+    } catch (err) {
+      setGasBillUploadFile(null);
+      setFormError(err instanceof Error ? err.message : tr('Unable to process Gas Cylinder Bill document.'));
+    } finally {
+      setBillFillBusy(false);
+    }
+  };
+
+  const handleSelectPanFile = async (f: File) => {
+    setPanBusy(true);
+    setPanUploadNote(null);
+    setFormError(null);
+    try {
+      const compressed = await compressDocumentToMaxBytes(f, KYC_MAX_FILE_SIZE_BYTES);
+      setPanUploadFile(compressed.file);
+      const sizeKb = (compressed.compressedSize / 1024).toFixed(0);
+      setPanUploadNote(
+        compressed.wasCompressed
+          ? `${compressed.file.name} · Compressed ${(compressed.originalSize / (1024 * 1024)).toFixed(2)} MB → ${sizeKb} KB`
+          : `${compressed.file.name} · ${sizeKb} KB (<= 2 MB)`,
+      );
+      const extracted = await extractIdNumberFromKycFile(f, 'PAN_CARD').catch(() => null);
+      if (extracted?.idNumber && !panNumberInput.trim()) {
+        setPanNumberInput(extracted.idNumber);
+      }
+    } catch (err) {
+      setPanUploadFile(null);
+      setFormError(err instanceof Error ? err.message : tr('Unable to process PAN Card document.'));
+    } finally {
+      setPanBusy(false);
+    }
   };
 
   const saveCustomerRecord = async (continueToKyc: boolean) => {
@@ -523,24 +651,24 @@ export function CustomersPage({
     setBannerSuccess(null);
     setSaving(true);
     try {
-      const payload = {
-        fullName: form.fullName.trim(),
-        fatherHusbandName: form.fatherHusbandName.trim() || null,
-        gender: form.gender.trim() || null,
-        mobile: form.mobile.trim(),
-        alternateMobile: form.alternateMobile.trim() || null,
-        email: form.email.trim() || null,
-        address: form.address.trim(),
-        city: form.city.trim() || null,
-        district: form.district.trim() || null,
-        state: form.state.trim() || null,
-        pinCode: form.pinCode.trim() || null,
-        dateOfBirth: form.dateOfBirth || null,
-        registrationDate: form.registrationDate,
-        status: form.status,
-        notes: form.notes.trim() || null,
-      };
       if (editingCustomer) {
+        const payload = {
+          fullName: form.fullName.trim(),
+          fatherHusbandName: form.fatherHusbandName.trim() || null,
+          gender: form.gender.trim() || null,
+          mobile: form.mobile.trim(),
+          alternateMobile: form.alternateMobile.trim() || null,
+          email: form.email.trim() || null,
+          address: form.address.trim(),
+          city: form.city.trim() || null,
+          district: form.district.trim() || null,
+          state: form.state.trim() || null,
+          pinCode: form.pinCode.trim() || null,
+          dateOfBirth: form.dateOfBirth || null,
+          registrationDate: form.registrationDate,
+          status: form.status,
+          notes: form.notes.trim() || null,
+        };
         await api.put(`/api/customers/${editingCustomer.id}`, payload);
         setModalOpen(false);
         setBannerSuccess(tr('Customer profile updated successfully.'));
@@ -549,7 +677,28 @@ export function CustomersPage({
           await loadProfile(selectedId);
         }
       } else {
-        const res = await api.post<{ customer: CustomerRow }>('/api/customers', payload);
+        const fd = new FormData();
+        fd.append('fullName', form.fullName.trim());
+        fd.append('fatherHusbandName', form.fatherHusbandName.trim());
+        fd.append('gender', form.gender.trim());
+        fd.append('mobile', form.mobile.trim());
+        fd.append('alternateMobile', form.alternateMobile.trim());
+        fd.append('email', form.email.trim());
+        fd.append('address', form.address.trim());
+        fd.append('city', form.city.trim());
+        fd.append('district', form.district.trim());
+        fd.append('state', form.state.trim());
+        fd.append('pinCode', form.pinCode.trim());
+        fd.append('dateOfBirth', form.dateOfBirth);
+        fd.append('registrationDate', form.registrationDate);
+        fd.append('notes', form.notes.trim());
+        if (aadhaarNumberInput.trim()) fd.append('aadhaarNumber', aadhaarNumberInput.trim());
+        if (panNumberInput.trim()) fd.append('panNumber', panNumberInput.trim().toUpperCase());
+        fd.append('aadhaarFile', aadhaarUploadFile!);
+        fd.append('gasCylinderBillFile', gasBillUploadFile!);
+        if (panUploadFile) fd.append('panFile', panUploadFile);
+
+        const res = await api.postForm<{ customer: CustomerRow }>('/api/customers/register', fd);
         resetListingFilters();
         await loadCustomers();
         if (continueToKyc) {
@@ -557,7 +706,7 @@ export function CustomersPage({
           setRegStep('kyc');
         } else {
           setModalOpen(false);
-          setBannerSuccess(tr('Customer created successfully.'));
+          setBannerSuccess(tr('Customer registered with mandatory Aadhaar & Gas Cylinder Bill documents.'));
         }
       }
     } catch (err) {
@@ -685,6 +834,11 @@ export function CustomersPage({
             {r.indirect_customers && r.indirect_customers.length > 0 && (
               <span className="inline-flex items-center rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 border border-blue-200">
                 +{r.indirect_customers.length} {tr('Indirect')}
+              </span>
+            )}
+            {r.missing_mandatory_kyc && r.missing_mandatory_kyc.length > 0 && (
+              <span className="inline-flex items-center rounded bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 border border-amber-200">
+                {tr('Missing KYC')}
               </span>
             )}
           </div>
@@ -874,6 +1028,23 @@ export function CustomersPage({
           <LoadingState label={tr('Loading customer profile...')} />
         ) : (
           <>
+            {c.missing_mandatory_kyc && c.missing_mandatory_kyc.length > 0 && (
+              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <strong className="block">{tr('Incomplete Mandatory KYC Documents')}</strong>
+                  <span>
+                    {tr('Missing')}:{' '}
+                    {c.missing_mandatory_kyc
+                      .map((code) => (code === 'GAS_CYLINDER_BILL' ? tr('Gas Cylinder Bill') : tr('Aadhaar Card')))
+                      .join(', ')}
+                    . {tr('Upload these documents (PAN remains optional) to complete compliance.')}
+                  </span>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => setProfileSection('kyc')}>
+                  {tr('Upload Missing KYC')}
+                </Button>
+              </div>
+            )}
             {/* COMPACT CUSTOMER HEADER */}
             <Card>
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -2252,57 +2423,159 @@ export function CustomersPage({
               </SelectField>
             </div>
 
-            <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#14243A]">
-                  {tr('Auto-fill Address from Gas Cylinder Bill')}
-                </span>
-                <input
-                  ref={billFileInputRef}
-                  type="file"
-                  accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    setBillFillBusy(true);
-                    setBillFillNotice(null);
-                    void extractAddressFromGasBillFile(f)
-                      .then((res) => {
-                        if (res.parsed?.address) {
-                          setForm((prev) => ({
-                            ...prev,
-                            address: res.parsed!.address,
-                            pinCode: res.parsed!.pinCode || prev.pinCode,
-                          }));
-                          setBillFillNotice(tr('Address auto-filled from Gas Cylinder Bill.'));
-                        } else {
-                          setBillFillNotice(tr('No address could be extracted automatically from that bill. Please verify or enter manually.'));
-                        }
-                      })
-                      .catch(() => {
-                        setBillFillNotice(tr('Could not read text from the Gas Cylinder Bill file.'));
-                      })
-                      .finally(() => {
-                        setBillFillBusy(false);
+            {!editingCustomer && (
+              <div className="space-y-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3.5">
+                <div className="text-xs font-bold text-[#14243A]">
+                  {tr('Mandatory KYC Documents (Max 2 MB compressed · PAN Card is optional)')}
+                </div>
+
+                {/* 1. Aadhaar Card (Mandatory) */}
+                <div className="rounded-md border border-[#E2E8F0] bg-white p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#182230]">
+                      {tr('Aadhaar Card Document')} <span className="text-[#D94B4B]">*</span>
+                    </span>
+                    <input
+                      ref={aadhaarFileInputRef}
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleSelectAadhaarFile(f);
+                        if (aadhaarFileInputRef.current) aadhaarFileInputRef.current.value = '';
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      loading={aadhaarBusy}
+                      onClick={() => aadhaarFileInputRef.current?.click()}
+                    >
+                      {aadhaarUploadFile ? tr('Replace Aadhaar') : tr('Upload Aadhaar Card')}
+                    </Button>
+                  </div>
+                  {aadhaarUploadNote && <p className="text-[11px] text-[#16865C] font-medium">{aadhaarUploadNote}</p>}
+                  <InputField
+                    label={tr('Aadhaar Number (Optional · Auto-filled if readable)')}
+                    value={aadhaarNumberInput}
+                    onChange={(e) => setAadhaarNumberInput(e.target.value)}
+                    placeholder={tr('12-digit Aadhaar number')}
+                  />
+                </div>
+
+                {/* 2. House Gas Cylinder Bill (Mandatory + Address Auto-Fill) */}
+                <div className="rounded-md border border-[#E2E8F0] bg-white p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#182230]">
+                      {tr('House Gas Cylinder Bill')} <span className="text-[#D94B4B]">*</span>{' '}
+                      <span className="font-normal text-[#758195]">({tr('Auto-fills address below')})</span>
+                    </span>
+                    <input
+                      ref={billFileInputRef}
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleSelectGasBillFile(f);
                         if (billFileInputRef.current) billFileInputRef.current.value = '';
-                      });
-                  }}
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  loading={billFillBusy}
-                  onClick={() => billFileInputRef.current?.click()}
-                >
-                  {tr('Read Gas Cylinder Bill')}
-                </Button>
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      loading={billFillBusy}
+                      onClick={() => billFileInputRef.current?.click()}
+                    >
+                      {gasBillUploadFile ? tr('Replace Cylinder Bill') : tr('Upload Gas Cylinder Bill')}
+                    </Button>
+                  </div>
+                  {gasBillCompressionNote && (
+                    <p className="text-[11px] text-[#16865C] font-medium">{gasBillCompressionNote}</p>
+                  )}
+                  {billFillNotice && (
+                    <p className={`text-[11px] ${billFillWarning ? 'text-amber-800 font-medium' : 'text-[#475569]'}`}>
+                      {billFillNotice}
+                    </p>
+                  )}
+                </div>
+
+                {/* 3. PAN Card (Optional) */}
+                <div className="rounded-md border border-[#E2E8F0] bg-white p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#182230]">
+                      {tr('PAN Card')} <span className="font-normal text-[#758195]">({tr('Optional')})</span>
+                    </span>
+                    <input
+                      ref={panFileInputRef}
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleSelectPanFile(f);
+                        if (panFileInputRef.current) panFileInputRef.current.value = '';
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      loading={panBusy}
+                      onClick={() => panFileInputRef.current?.click()}
+                    >
+                      {panUploadFile ? tr('Replace PAN') : tr('Upload PAN (Optional)')}
+                    </Button>
+                  </div>
+                  {panUploadNote && <p className="text-[11px] text-[#16865C] font-medium">{panUploadNote}</p>}
+                  <InputField
+                    label={tr('PAN Number (Optional)')}
+                    value={panNumberInput}
+                    onChange={(e) => setPanNumberInput(e.target.value.toUpperCase())}
+                    placeholder={tr('e.g. ABCDE1234F (optional)')}
+                    maxLength={10}
+                  />
+                </div>
               </div>
-              {billFillNotice && (
-                <p className="text-[11px] text-[#475569]">{billFillNotice}</p>
-              )}
-            </div>
+            )}
+
+            {editingCustomer && (
+              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#14243A]">
+                    {tr('Auto-fill Address from Gas Cylinder Bill')}
+                  </span>
+                  <input
+                    ref={billFileInputRef}
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleSelectGasBillFile(f);
+                      if (billFileInputRef.current) billFileInputRef.current.value = '';
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    loading={billFillBusy}
+                    onClick={() => billFileInputRef.current?.click()}
+                  >
+                    {tr('Read Gas Cylinder Bill')}
+                  </Button>
+                </div>
+                {billFillNotice && (
+                  <p className={`text-[11px] ${billFillWarning ? 'text-amber-800' : 'text-[#475569]'}`}>
+                    {billFillNotice}
+                  </p>
+                )}
+              </div>
+            )}
 
             <InputField
               label={tr('Residential Address')}

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
+import multer from 'multer';
 import { z } from 'zod';
 import {
   nextPgSequenceId,
@@ -16,9 +17,28 @@ import {
   requirePermission,
   type AuthenticatedRequest,
 } from '../security/auth';
-import { getCustomerKycSummary } from '../services/kycService';
+import {
+  getCustomerKycSummary,
+  getMissingMandatoryKycDocs,
+  saveUploadedCustomerDocumentInTx,
+} from '../services/kycService';
 import { findCustomersByMobile } from '../services/customerEnrollmentService';
-import { maskAadhaarNumber, maskPanNumber } from '../../shared/kycEngine';
+import {
+  KYC_MAX_FILE_SIZE_BYTES,
+  KYC_MAX_INPUT_FILE_SIZE_BYTES,
+  maskAadhaarNumber,
+  maskPanNumber,
+} from '../../shared/kycEngine';
+import { prepareCompressedDocumentBuffer } from '../services/documentCompressionService';
+import {
+  deletePrivateKycFile,
+  detectVerifiedMimeType,
+  savePrivateKycFile,
+} from '../services/kycStorageService';
+import {
+  extractAddressFromGasBillPdfBuffer,
+  extractIdNumberFromPdfBuffer,
+} from '../services/gasBillParser';
 import {
   formatDirectIndirectName,
   parseIndirectCustomers,
@@ -26,6 +46,14 @@ import {
 } from '../../shared/indirectCustomers';
 
 export const customerRouter = Router();
+
+const registrationUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: KYC_MAX_INPUT_FILE_SIZE_BYTES,
+    files: 3,
+  },
+});
 
 const customerSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name is required (min 2 characters)').max(160),
@@ -291,6 +319,7 @@ export async function loadCustomerProfilePayload(id: number) {
   }));
 
   const kycSummary = await Promise.resolve(getCustomerKycSummary(id));
+  const missingMandatoryKyc = await getMissingMandatoryKycDocs(id);
   const billing = await pgQueryOne<{ address: string; phone: string }>(
     'SELECT address, phone FROM company_settings LIMIT 1',
   );
@@ -304,8 +333,9 @@ export async function loadCustomerProfilePayload(id: number) {
   const overdueInstallmentsCount = outstandingDues.filter((d) => d.status === 'OVERDUE').length;
 
   return {
-    customer: { ...customer, indirect_customers: indirectCustomers },
+    customer: { ...customer, indirect_customers: indirectCustomers, missing_mandatory_kyc: missingMandatoryKyc },
     indirectCustomers,
+    missingMandatoryKyc,
     billing,
     fixedMemberships,
     bidMemberships,
@@ -467,11 +497,16 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
     }
   }
 
-  const customers = rows.map((r) => ({
-    ...r,
-    indirect_customers: parseIndirectCustomers(r.indirect_customers_json),
-    associated_groups: groupMap.get(r.id) || [],
-  }));
+  const customers = (
+    await Promise.all(
+      rows.map(async (r) => ({
+        ...r,
+        indirect_customers: parseIndirectCustomers(r.indirect_customers_json),
+        associated_groups: groupMap.get(r.id) || [],
+        missing_mandatory_kyc: await getMissingMandatoryKycDocs(r.id),
+      })),
+    )
+  );
 
   const fixedGroups = await pgQuery(
     'SELECT id, group_code, group_name, series_code, status FROM fixed_groups ORDER BY id DESC',
@@ -487,11 +522,334 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
 });
 
 customerRouter.post(
+  '/register',
+  requireAuth,
+  requirePermission('customers.manage'),
+  registrationUpload.fields([
+    { name: 'aadhaarFile', maxCount: 1 },
+    { name: 'gasCylinderBillFile', maxCount: 1 },
+    { name: 'panFile', maxCount: 1 },
+  ]),
+  async (req: AuthenticatedRequest, res) => {
+    const files = (req.files || {}) as Record<string, Express.Multer.File[] | undefined>;
+    const aadhaarFile = files.aadhaarFile?.[0];
+    const gasBillFile = files.gasCylinderBillFile?.[0];
+    const panFile = files.panFile?.[0];
+
+    if (!aadhaarFile) {
+      res.status(400).json({ error: 'Aadhaar Card document is mandatory for customer registration.' });
+      return;
+    }
+    if (!gasBillFile) {
+      res.status(400).json({ error: 'House Gas Cylinder Bill document is mandatory for customer registration.' });
+      return;
+    }
+
+    const body = req.body as Record<string, string | undefined>;
+    const rawAadhaarNumber = (body.aadhaarNumber || '').trim();
+    const rawPanNumber = (body.panNumber || '').trim();
+
+    let maskedAadhaar: string | null = null;
+    let maskedPan: string | null = null;
+    try {
+      if (rawAadhaarNumber) maskedAadhaar = maskAadhaarNumber(rawAadhaarNumber);
+      if (rawPanNumber) maskedPan = maskPanNumber(rawPanNumber);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid ID format.' });
+      return;
+    }
+
+    let verifiedAadhaarMime: 'image/jpeg' | 'image/png' | 'application/pdf';
+    let verifiedGasMime: 'image/jpeg' | 'image/png' | 'application/pdf';
+    let verifiedPanMime: 'image/jpeg' | 'image/png' | 'application/pdf' | null = null;
+    let compressedAadhaar: Buffer;
+    let compressedGas: Buffer;
+    let compressedPan: Buffer | null = null;
+
+    const maxBytesRow = await pgQueryOne<{ kyc_max_file_size_bytes?: number }>(
+      'SELECT kyc_max_file_size_bytes FROM company_settings LIMIT 1',
+    );
+    const maxBytes = Math.min(
+      Number(maxBytesRow?.kyc_max_file_size_bytes || KYC_MAX_FILE_SIZE_BYTES),
+      KYC_MAX_FILE_SIZE_BYTES,
+    );
+
+    try {
+      verifiedAadhaarMime = detectVerifiedMimeType(
+        aadhaarFile.buffer,
+        aadhaarFile.mimetype,
+        aadhaarFile.originalname,
+      );
+      compressedAadhaar = prepareCompressedDocumentBuffer({
+        buffer: aadhaarFile.buffer,
+        mimeType: verifiedAadhaarMime,
+        maxBytes,
+      }).buffer;
+
+      verifiedGasMime = detectVerifiedMimeType(
+        gasBillFile.buffer,
+        gasBillFile.mimetype,
+        gasBillFile.originalname,
+      );
+      compressedGas = prepareCompressedDocumentBuffer({
+        buffer: gasBillFile.buffer,
+        mimeType: verifiedGasMime,
+        maxBytes,
+      }).buffer;
+
+      if (panFile) {
+        verifiedPanMime = detectVerifiedMimeType(
+          panFile.buffer,
+          panFile.mimetype,
+          panFile.originalname,
+        );
+        compressedPan = prepareCompressedDocumentBuffer({
+          buffer: panFile.buffer,
+          mimeType: verifiedPanMime,
+          maxBytes,
+        }).buffer;
+      }
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid uploaded document.' });
+      return;
+    }
+
+    if (!maskedAadhaar && verifiedAadhaarMime === 'application/pdf') {
+      const detectedAadhaar = extractIdNumberFromPdfBuffer(compressedAadhaar, 'AADHAAR_FRONT');
+      if (detectedAadhaar) maskedAadhaar = maskAadhaarNumber(detectedAadhaar);
+    }
+    if (!maskedPan && panFile && verifiedPanMime === 'application/pdf') {
+      const detectedPan = extractIdNumberFromPdfBuffer(compressedPan!, 'PAN_CARD');
+      if (detectedPan) maskedPan = maskPanNumber(detectedPan);
+    }
+
+    let resolvedAddress = (body.address || '').trim();
+    let resolvedPin = (body.pinCode || '').trim();
+    if (verifiedGasMime === 'application/pdf') {
+      const parsedGasPdf = extractAddressFromGasBillPdfBuffer(compressedGas);
+      if (!resolvedAddress && parsedGasPdf?.address) {
+        resolvedAddress = parsedGasPdf.address;
+      }
+      if (!resolvedPin && parsedGasPdf?.pinCode) {
+        resolvedPin = parsedGasPdf.pinCode;
+      }
+    }
+
+    const parsed = customerSchema.safeParse({
+      fullName: body.fullName || '',
+      fatherHusbandName: body.fatherHusbandName || '',
+      gender: body.gender || '',
+      mobile: body.mobile || '',
+      alternateMobile: body.alternateMobile || '',
+      email: body.email || '',
+      address: resolvedAddress,
+      city: body.city || '',
+      district: body.district || '',
+      state: body.state || '',
+      pinCode: resolvedPin || undefined,
+      dateOfBirth: body.dateOfBirth || '',
+      registrationDate: body.registrationDate || new Date().toISOString().slice(0, 10),
+      status: 'ACTIVE',
+      notes: body.notes || '',
+      kycConsentGiven: true,
+    });
+
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid customer registration data.',
+        issues: parsed.error.issues,
+      });
+      return;
+    }
+
+    const d = parsed.data;
+    const mobile = normalizeMobile(d.mobile);
+    const alternateMobile = d.alternateMobile ? normalizeMobile(d.alternateMobile) : null;
+    if (alternateMobile && alternateMobile === mobile) {
+      res
+        .status(400)
+        .json({ error: 'Alternate mobile number must be different from primary mobile number.' });
+      return;
+    }
+
+    const uploadedStorageKeys: string[] = [];
+    try {
+      const outcome = await runPgTransaction(async (client) => {
+        const dupMobile = await pgQueryOne<{ id: number; full_name: string }>(
+          'SELECT id, full_name FROM customers WHERE mobile = $1',
+          [mobile],
+          client,
+        );
+        if (dupMobile) {
+          return { duplicate: dupMobile };
+        }
+
+        const createdId = await nextPgSequenceId('customers', 'id', client);
+        const customerCode = `CUS-${String(createdId).padStart(4, '0')}`;
+
+        await pgExecute(
+          `INSERT INTO customers (
+            id, customer_code, full_name, father_husband_name, gender, mobile, alternate_mobile,
+            email, address, city, district, state, pin_code, date_of_birth,
+            government_id_ref, registration_date, status, notes,
+            kyc_status, kyc_identity_mode, kyc_consent_given, kyc_consent_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'PENDING_VERIFICATION', 'AADHAAR_AND_PAN', TRUE, NOW())`,
+          [
+            createdId,
+            customerCode,
+            d.fullName.trim(),
+            cleanOptionalText(d.fatherHusbandName),
+            cleanOptionalText(d.gender),
+            mobile,
+            alternateMobile,
+            d.email ? d.email.trim().toLowerCase() : null,
+            d.address.trim(),
+            cleanOptionalText(d.city),
+            cleanOptionalText(d.district),
+            cleanOptionalText(d.state),
+            cleanOptionalText(d.pinCode),
+            d.dateOfBirth || null,
+            maskedAadhaar || maskedPan || null,
+            d.registrationDate,
+            'ACTIVE',
+            cleanOptionalText(d.notes),
+          ],
+          client,
+        );
+
+        const aadhaarKey = await savePrivateKycFile({
+          customerId: createdId,
+          documentType: 'AADHAAR_FRONT',
+          mimeType: verifiedAadhaarMime,
+          buffer: compressedAadhaar,
+        });
+        uploadedStorageKeys.push(aadhaarKey);
+        await saveUploadedCustomerDocumentInTx(
+          {
+            customerId: createdId,
+            documentType: 'AADHAAR_FRONT',
+            storagePath: aadhaarKey,
+            fileName: aadhaarFile.originalname.replace(/[^\w.\-\s()]/g, '_').slice(0, 180),
+            fileType: verifiedAadhaarMime,
+            fileSize: compressedAadhaar.length,
+            maskedIdNumber: maskedAadhaar,
+            consentRecorded: true,
+            user: req.user!,
+            ipAddress: req.ip,
+          },
+          client,
+        );
+
+        const gasKey = await savePrivateKycFile({
+          customerId: createdId,
+          documentType: 'GAS_CYLINDER_BILL',
+          mimeType: verifiedGasMime,
+          buffer: compressedGas,
+        });
+        uploadedStorageKeys.push(gasKey);
+        await saveUploadedCustomerDocumentInTx(
+          {
+            customerId: createdId,
+            documentType: 'GAS_CYLINDER_BILL',
+            storagePath: gasKey,
+            fileName: gasBillFile.originalname.replace(/[^\w.\-\s()]/g, '_').slice(0, 180),
+            fileType: verifiedGasMime,
+            fileSize: compressedGas.length,
+            maskedIdNumber: null,
+            consentRecorded: true,
+            extractedAddress: resolvedAddress,
+            extractedPinCode: resolvedPin || null,
+            user: req.user!,
+            ipAddress: req.ip,
+          },
+          client,
+        );
+
+        if (panFile && verifiedPanMime && compressedPan) {
+          const panKey = await savePrivateKycFile({
+            customerId: createdId,
+            documentType: 'PAN_CARD',
+            mimeType: verifiedPanMime,
+            buffer: compressedPan,
+          });
+          uploadedStorageKeys.push(panKey);
+          await saveUploadedCustomerDocumentInTx(
+            {
+              customerId: createdId,
+              documentType: 'PAN_CARD',
+              storagePath: panKey,
+              fileName: panFile.originalname.replace(/[^\w.\-\s()]/g, '_').slice(0, 180),
+              fileType: verifiedPanMime,
+              fileSize: compressedPan.length,
+              maskedIdNumber: maskedPan,
+              consentRecorded: true,
+              user: req.user!,
+              ipAddress: req.ip,
+            },
+            client,
+          );
+        }
+
+        const created = await pgQueryOne<Record<string, unknown>>(
+          'SELECT * FROM customers WHERE id = $1',
+          [createdId],
+          client,
+        );
+
+        await recordAuditLog(
+          {
+            user: req.user,
+            action: 'CUSTOMER_REGISTERED_WITH_KYC',
+            entityType: 'customers',
+            entityId: createdId,
+            details: {
+              customerCode,
+              fullName: d.fullName.trim(),
+              mobile,
+              hasPan: Boolean(panFile),
+            },
+            ipAddress: req.ip,
+          },
+          client,
+        );
+
+        return { created };
+      });
+
+      if ('duplicate' in outcome && outcome.duplicate) {
+        res.status(409).json({
+          error: `A customer with mobile number ${mobile} already exists (${outcome.duplicate.full_name}).`,
+        });
+        return;
+      }
+
+      res.status(201).json({ customer: outcome.created });
+    } catch (err) {
+      for (const key of uploadedStorageKeys) {
+        await deletePrivateKycFile(key).catch(() => {});
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Customer registration failed.' });
+    }
+  },
+);
+
+customerRouter.post(
   '/',
   requireAuth,
   requirePermission('customers.manage'),
   async (req: AuthenticatedRequest, res) => {
-    const parsed = customerSchema.safeParse(req.body);
+    const registrationMode = String((req.body as Record<string, unknown>)?.registrationMode || '').toUpperCase();
+    if (registrationMode !== 'DRAFT') {
+      res.status(400).json({
+        error: 'Aadhaar Card and House Gas Cylinder Bill documents are mandatory to register an active customer.',
+      });
+      return;
+    }
+
+    const parsed = customerSchema.safeParse({
+      ...(req.body as Record<string, unknown>),
+      status: 'INACTIVE',
+    });
     if (!parsed.success) {
       res.status(400).json({
         error: parsed.error.issues[0]?.message || 'Invalid customer data',
@@ -532,7 +890,7 @@ customerRouter.post(
           email, address, city, district, state, pin_code, date_of_birth,
           government_id_ref, registration_date, status, notes,
           kyc_status, kyc_identity_mode, kyc_alternative_id_type, kyc_consent_given, kyc_consent_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'NOT_SUBMITTED', $19, $20, $21, CASE WHEN $21 THEN NOW() ELSE NULL END)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'INACTIVE', $17, 'INCOMPLETE', $18, $19, $20, CASE WHEN $20 THEN NOW() ELSE NULL END)
         RETURNING *`,
         [
           createdId,
@@ -551,7 +909,6 @@ customerRouter.post(
           d.dateOfBirth || null,
           safeGovRef,
           d.registrationDate,
-          d.status,
           cleanOptionalText(d.notes),
           d.kycIdentityMode || 'AADHAAR_AND_PAN',
           d.kycIdentityMode === 'ALTERNATIVE_ID_AND_PAN' ? d.kycAlternativeIdType || 'PASSPORT' : null,
@@ -563,7 +920,7 @@ customerRouter.post(
       await recordAuditLog(
         {
           user: req.user,
-          action: 'CUSTOMER_CREATED',
+          action: 'CUSTOMER_DRAFT_CREATED',
           entityType: 'customers',
           entityId: createdId,
           details: { customerCode, fullName: d.fullName.trim(), mobile },
@@ -586,6 +943,85 @@ customerRouter.post(
   },
 );
 
+customerRouter.post(
+  '/:id/complete-registration',
+  requireAuth,
+  requirePermission('customers.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid customer ID.' });
+      return;
+    }
+
+    const body = (req.body || {}) as { address?: string; pinCode?: string };
+    const outcome = await runPgTransaction(async (client) => {
+      const cust = await pgQueryOne<{ id: number; customer_code: string; full_name: string }>(
+        'SELECT id, customer_code, full_name FROM customers WHERE id = $1 FOR UPDATE',
+        [id],
+        client,
+      );
+      if (!cust) {
+        return { errorStatus: 404, error: 'Customer not found.' };
+      }
+
+      const missing = await getMissingMandatoryKycDocs(id, client);
+      if (missing.length > 0) {
+        return {
+          errorStatus: 400,
+          error: `Cannot activate registration until mandatory documents are uploaded: ${missing.join(', ')}.`,
+          missingMandatoryKyc: missing,
+        };
+      }
+
+      const nextAddress = body.address?.trim();
+      const nextPin = body.pinCode?.trim();
+      if (nextAddress && nextAddress.length < 3) {
+        return { errorStatus: 400, error: 'Residential address must be at least 3 characters.' };
+      }
+      if (nextPin && !/^\d{6}$/.test(nextPin)) {
+        return { errorStatus: 400, error: 'PIN code must be exactly 6 digits.' };
+      }
+
+      const updated = await pgQueryOne(
+        `UPDATE customers
+         SET status = 'ACTIVE',
+             address = COALESCE($1, address),
+             pin_code = COALESCE($2, pin_code),
+             updated_at = NOW()
+         WHERE id = $3
+         RETURNING *`,
+        [nextAddress || null, nextPin || null, id],
+        client,
+      );
+
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'CUSTOMER_REGISTRATION_COMPLETED',
+          entityType: 'customers',
+          entityId: id,
+          details: { customerCode: cust.customer_code },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+
+      return { customer: updated };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({
+        error: outcome.error,
+        ...('missingMandatoryKyc' in outcome ? { missingMandatoryKyc: outcome.missingMandatoryKyc } : {}),
+      });
+      return;
+    }
+
+    res.json({ customer: outcome.customer });
+  },
+);
+
 customerRouter.get('/available-members/:kind/:groupId', requireAuth, async (req: AuthenticatedRequest, res) => {
   const { kind, groupId } = req.params;
   if (!['fixed', 'bid'].includes(String(kind)) || !Number.isSafeInteger(Number(groupId)) || Number(groupId) < 1) {
@@ -596,10 +1032,11 @@ customerRouter.get('/available-members/:kind/:groupId', requireAuth, async (req:
     return res.status(403).json({ error: 'Missing membership permission' });
   }
   const directSlotSelect = fixed
-    ? 'FALSE AS has_direct_slot'
+    ? 'FALSE AS has_direct_slot, 0 AS direct_slot_count'
     : `EXISTS (
         SELECT 1 FROM bid_members m WHERE m.bid_group_id = $1 AND m.customer_id = c.id AND m.slot_holder_name IS NULL AND m.status = 'ACTIVE'
-      ) AS has_direct_slot`;
+      ) AS has_direct_slot,
+      (SELECT COUNT(*) FROM bid_members m WHERE m.bid_group_id = $1 AND m.customer_id = c.id AND m.slot_holder_name IS NULL AND m.status = 'ACTIVE')::int AS direct_slot_count`;
   const customers = (
     await pgQuery<Record<string, unknown>>(
       `SELECT c.id, c.customer_code, c.full_name, c.mobile, c.indirect_customers_json,

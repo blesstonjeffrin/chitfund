@@ -341,13 +341,6 @@ kycRouter.post(
         maxBytes,
       });
 
-      if (compressed.buffer.length > maxBytes) {
-        res.status(400).json({
-          error: `File size (${(compressed.buffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds maximum allowed compressed limit of ${(maxBytes / (1024 * 1024)).toFixed(1)} MB.`,
-        });
-        return;
-      }
-
       uploadedStoragePath = await savePrivateKycFile({
         customerId,
         documentType,

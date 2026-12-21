@@ -6,6 +6,7 @@ import {
   validateSeriesMultiplierConsistency,
 } from '@shared/fixedChitEngine';
 import { BID_1L_STANDARD_SCHEDULE, BID_SCHEMES_DATA } from '@shared/bidChitData';
+import { formatDateDDMMYYYY } from '@shared/businessDate';
 import { calculateBidMonth, getBidSchemeByCode, isBidReservedMonth } from '@shared/bidChitEngine';
 import { ceilPaiseToWholeRupee } from '@shared/money';
 import { formatINR, rupeesToPaise } from '@shared/money';
@@ -228,5 +229,25 @@ describe('Bid Chit Specification V1.1', () => {
         maxBidBps: 4500,
       }),
     ).toThrow(/maximum limit/i);
+
+    // Decimal/fractional paise bid rejected (Req 11: strict whole-rupee bid amount)
+    expect(() =>
+      calculateBidMonth({
+        scheme: scheme3L,
+        monthNumber: 3,
+        memberCount: 20,
+        bidAmountPaise: 50_000 * 100 + 50,
+      }),
+    ).toThrow(/decimal bid values are not allowed/i);
+  });
+
+  it('formats business dates strictly in DD-MM-YYYY without UTC/IST day shift', () => {
+    expect(formatDateDDMMYYYY('2026-12-01')).toBe('01-12-2026');
+    expect(formatDateDDMMYYYY('2024-02-29')).toBe('29-02-2024');
+    expect(formatDateDDMMYYYY('2026-04-05T18:30:00.000Z')).toBe('05-04-2026');
+    expect(formatDateDDMMYYYY('2026-12-01 00:00:00')).toBe('01-12-2026');
+    expect(formatDateDDMMYYYY('', '—')).toBe('—');
+    expect(formatDateDDMMYYYY(null, '—')).toBe('—');
+    expect(formatDateDDMMYYYY(new Date('invalid'), 'Invalid')).toBe('Invalid');
   });
 });

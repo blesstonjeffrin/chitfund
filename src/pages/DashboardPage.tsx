@@ -377,7 +377,7 @@ export function DashboardPage({
                           {row.customer_code}
                         </td>
                         <td className="px-4 py-2.5 text-[#758195]">
-                          {row.submitted_date ? row.submitted_date.slice(0, 10) : '—'}
+                          {row.submitted_date ? formatDateDDMMYYYY(row.submitted_date, '—') : '—'}
                         </td>
                         <td className="px-4 py-2.5">
                           <span className="font-medium">

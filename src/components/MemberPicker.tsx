@@ -11,6 +11,7 @@ export type MemberPickerCustomer = {
   full_name: string;
   mobile: string;
   has_direct_slot?: boolean;
+  direct_slot_count?: number;
   indirect_customers?: IndirectCustomerEntry[];
 };
 
@@ -69,9 +70,12 @@ export function MemberPicker({ kind, groupId, selected, onSelect, onSelectCustom
               className="w-full text-left flex items-center justify-between p-3 hover:bg-blue-50 aria-pressed:bg-emerald-50">
               <span>
                 <strong className="block text-sm">{c.full_name}</strong>
-                {(duplicates.has(c.full_name.trim().toLowerCase()) || (c.indirect_customers && c.indirect_customers.length > 0)) && (
+                {(duplicates.has(c.full_name.trim().toLowerCase()) || (c.indirect_customers && c.indirect_customers.length > 0) || (c.direct_slot_count && c.direct_slot_count > 0)) && (
                   <span className="text-xs text-slate-600">
                     {c.customer_code}
+                    {c.direct_slot_count && c.direct_slot_count > 0
+                      ? ` · ${c.direct_slot_count} slot(s) in group`
+                      : ''}
                     {c.indirect_customers && c.indirect_customers.length > 0
                       ? ` · ${c.indirect_customers.length} indirect`
                       : ''}

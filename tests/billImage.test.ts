@@ -259,4 +259,63 @@ describe('Reference Bill Image Model & Color Coding', () => {
     ]);
     expect(model.totalPaise).toBe((12_000 + 9_660 + 4_830) * 100);
   });
+
+  it('tracks remaining pending balance for partial payment receipts and preserves RED/WHITE colors', () => {
+    const partialModel = buildReferenceBillFromReceiptPayload({
+      history: [
+        {
+          month_number: 3,
+          receipt_number: 'RCPT-0091',
+          payment_method: 'CASH',
+          payment_date: '2026-11-15',
+          amount_paise: 2_000 * 100,
+          payment_status: 'COMPLETED',
+        },
+      ],
+      status: 'PARTIAL',
+      receiptNumber: 'RCPT-0091',
+      companyName: 'ALAIAMMAN CHIT FUND',
+      companyAddress: 'Chennai',
+      companyPhone: '9566085667',
+      companyEmail: '',
+      customerName: 'Kavitha R',
+      customerCode: 'CUS-0022',
+      customerMobile: '9876500001',
+      groupName: 'A-12',
+      chitCategory: 'FIXED',
+      monthNumber: 3,
+      issuedDate: '2026-11-15',
+      amountPaise: 2_000 * 100,
+      remainingMonths: 17,
+      remainingOutstandingPaise: 3_000 * 100,
+      paymentMethod: 'CASH',
+      transactionRef: null,
+      footerNote: '',
+      customerMonthSlots: [
+        {
+          chit_category: 'FIXED',
+          due_id: 21,
+          membership_id: 21,
+          membership_code: 'FXM-A-0021',
+          slot_holder_name: 'Kavitha R',
+          group_name: 'A-12',
+          group_start_date: '2026-09-01',
+          chit_value_paise: 100_000 * 100,
+          month_number: 3,
+          due_date: '2026-11-15',
+          withdrawal_month: 3,
+          payout_status: 'PAID',
+          applied_bid_paise: 0,
+          installment_paise: 5_000 * 100,
+          amount_paid_paise: 2_000 * 100,
+          balance_paise: 3_000 * 100,
+        },
+      ],
+    });
+
+    expect(partialModel.rows).toHaveLength(1);
+    expect(partialModel.rows[0].isCollected).toBe(true); // RED row since taken
+    expect(partialModel.rows[0].statusText).toBe('PARTIAL');
+    expect(partialModel.metaLineRight).toContain('Pending: ₹3,000');
+  });
 });

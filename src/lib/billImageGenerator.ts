@@ -175,6 +175,10 @@ export function buildReferenceBillFromReceiptPayload(data: ReceiptPdfPayload): R
     data.status !== 'UNPAID' && data.paymentMethod && data.paymentMethod !== '-'
       ? ` · ${data.paymentMethod.replaceAll('_', ' ')}: ₹${formatWholeAmount(data.amountPaise)}`
       : '';
+  const pendingInfo =
+    data.remainingOutstandingPaise != null && data.remainingOutstandingPaise > 0
+      ? ` · Pending: ₹${formatWholeAmount(data.remainingOutstandingPaise)}`
+      : '';
 
   return {
     companyBanner: `${companyName} - ${banner.year}`,
@@ -183,7 +187,7 @@ export function buildReferenceBillFromReceiptPayload(data: ReceiptPdfPayload): R
     rows,
     totalPaise,
     metaLineLeft: `${data.customerCode} · ${data.customerMobile || ''}${data.companyPhone ? ` · Ph: ${data.companyPhone}` : ''}`,
-    metaLineRight: `${receiptLabel} · Date: ${formatDateDDMMYYYY(data.issuedDate)}${methodInfo}`,
+    metaLineRight: `${receiptLabel} · Date: ${formatDateDDMMYYYY(data.issuedDate)}${methodInfo}${pendingInfo}`,
   };
 }
 

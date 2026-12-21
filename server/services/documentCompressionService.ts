@@ -1,12 +1,19 @@
 import zlib from 'node:zlib';
 import { KYC_MAX_FILE_SIZE_BYTES } from '../../shared/kycEngine';
 
+export const FILE_TOO_LARGE_ERROR =
+  'File exceeds the maximum 2 MB limit. Please upload a smaller document.';
+
 /**
  * Deflates uncompressed PDF object streams losslessly so direct API uploads > 2 MB
- * are compressed when possible before storage.
+ * are compressed when possible before storage while verifying PDF structural validity.
  */
 function compressUncompressedPdfStreams(buffer: Buffer): Buffer {
   const latin = buffer.toString('latin1');
+  if (!latin.startsWith('%PDF-') || !latin.includes('%%EOF')) {
+    throw new Error('Uploaded PDF file is invalid or incomplete.');
+  }
+
   let changed = false;
 
   const updated = latin.replace(
@@ -30,11 +37,16 @@ function compressUncompressedPdfStreams(buffer: Buffer): Buffer {
     },
   );
 
-  return changed ? Buffer.from(updated, 'latin1') : buffer;
+  const candidate = changed ? Buffer.from(updated, 'latin1') : buffer;
+  const check = candidate.toString('latin1');
+  if (!check.startsWith('%PDF-') || !check.includes('%%EOF')) {
+    return buffer;
+  }
+  return candidate;
 }
 
 /**
- * Ensures uploaded KYC documents fit within the 2 MB compressed storage limit.
+ * Ensures uploaded KYC documents fit strictly within the 2 MB (2,097,152 bytes) storage limit.
  */
 export function prepareCompressedDocumentBuffer(params: {
   buffer: Buffer;
@@ -42,16 +54,24 @@ export function prepareCompressedDocumentBuffer(params: {
   maxBytes?: number;
 }): { buffer: Buffer; wasCompressed: boolean } {
   const targetMax = Math.min(params.maxBytes ?? KYC_MAX_FILE_SIZE_BYTES, KYC_MAX_FILE_SIZE_BYTES);
+
+  if (params.mimeType === 'application/pdf') {
+    const headerCheck = params.buffer.subarray(0, 5).toString('latin1');
+    if (headerCheck !== '%PDF-') {
+      throw new Error('Uploaded file is not a valid PDF document.');
+    }
+  }
+
   if (params.buffer.length <= targetMax) {
     return { buffer: params.buffer, wasCompressed: false };
   }
 
   if (params.mimeType === 'application/pdf') {
     const compressedPdf = compressUncompressedPdfStreams(params.buffer);
-    if (compressedPdf.length < params.buffer.length) {
-      return { buffer: compressedPdf, wasCompressed: true };
+    if (compressedPdf.length <= targetMax) {
+      return { buffer: compressedPdf, wasCompressed: compressedPdf.length < params.buffer.length };
     }
   }
 
-  return { buffer: params.buffer, wasCompressed: false };
+  throw new Error(FILE_TOO_LARGE_ERROR);
 }

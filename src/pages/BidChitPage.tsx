@@ -630,7 +630,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
       setCalendarRevision((n) => n + 1);
       setDateDraft(null);
       setTimeDraft(null);
-      setFinalizeMsg(tr("Auction saved for") + ' ' + auctionDate + (auctionTime ? ' ' + tr("at") + ' ' + auctionTime + ' IST' : ''));
+      setFinalizeMsg(tr("Auction saved for") + ' ' + formatDateDDMMYYYY(auctionDate) + (auctionTime ? ' ' + tr("at") + ' ' + auctionTime + ' IST' : ''));
     } catch (err) {
       setPreviewError(err instanceof Error ? err.message : tr("Could not schedule auction."));
     } finally {
@@ -754,7 +754,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
       columns: [tr("Month"), tr("Date"), tr("Type"), tr("Winner"), tr("Applied Bid"), tr("Payout"), tr("Commission"), tr('Members'), 'Dividend/Member', tr("Installment")],
       rows: finalized.map((m) => [
         `M${m.month_number}`,
-        m.auction_date || m.due_date,
+        formatDateDDMMYYYY(m.auction_date || m.due_date),
         m.is_reserved ? tr("Reserved") : group.bid_method === 'STANDARDIZED' ? tr("Standard") : tr("Auction"),
         m.winner_customer_name || (m.is_reserved ? tr("Company Reserved") : tr("Pending Recipient")),
         formatINR(m.applied_bid_paise),
@@ -794,12 +794,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
             onSelect={id => { setSelectedCustomerId(id); setAddMemberError(null); }}
             onSelectCustomer={c => {
               setSelectedCustomerObj(c);
-              if (c?.has_direct_slot) {
-                const hasIndirects = Boolean(c.indirect_customers?.length);
-                setSlotMode(hasIndirects ? 'existing_indirect' : 'new_indirect');
-              } else {
-                setSlotMode('direct');
-              }
+              setSlotMode('direct');
               setIndirectCustomerId(c?.indirect_customers?.[0]?.id ?? '');
               setNewIndirectName('');
             }}
@@ -1152,8 +1147,8 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
                   <label htmlFor="highest-bid" className="block text-sm font-semibold text-slate-800 mb-1.5">
                     {tr("Highest bid")} (&#8377;)
                   </label>
-                  <input id="highest-bid" type="text" inputMode="decimal" autoComplete="off"
-                    disabled={finalizing || !memberCount} value={bidText} placeholder={tr("Enter highest bid")}
+                  <input id="highest-bid" type="text" inputMode="numeric" autoComplete="off"
+                    disabled={finalizing || !memberCount} value={bidText} placeholder={tr("Enter whole-number bid")}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-lg font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
                     onChange={(e) => changeBid(e.target.value)} />
                 </div>

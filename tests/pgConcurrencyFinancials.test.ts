@@ -5,6 +5,7 @@ import { pgQuery, resetPgStateForTests } from '../server/db/postgres';
 import {
   apiReq,
   assertIsolatedTestDatabase,
+  registerTestCustomerWithKyc,
   resetSyntheticTestData,
   shutdownTestDbPool,
 } from './helpers/pgTestHelper';
@@ -106,12 +107,16 @@ describe('Phase 6B.5 & 6B.6 PostgreSQL Financial Concurrency, Dashboards & Repor
     });
     expect(fgRes.status).toBe(201);
 
+    const custRes = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Synthetic Concurrent Customer',
+      mobile: '9111122222',
+      address: '42 Concurrency Ave',
+      registrationDate: '2026-07-01',
+    });
+    expect(custRes.status).toBe(201);
+
     const enrollPayload = {
-      customerDetails: {
-        fullName: 'Synthetic Concurrent Customer',
-        mobile: '9111122222',
-        address: '42 Concurrency Ave',
-      },
+      customerId: custRes.body.customer.id,
       groupId: fgRes.body.group.id,
       withdrawalMonth: 2,
       registrationDate: '2026-07-01',
@@ -215,15 +220,19 @@ describe('Phase 6B.5 & 6B.6 PostgreSQL Financial Concurrency, Dashboards & Repor
       cookie: superCookie,
       body: JSON.stringify({ seriesCode: 'A', startDate: '2026-07-01' }),
     });
+    const repCust = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Synthetic Report Member',
+      mobile: '9111133333',
+      address: '88 Report Street',
+      registrationDate: '2026-07-01',
+    });
+    expect(repCust.status).toBe(201);
+
     const enroll = await apiReq(baseUrl, '/api/fixed-chit/memberships', {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
-        customerDetails: {
-          fullName: 'Synthetic Report Member',
-          mobile: '9111133333',
-          address: '88 Report Street',
-        },
+        customerId: repCust.body.customer.id,
         groupId: fgRes.body.group.id,
         withdrawalMonth: 2,
         registrationDate: '2026-07-01',
@@ -280,5 +289,56 @@ describe('Phase 6B.5 & 6B.6 PostgreSQL Financial Concurrency, Dashboards & Repor
     expect(searchRes.status).toBe(200);
     expect(searchRes.body.customers).toHaveLength(1);
     expect(searchRes.body.receipts).toHaveLength(1);
+  });
+
+  it('rejects decimal/fractional bid amounts in Bid Chit API routes and PostgreSQL CHECK constraints (Req 11)', async () => {
+    const schemesRes = await apiReq(baseUrl, '/api/bid-chit/schemes', { cookie: superCookie });
+    const scheme3L = schemesRes.body.schemes.find((s: { scheme_code: string }) => s.scheme_code === 'BID_3L');
+    const bgRes = await apiReq(baseUrl, '/api/bid-chit/groups', {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        schemeId: scheme3L.id,
+        memberCount: 20,
+        roundingPolicy: 'FLOOR',
+        startDate: '2026-09-01',
+      }),
+    });
+    expect(bgRes.status).toBe(201);
+    const groupDetail = await apiReq(baseUrl, `/api/bid-chit/groups/${bgRes.body.group.id}`, { cookie: superCookie });
+    const month1Id = groupDetail.body.months[0].id as number;
+
+    const previewDecimal = await apiReq(baseUrl, '/api/bid-chit/auctions/preview', {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        bidGroupId: bgRes.body.group.id,
+        monthNumber: 1,
+        bidAmountPaise: 50_000 * 100 + 50,
+      }),
+    });
+    expect(previewDecimal.status).toBe(400);
+    expect(previewDecimal.body.error).toMatch(/whole-number|decimal/i);
+
+    const finalizeDecimal = await apiReq(baseUrl, '/api/bid-chit/auctions/finalize', {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        bidGroupId: bgRes.body.group.id,
+        monthNumber: 1,
+        bidAmountPaise: 50_000 * 100 + 25,
+        auctionDate: '2026-09-15',
+      }),
+    });
+    expect(finalizeDecimal.status).toBe(400);
+    expect(finalizeDecimal.body.error).toMatch(/whole-number|decimal/i);
+
+    // Direct DB CHECK constraint rejects fractional paise in bid_month
+    await expect(
+      pgQuery(
+        `UPDATE bid_month SET applied_bid_paise = $1 WHERE id = $2`,
+        [50_000 * 100 + 50, month1Id],
+      ),
+    ).rejects.toThrow(/bid_month_whole_rupee_amounts_check/i);
   });
 });

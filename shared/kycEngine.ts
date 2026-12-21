@@ -164,16 +164,15 @@ export function getRequiredDocumentCodes(params: {
         required.add(cat.code);
       }
     }
+    required.add('GAS_CYLINDER_BILL');
   } else {
     for (const cat of active) {
       if (cat.isMandatoryByDefault && cat.code !== 'PAN_CARD') {
         required.add(cat.code);
       }
     }
-    if (!required.has('AADHAAR_FRONT')) required.add('AADHAAR_FRONT');
-    if (active.some((c) => c.code === 'GAS_CYLINDER_BILL') || !required.has('GAS_CYLINDER_BILL')) {
-      required.add('GAS_CYLINDER_BILL');
-    }
+    required.add('AADHAAR_FRONT');
+    required.add('GAS_CYLINDER_BILL');
   }
 
   return Array.from(required);

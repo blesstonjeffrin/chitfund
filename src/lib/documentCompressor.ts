@@ -117,9 +117,7 @@ async function compressImageFile(file: File, maxBytes: number): Promise<Compress
     };
   }
 
-  throw new Error(
-    `Unable to compress image under ${(maxBytes / (1024 * 1024)).toFixed(1)} MB. Please choose a clearer smaller scan.`,
-  );
+  throw new Error('File exceeds the maximum 2 MB limit. Please upload a smaller document.');
 }
 
 async function compressPdfFile(file: File, maxBytes: number): Promise<CompressedUploadResult> {
@@ -202,21 +200,34 @@ async function compressPdfFile(file: File, maxBytes: number): Promise<Compressed
     }
   }
 
-  throw new Error(
-    `PDF remains above ${(maxBytes / (1024 * 1024)).toFixed(1)} MB after multi-pass compression. Please upload fewer pages or a compressed PDF.`,
-  );
+  throw new Error('File exceeds the maximum 2 MB limit. Please upload a smaller document.');
 }
 
 /**
- * Compresses any uploaded KYC document (JPG, PNG, or PDF of any input MB) so stored output <= targetBytes (2 MB).
+ * Compresses any uploaded KYC document (JPG, PNG, WebP, or PDF of any input MB) so stored output <= targetBytes (2 MB).
  */
 export async function compressDocumentToMaxBytes(
   file: File,
   maxBytes: number = KYC_MAX_FILE_SIZE_BYTES,
 ): Promise<CompressedUploadResult> {
   const effectiveMax = Math.min(Math.max(100 * 1024, maxBytes), KYC_MAX_FILE_SIZE_BYTES);
-  if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+  const lower = file.name.toLowerCase();
+  if (file.type === 'application/pdf' || lower.endsWith('.pdf')) {
     return compressPdfFile(file, effectiveMax);
+  }
+  const isImage =
+    file.type.startsWith('image/') ||
+    /\.(jpg|jpeg|png|webp)$/i.test(lower);
+  if (!isImage) {
+    if (file.size <= effectiveMax) {
+      return {
+        file,
+        originalSize: file.size,
+        compressedSize: file.size,
+        wasCompressed: false,
+      };
+    }
+    throw new Error('File exceeds the maximum 2 MB limit. Please upload a smaller document.');
   }
   return compressImageFile(file, effectiveMax);
 }

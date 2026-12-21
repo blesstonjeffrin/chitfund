@@ -183,92 +183,20 @@ export async function resolveOrCreateCustomerInTx(params: {
     }
     resolved = existing;
   } else if (params.customerDetails) {
-    const d = params.customerDetails;
-    const mobile = normalizeEnrollmentMobile(d.mobile);
-    const alternateMobile = d.alternateMobile ? normalizeEnrollmentMobile(d.alternateMobile) : null;
-
-    if (alternateMobile && alternateMobile === mobile) {
-      throw new EnrollmentValidationError(
-        'Alternate mobile number must be different from primary mobile number.',
-        400,
-      );
-    }
-
-    const matches = await findCustomersByMobile(mobile, client);
-    if (matches.length > 0) {
-      throw new EnrollmentValidationError(
-        'This mobile number is already registered. Please confirm using the existing customer profile.',
-        409,
-        matches,
-      );
-    }
-
-    const newId = await nextPgSequenceId('customers', 'id', client);
-    const customerCode = `CUS-${String(newId).padStart(4, '0')}`;
-
-    await pgExecute(
-      `INSERT INTO customers (
-        id, customer_code, full_name, father_husband_name, gender, mobile, alternate_mobile,
-        email, address, city, district, state, pin_code, date_of_birth,
-        registration_date, status, kyc_status, kyc_identity_mode, kyc_consent_given
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, 'ACTIVE', 'NOT_SUBMITTED', 'AADHAAR_AND_PAN', FALSE)`,
-      [
-        newId,
-        customerCode,
-        d.fullName.trim(),
-        cleanOpt(d.fatherHusbandName),
-        cleanOpt(d.gender),
-        mobile,
-        alternateMobile,
-        d.email ? d.email.trim().toLowerCase() : null,
-        d.address.trim(),
-        cleanOpt(d.city),
-        cleanOpt(d.district),
-        cleanOpt(d.state),
-        cleanOpt(d.pinCode),
-        cleanOpt(d.dateOfBirth),
-        params.registrationDate,
-      ],
-      client,
-    );
-
-    resolved = {
-      id: newId,
-      customer_code: customerCode,
-      full_name: d.fullName.trim(),
-      mobile,
-      status: 'ACTIVE',
-      kyc_status: 'NOT_SUBMITTED',
-    };
-    wasCreated = true;
-
-    await recordAuditLog(
-      {
-        user: params.user,
-        action: 'CUSTOMER_CREATED',
-        entityType: 'customers',
-        entityId: newId,
-        details: {
-          customerId: newId,
-          customerCode,
-          fullName: d.fullName.trim(),
-          mobile,
-          source: 'CHIT_ENROLLMENT',
-        },
-        ipAddress: params.ipAddress,
-      },
-      client,
+    throw new EnrollmentValidationError(
+      'New customers must complete mandatory KYC registration (Aadhaar Card and House Gas Cylinder Bill) before chit enrollment.',
+      400,
     );
   } else {
     throw new EnrollmentValidationError(
-      'Customer selection or customer details are required for enrollment.',
+      'Customer selection is required for enrollment.',
       400,
     );
   }
 
-  if (resolved.status === 'BLACKLISTED' || resolved.status === 'CLOSED') {
+  if (resolved.status !== 'ACTIVE') {
     throw new EnrollmentValidationError(
-      `Cannot enroll customer with status ${resolved.status}.`,
+      `Cannot enroll customer with status ${resolved.status}. Complete mandatory KYC registration first.`,
       400,
     );
   }
