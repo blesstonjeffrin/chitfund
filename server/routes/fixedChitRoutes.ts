@@ -86,7 +86,7 @@ fixedChitRouter.post(
       seriesCode: z.enum(['A', 'B', 'C', 'D']),
       groupNumber: z.number().int().positive().optional(),
       startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      enforceUniqueWithdrawalMonth: z.boolean().default(true),
+      enforceUniqueWithdrawalMonth: z.boolean().default(false),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -171,7 +171,9 @@ fixedChitRouter.get('/groups/:id/dues', requireAuth, requirePermission('fixed_ch
 
 fixedChitRouter.get('/preview', requireAuth, requirePermission('fixed_chit.view'), async (req, res) => {
   const seriesCode = String(req.query.seriesCode || 'A') as FixedSeriesCode;
-  const withdrawalMonth = Number(req.query.withdrawalMonth || 7);
+  const rawMonth = req.query.withdrawalMonth;
+  const withdrawalMonth =
+    rawMonth === undefined || rawMonth === '' || rawMonth === 'null' ? null : Number(rawMonth);
   const startDate = String(req.query.startDate || new Date().toISOString().slice(0, 10));
 
   try {
@@ -251,7 +253,13 @@ fixedChitRouter.post(
       customerDetails: inlineCustomerSchema.optional(),
       groupId: z.number().int().positive(),
       confirmSharedMonth: z.boolean().default(false),
-      withdrawalMonth: z.number().int().min(2).max(20),
+      withdrawalMonth: z
+        .number()
+        .int()
+        .min(2, 'Month 1 is reserved for the company. Choose Month 2–20 or leave unassigned.')
+        .max(20)
+        .nullable()
+        .optional(),
       registrationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       idempotencyKey: z.string().max(120).optional(),
     });
@@ -303,14 +311,13 @@ fixedChitRouter.post(
           throw new EnrollmentValidationError('Fixed Chit group is not active.', 400);
         }
 
-        const seats = await pgQueryOne<{ used: number; months: number }>(
-          `SELECT COUNT(*) AS used, COUNT(DISTINCT withdrawal_month) AS months
+        const seats = await pgQueryOne<{ used: number }>(
+          `SELECT COUNT(*) AS used
            FROM fixed_customers WHERE group_id = $1 AND membership_status != 'CANCELLED'`,
           [group.id],
           client,
         );
         const usedSeats = seats?.used ?? 0;
-        const distinctMonths = seats?.months ?? 0;
 
         if (usedSeats >= FIXED_CAPACITY) {
           throw new EnrollmentValidationError(
@@ -319,24 +326,7 @@ fixedChitRouter.post(
           );
         }
 
-        if (group.enforce_unique_withdrawal_month) {
-          const slotTaken = await pgQueryOne<{ id: number; full_name: string }>(
-            `SELECT fc.id, c.full_name FROM fixed_customers fc
-             JOIN customers c ON c.id = fc.customer_id
-             WHERE fc.group_id = $1 AND fc.withdrawal_month = $2 AND fc.membership_status != 'CANCELLED'`,
-            [group.id, d.withdrawalMonth],
-            client,
-          );
-
-          const confirmedLastSeat =
-            d.confirmSharedMonth && usedSeats === FIXED_CAPACITY - 1 && distinctMonths === usedSeats;
-          if (slotTaken && !confirmedLastSeat) {
-            throw new EnrollmentValidationError(
-              `Withdrawal Month ${d.withdrawalMonth} is already allocated to ${slotTaken.full_name} in ${group.group_name}.`,
-              409,
-            );
-          }
-        }
+        const withdrawalMonth = d.withdrawalMonth ?? null;
 
         const resolvedCustomer = await resolveOrCreateCustomerInTx({
           client,
@@ -348,7 +338,7 @@ fixedChitRouter.post(
         });
 
         const scheduleDb = await loadScheduleFromDb(client);
-        const preview = generateFixedRegistrationPreview(group.series_code, d.withdrawalMonth, scheduleDb);
+        const preview = generateFixedRegistrationPreview(group.series_code, withdrawalMonth, scheduleDb);
 
         const fcId = await nextPgSequenceId('fixed_customers', 'id', client);
         const membershipCode = `FXM-${group.series_code}-${String(fcId).padStart(4, '0')}`;
@@ -365,7 +355,7 @@ fixedChitRouter.post(
             resolvedCustomer.id,
             group.id,
             group.series_code,
-            d.withdrawalMonth,
+            withdrawalMonth,
             d.registrationDate,
             preview.payoutPaise,
             preview.totalPayablePaise,
@@ -405,7 +395,7 @@ fixedChitRouter.post(
               customerName: resolvedCustomer.full_name,
               groupId: group.id,
               seriesCode: group.series_code,
-              withdrawalMonth: d.withdrawalMonth,
+              withdrawalMonth,
               confirmSharedMonth: d.confirmSharedMonth,
               totalPayablePaise: preview.totalPayablePaise,
             },
@@ -488,6 +478,137 @@ fixedChitRouter.get('/memberships/:id', requireAuth, requirePermission('fixed_ch
   res.json({ membership, dues, payout });
 });
 
+fixedChitRouter.patch(
+  '/memberships/:id/withdrawal-month',
+  requireAuth,
+  requirePermission('fixed_chit.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid Fixed Chit membership ID.' });
+      return;
+    }
+
+    const schema = z.object({
+      withdrawalMonth: z
+        .number()
+        .int()
+        .min(2, 'Month 1 is reserved for the company. Choose Month 2–20 or leave unassigned.')
+        .max(20)
+        .nullable(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Withdrawal month must be Month 2–20 or unassigned.',
+      });
+      return;
+    }
+
+    const nextMonth = parsed.data.withdrawalMonth;
+    const outcome = await runPgTransaction(async (client) => {
+      const membership = await pgQueryOne<{
+        id: number;
+        customer_id: number;
+        series_code: FixedSeriesCode;
+        withdrawal_month: number | null;
+        payout_status: string;
+        membership_code: string;
+      }>('SELECT * FROM fixed_customers WHERE id = $1 FOR UPDATE', [id], client);
+
+      if (!membership) {
+        return { errorStatus: 404, error: 'Fixed Chit membership not found.' };
+      }
+      if (membership.payout_status === 'PAID') {
+        return {
+          errorStatus: 409,
+          error: 'Cannot edit withdrawal month after payout has already been disbursed.',
+        };
+      }
+
+      const scheduleDb = await loadScheduleFromDb(client);
+      const preview = generateFixedRegistrationPreview(membership.series_code, nextMonth, scheduleDb);
+
+      const existingDues = await pgQuery<{
+        id: number;
+        month_number: number;
+        due_date: string;
+        amount_paid_paise: number;
+      }>(
+        'SELECT id, month_number, due_date, amount_paid_paise FROM fixed_dues WHERE fixed_customer_id = $1 FOR UPDATE',
+        [id],
+        client,
+      );
+      const dueByMonth = new Map(existingDues.map((row) => [row.month_number, row]));
+
+      for (const row of preview.schedule) {
+        const existing = dueByMonth.get(row.monthNumber);
+        if (!existing) continue;
+        if (existing.amount_paid_paise > row.installmentPaise) {
+          return {
+            errorStatus: 409,
+            error: `Cannot switch to ${nextMonth ? `Month ${nextMonth}` : 'Unassigned'} because Month ${row.monthNumber} already has ₹${(existing.amount_paid_paise / 100).toLocaleString('en-IN')} collected, exceeding the updated installment ₹${(row.installmentPaise / 100).toLocaleString('en-IN')}.`,
+          };
+        }
+      }
+
+      for (const row of preview.schedule) {
+        const existing = dueByMonth.get(row.monthNumber);
+        if (!existing) continue;
+        const paid = existing.amount_paid_paise;
+        const nextStatus =
+          paid >= row.installmentPaise ? 'PAID' : paid > 0 ? 'PARTIALLY_PAID' : 'PENDING';
+        await client.query(
+          `UPDATE fixed_dues
+           SET installment_type = $1,
+               installment_paise = $2,
+               is_withdrawal_month = $3,
+               status = $4,
+               updated_at = NOW()
+           WHERE id = $5`,
+          [row.installmentType, row.installmentPaise, Boolean(row.isWithdrawalMonth), nextStatus, existing.id],
+        );
+      }
+
+      const updatedMembership = await pgQueryOne(
+        `UPDATE fixed_customers
+         SET withdrawal_month = $1,
+             total_payable_paise = $2,
+             updated_at = NOW()
+         WHERE id = $3
+         RETURNING *`,
+        [nextMonth, preview.totalPayablePaise, id],
+        client,
+      );
+
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'FIXED_WITHDRAWAL_MONTH_UPDATED',
+          entityType: 'fixed_customers',
+          entityId: id,
+          details: {
+            membershipCode: membership.membership_code,
+            previousWithdrawalMonth: membership.withdrawal_month,
+            newWithdrawalMonth: nextMonth,
+          },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+
+      return { membership: updatedMembership };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({ error: outcome.error });
+      return;
+    }
+
+    res.json({ membership: outcome.membership });
+  },
+);
+
 fixedChitRouter.post(
   '/memberships/:id/payout',
   requireAuth,
@@ -513,7 +634,7 @@ fixedChitRouter.post(
       const membership = await pgQueryOne<{
         id: number;
         customer_id: number;
-        withdrawal_month: number;
+        withdrawal_month: number | null;
         payout_amount_paise: number;
         payout_status: string;
       }>('SELECT * FROM fixed_customers WHERE id = $1 FOR UPDATE', [id], client);
@@ -524,6 +645,12 @@ fixedChitRouter.post(
       if (membership.payout_status === 'PAID') {
         return { errorStatus: 409, error: 'Payout has already been disbursed for this membership.' };
       }
+      if (membership.withdrawal_month === null || membership.withdrawal_month < 2) {
+        return {
+          errorStatus: 400,
+          error: 'Assign a withdrawal month (Month 2–20) before recording a payout.',
+        };
+      }
 
       const withdrawal = await pgQueryOne<{ due_date: string }>(
         `SELECT due_date FROM fixed_dues
@@ -531,7 +658,7 @@ fixedChitRouter.post(
         [id, membership.withdrawal_month],
         client,
       );
-      if (!withdrawal || membership.withdrawal_month < 2) {
+      if (!withdrawal) {
         return { errorStatus: 409, error: 'Check the withdrawal schedule before recording a payout.' };
       }
       if (today < withdrawal.due_date || d.payoutDate < withdrawal.due_date) {

@@ -13,7 +13,7 @@ export interface FixedMonthCalculation {
 
 export interface FixedRegistrationPreview {
   series: FixedSeries;
-  withdrawalMonth: number;
+  withdrawalMonth: number | null;
   payoutPaise: number;
   totalPayablePaise: number;
   netPositionPaise: number;
@@ -28,22 +28,24 @@ export function getFixedSeries(seriesCode: FixedSeriesCode): FixedSeries {
   return found;
 }
 
-export function validateWithdrawalMonth(withdrawalMonth: number): void {
+export function validateWithdrawalMonth(withdrawalMonth: number | null): void {
+  if (withdrawalMonth === null) return;
   if (!Number.isInteger(withdrawalMonth) || withdrawalMonth < 2 || withdrawalMonth > 20) {
     throw new Error(
-      'Withdrawal month must be an integer between 2 and 20. Month 1 is company-reserved.',
+      'Withdrawal month must be an integer between 2 and 20. Month 1 is reserved for the company.',
     );
   }
 }
 
 /**
  * Core Fixed Chit calculation rule (Specification V1.1 Page 1):
- * Monthly due = Before[series, month] if month < withdrawalMonth; otherwise After[series, month].
+ * Monthly due = Before[series, month] if withdrawalMonth is not yet assigned or month < withdrawalMonth;
+ * otherwise After[series, month].
  */
 export function calculateFixedMonthlyDuePaise(
   seriesCode: FixedSeriesCode,
   monthNumber: number,
-  withdrawalMonth: number,
+  withdrawalMonth: number | null,
   scheduleSource: FixedScheduleRow[] = FIXED_SCHEDULE_DATA,
 ): { installmentType: 'BEFORE' | 'AFTER'; installmentPaise: number } {
   if (!Number.isInteger(monthNumber) || monthNumber < 1 || monthNumber > 20) {
@@ -58,7 +60,7 @@ export function calculateFixedMonthlyDuePaise(
     throw new Error(`Missing schedule entry for Series ${seriesCode}, Month ${monthNumber}`);
   }
 
-  const isBefore = monthNumber < withdrawalMonth;
+  const isBefore = withdrawalMonth === null || monthNumber < withdrawalMonth;
   const installmentPaise = isBefore ? row.beforeAmountPaise : row.afterAmountPaise;
   assertSafeIntegerPaise(installmentPaise, `FixedDue(${seriesCode}, M${monthNumber})`);
 
@@ -73,7 +75,7 @@ export function calculateFixedMonthlyDuePaise(
  */
 export function generateFixedRegistrationPreview(
   seriesCode: FixedSeriesCode,
-  withdrawalMonth: number,
+  withdrawalMonth: number | null = null,
   scheduleSource: FixedScheduleRow[] = FIXED_SCHEDULE_DATA,
 ): FixedRegistrationPreview {
   validateWithdrawalMonth(withdrawalMonth);
@@ -89,7 +91,7 @@ export function generateFixedRegistrationPreview(
       withdrawalMonth,
       scheduleSource,
     );
-    const isWithdrawalMonth = month === withdrawalMonth;
+    const isWithdrawalMonth = withdrawalMonth !== null && month === withdrawalMonth;
     const isCompanyReservedMonth = month === 1;
     const payoutInThisMonthPaise = isWithdrawalMonth ? series.payoutPaise : 0;
 

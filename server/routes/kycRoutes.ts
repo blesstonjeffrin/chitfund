@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
 import { pgExecute, pgQuery, pgQueryOne } from '../db/postgres';
-import { KYC_MAX_FILE_SIZE_BYTES } from '../../shared/kycEngine';
+import { KYC_MAX_FILE_SIZE_BYTES, KYC_MAX_INPUT_FILE_SIZE_BYTES } from '../../shared/kycEngine';
 import {
   requireAuth,
   requirePermission,
@@ -28,6 +28,7 @@ import {
   updateSimpleCustomerKycStatus,
 } from '../services/kycService';
 import { extractAddressFromGasBillPdfBuffer } from '../services/gasBillParser';
+import { prepareCompressedDocumentBuffer } from '../services/documentCompressionService';
 
 export const kycRouter = Router();
 
@@ -35,15 +36,17 @@ async function getConfiguredMaxFileSize(): Promise<number> {
   const row = await pgQueryOne<{ kyc_max_file_size_bytes?: number }>(
     'SELECT kyc_max_file_size_bytes FROM company_settings LIMIT 1',
   );
-  return row?.kyc_max_file_size_bytes && row.kyc_max_file_size_bytes > 0
-    ? Number(row.kyc_max_file_size_bytes)
-    : KYC_MAX_FILE_SIZE_BYTES;
+  const configured =
+    row?.kyc_max_file_size_bytes && row.kyc_max_file_size_bytes > 0
+      ? Number(row.kyc_max_file_size_bytes)
+      : KYC_MAX_FILE_SIZE_BYTES;
+  return Math.min(configured, KYC_MAX_FILE_SIZE_BYTES);
 }
 
 const uploadMiddleware = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 15 * 1024 * 1024, // Hard upper cap; exact configured limit checked cleanly inside handler
+    fileSize: KYC_MAX_INPUT_FILE_SIZE_BYTES, // Accept up to 25 MB intake; compressed & capped at 2 MB before storage
     files: 1,
   },
 });
@@ -281,13 +284,6 @@ kycRouter.post(
     }
 
     const maxBytes = await getConfiguredMaxFileSize();
-    if (req.file.size > maxBytes) {
-      res.status(400).json({
-        error: `File size (${(req.file.size / (1024 * 1024)).toFixed(2)} MB) exceeds maximum allowed ${(maxBytes / (1024 * 1024)).toFixed(1)} MB.`,
-      });
-      return;
-    }
-
     const documentType = String(req.body.documentType || '').trim().toUpperCase();
     const consentRecorded =
       req.body.consentGiven === 'true' || req.body.consentGiven === true || req.body.consentGiven === '1';
@@ -327,11 +323,24 @@ kycRouter.post(
         }
       }
 
+      const compressed = prepareCompressedDocumentBuffer({
+        buffer: req.file.buffer,
+        mimeType: verifiedMime,
+        maxBytes,
+      });
+
+      if (compressed.buffer.length > maxBytes) {
+        res.status(400).json({
+          error: `File size (${(compressed.buffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds maximum allowed compressed limit of ${(maxBytes / (1024 * 1024)).toFixed(1)} MB.`,
+        });
+        return;
+      }
+
       uploadedStoragePath = await savePrivateKycFile({
         customerId,
         documentType,
         mimeType: verifiedMime,
-        buffer: req.file.buffer,
+        buffer: compressed.buffer,
       });
 
       const outcome = await saveUploadedCustomerDocument({
@@ -340,7 +349,7 @@ kycRouter.post(
         storagePath: uploadedStoragePath,
         fileName: req.file.originalname.replace(/[^\w.\-\s()]/g, '_').slice(0, 180),
         fileType: verifiedMime,
-        fileSize: req.file.size,
+        fileSize: compressed.buffer.length,
         maskedIdNumber,
         consentRecorded,
         extractedAddress: resolvedBillAddress,

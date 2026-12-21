@@ -302,7 +302,7 @@ describe('Inline Customer Registration & Enrollment (Fixed Chit & Bid Chit)', ()
   it('rolls back atomically on failed enrollment so no orphan customer record is created', async () => {
     const beforeCustomers = (await req('/api/customers', { cookie: superCookie })).body.customers.length;
 
-    // 1. Fixed Chit failure: Withdrawal Month 7 is already allocated in fixedGroup1Id
+    // 1. Fixed Chit failure: Month 1 is reserved for the company -> rejected with no orphan customer created
     const failedFixed = await req('/api/fixed-chit/memberships', {
       method: 'POST',
       cookie: superCookie,
@@ -313,11 +313,11 @@ describe('Inline Customer Registration & Enrollment (Fixed Chit & Bid Chit)', ()
           address: 'Test Address 1',
         },
         groupId: fixedGroup1Id,
-        withdrawalMonth: 7,
+        withdrawalMonth: 1,
         registrationDate: '2026-07-01',
       }),
     });
-    expect(failedFixed.status).toBe(409);
+    expect(failedFixed.status).toBe(400);
 
     // 2. Bid Chit failure: bidGroup1Id has memberCount = 2 and already has 2 members
     const failedBid = await req(`/api/bid-chit/groups/${bidGroup1Id}/members`, {
@@ -403,21 +403,24 @@ describe('Fixed group numbering', () => {
     expect((await create()).status).toBe(409);
   });
 
-  it('requires an explicit choice to share a month for the last seat in C1', async () => {
+  it('allows multiple members in any open month (2–20), supports optional withdrawal month, and blocks Month 1 and overflow in C1', async () => {
     const post = (path: string, body: object) => req('/api/fixed-chit/' + path, {
       method: 'POST', cookie: superCookie, body: JSON.stringify(body),
     });
     const create = () => post('groups', { seriesCode: 'C', startDate: '2026-10-01' });
     const groupId = (await create()).body.group.id;
-    const enroll = (month: number, i: number, confirmSharedMonth = false) => post('memberships', {
-      groupId, withdrawalMonth: month, confirmSharedMonth, registrationDate: '2026-10-01',
+    const enroll = (month: number | null | undefined, i: number) => post('memberships', {
+      groupId,
+      ...(month !== undefined ? { withdrawalMonth: month } : {}),
+      registrationDate: '2026-10-01',
       customerDetails: { fullName: 'Series C member ' + i, mobile: String(9865700000 + i), address: 'Test Street' },
     });
-    expect((await enroll(2, 2)).status).toBe(201);
-    expect((await enroll(2, 21, true)).status).toBe(409);
-    for (let i = 3; i <= 20; i++) expect((await enroll(i, i)).status).toBe(201);
-    expect((await enroll(5, 21)).status).toBe(409);
-    expect((await enroll(5, 21, true)).status).toBe(201);
+    expect((await enroll(1, 1)).status).toBe(400); // Month 1 reserved for company
+    expect((await enroll(null, 2)).status).toBe(201); // Optional / unassigned withdrawal month
+    expect((await enroll(2, 3)).status).toBe(201);
+    expect((await enroll(2, 4)).status).toBe(201); // Multiple customers allowed in Month 2
+    for (let i = 5; i <= 21; i++) expect((await enroll(5, i)).status).toBe(201); // Any number can collect in Month 5 up to group capacity 20
+    expect((await enroll(5, 22)).status).toBe(409); // Capacity 20 reached
     expect((await create()).body.group.group_name).toBe('C2');
   });
 

@@ -113,6 +113,7 @@ interface BidMemberProfileDetail extends BidMemberRow {
   group_name: string;
   group_code: string;
   chit_value_paise: number;
+  duration_months: number;
   joined_date: string;
   total_due_paise: number;
   remaining_paise: number;
@@ -157,6 +158,18 @@ interface BidMonthRow {
   payout_record_id: number | null;
   payout_code: string | null;
   payout_date: string | null;
+  payout_count?: number;
+  payouts?: Array<{
+    id: number;
+    payout_code: string;
+    bid_member_id: number | null;
+    customer_id: number;
+    customer_name: string;
+    customer_code: string;
+    membership_code: string | null;
+    payout_amount_paise: number;
+    payout_date: string;
+  }>;
 }
 
 interface BidMonthDueRow {
@@ -307,9 +320,16 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [enrollBidGroupId, setEnrollBidGroupId] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
+  const [enrollWithdrawalMonth, setEnrollWithdrawalMonth] = useState('');
   const [addMemberIdempotencyKey, setAddMemberIdempotencyKey] = useState('');
   const [addMemberError, setAddMemberError] = useState<string | null>(null);
   const [addMemberSaving, setAddMemberSaving] = useState(false);
+
+  // Edit Bid Member Withdrawal Month Modal
+  const [editBidMonthOpen, setEditBidMonthOpen] = useState(false);
+  const [editBidMonthDraft, setEditBidMonthDraft] = useState('');
+  const [editBidMonthSaving, setEditBidMonthSaving] = useState(false);
+  const [editBidMonthError, setEditBidMonthError] = useState<string | null>(null);
 
   // Auction Workbench State
   const [auctionGroupId, setAuctionGroupId] = useState<string>('');
@@ -340,6 +360,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
   const [reversing, setReversing] = useState(false);
 
   const [payoutMonth, setPayoutMonth] = useState<BidMonthRow | null>(null);
+  const [payoutMemberId, setPayoutMemberId] = useState('');
   const [payoutDate, setPayoutDate] = useState(new Date().toISOString().slice(0, 10));
   const [payoutMethod, setPayoutMethod] = useState<'BANK_TRANSFER' | 'UPI' | 'CASH' | 'CHEQUE' | 'OTHER'>('BANK_TRANSFER');
   const [payoutRef, setPayoutRef] = useState('');
@@ -497,6 +518,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
   const openEnrollModal = (targetGroupId?: number) => {
     setAddMemberError(null);
     setSelectedCustomerId(null);
+    setEnrollWithdrawalMonth('');
     setAddMemberIdempotencyKey(`BD-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     setEnrollBidGroupId(
       targetGroupId
@@ -508,6 +530,26 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
             : '',
     );
     setAddMemberOpen(true);
+  };
+
+  const handleSaveBidWithdrawalMonth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedMemberId || editBidMonthSaving) return;
+    setEditBidMonthError(null);
+    setEditBidMonthSaving(true);
+    try {
+      await api.patch(`/api/bid-chit/members/${selectedMemberId}/withdrawal-month`, {
+        withdrawalMonth: editBidMonthDraft ? Number(editBidMonthDraft) : null,
+      });
+      setEditBidMonthOpen(false);
+      await loadMemberDetail(selectedMemberId);
+      if (selectedGroupId) await loadGroupDetail(selectedGroupId, 'detail');
+      await loadAll();
+    } catch (err) {
+      setEditBidMonthError(err instanceof Error ? err.message : tr('Unable to update collection month'));
+    } finally {
+      setEditBidMonthSaving(false);
+    }
   };
 
   const handleAddMember = async (e: React.FormEvent) => {
@@ -535,6 +577,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
       }>(`/api/bid-chit/groups/${targetGroupId}/members`, {
         customerId: selectedCustomerId,
         joinedDate: businessNow().date,
+        withdrawalMonth: enrollWithdrawalMonth ? Number(enrollWithdrawalMonth) : null,
         idempotencyKey: addMemberIdempotencyKey,
       });
       setAddMemberOpen(false);
@@ -669,11 +712,13 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
     setPayoutSaving(true);
     try {
       await api.post(`/api/bid-chit/auctions/${payoutMonth.id}/payout`, {
+        bidMemberId: payoutMemberId ? Number(payoutMemberId) : null,
         payoutDate,
         paymentMethod: payoutMethod,
         transactionRef: payoutRef || null,
       });
       setPayoutMonth(null);
+      setPayoutMemberId('');
       if (selectedGroupId) await loadGroupDetail(selectedGroupId, 'detail');
       if (auctionGroupId) await loadGroupDetail(Number(auctionGroupId), 'auction');
       await loadAll();
@@ -714,30 +759,57 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
   };
 
 
-  const renderEnrollModal = () => (
-    <Modal
-      open={addMemberOpen}
-      onClose={() => setAddMemberOpen(false)}
-      title={tr('Add Customer')}
-      size="sm"
-    >
-      <form onSubmit={handleAddMember} className="space-y-4">
-        {addMemberError && <ErrorBanner message={addMemberError} />}
+  const renderEnrollModal = () => {
+    const targetBidGroup = groups.find((g) => g.id === Number(enrollBidGroupId || selectedGroupId));
+    const bidDuration = targetBidGroup?.duration_months ?? 10;
+    const openMonths = Array.from({ length: bidDuration }, (_, i) => i + 1).filter(
+      (mn) => mn !== 2 && mn !== bidDuration,
+    );
+    return (
+      <Modal
+        open={addMemberOpen}
+        onClose={() => setAddMemberOpen(false)}
+        title={tr('Add Customer')}
+        size="sm"
+      >
+        <form onSubmit={handleAddMember} className="space-y-4">
+          {addMemberError && <ErrorBanner message={addMemberError} />}
 
           <MemberPicker kind="bid" groupId={enrollBidGroupId} selected={selectedCustomerId}
             onSelect={id => { setSelectedCustomerId(id); setAddMemberError(null); }} />
 
-        <div className="flex flex-wrap justify-end gap-2.5 pt-2">
-          <Button type="button" variant="secondary" onClick={() => setAddMemberOpen(false)}>
-            {tr('Cancel')}
-          </Button>
-          <Button type="submit" loading={addMemberSaving} disabled={!selectedCustomerId} icon={<Save className="w-4 h-4" />}>
-            {tr('Add Customer')}
-          </Button>
-        </div>
-      </form>
-    </Modal>
-  );
+          {selectedCustomerId !== null && (
+            <>
+              <SelectField
+                label={tr('Collection / Withdrawal Month (Optional)')}
+                value={enrollWithdrawalMonth}
+                onChange={(e) => setEnrollWithdrawalMonth(e.target.value)}
+              >
+                <option value="">{tr('Assign later (Optional — Admin can edit anytime)')}</option>
+                {openMonths.map((mn) => (
+                  <option key={mn} value={mn}>
+                    {tr('Month')} {mn}
+                  </option>
+                ))}
+              </SelectField>
+              <p className="text-[11px] text-[#758195]">
+                {tr(`Month 2 and Month ${bidDuration} are reserved for the company. Any number of members can collect in other months.`)}
+              </p>
+            </>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2.5 pt-2">
+            <Button type="button" variant="secondary" onClick={() => setAddMemberOpen(false)}>
+              {tr('Cancel')}
+            </Button>
+            <Button type="submit" loading={addMemberSaving} disabled={!selectedCustomerId} icon={<Save className="w-4 h-4" />}>
+              {tr('Add Customer')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    );
+  };
 
   if (loading) return <LoadingState label={tr("Loading Bid Chit schemes and groups...")} />;
   if (error) return <ErrorBanner message={error} onRetry={loadAll} />;
@@ -806,12 +878,63 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
           }}
           dues={memberDetail.dues}
           upcomingMonthsCount={memberDetail.upcomingMonths.length}
+          headerAction={
+            hasPermission('bid_chit.manage') ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setEditBidMonthError(null);
+                  setEditBidMonthDraft(bm.won_month ? String(bm.won_month) : '');
+                  setEditBidMonthOpen(true);
+                }}
+              >
+                {bm.won_month ? tr('Edit Collection Month') : tr('Assign Collection Month')}
+              </Button>
+            ) : undefined
+          }
           onReload={async () => {
             await loadMemberDetail(selectedMemberId);
             if (selectedGroupId) await loadGroupDetail(selectedGroupId, 'detail');
             await loadAll();
           }}
         />
+        <Modal
+          open={editBidMonthOpen}
+          onClose={() => { if (!editBidMonthSaving) setEditBidMonthOpen(false); }}
+          title={tr('Edit Collection / Withdrawal Month')}
+          subtitle={`${bm.customer_name} · ${bm.group_name}`}
+          size="sm"
+        >
+          <form onSubmit={handleSaveBidWithdrawalMonth} className="space-y-4">
+            {editBidMonthError && <ErrorBanner message={editBidMonthError} />}
+            <SelectField
+              label={tr(`Collection Month (Month 2 and Month ${bm.duration_months} reserved for company)`)}
+              value={editBidMonthDraft}
+              onChange={(e) => setEditBidMonthDraft(e.target.value)}
+            >
+              <option value="">{tr('Not assigned yet')}</option>
+              {Array.from({ length: bm.duration_months }, (_, i) => i + 1)
+                .filter((mn) => mn !== 2 && mn !== bm.duration_months)
+                .map((mn) => (
+                  <option key={mn} value={mn}>
+                    {tr('Month')} {mn}
+                  </option>
+                ))}
+            </SelectField>
+            <p className="text-[11px] text-[#758195]">
+              {tr('Any number of members can collect during any open month.')}
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="secondary" disabled={editBidMonthSaving} onClick={() => setEditBidMonthOpen(false)}>
+                {tr('Cancel')}
+              </Button>
+              <Button type="submit" loading={editBidMonthSaving}>
+                {tr('Save Month')}
+              </Button>
+            </div>
+          </form>
+        </Modal>
       </div>
     );
   }
@@ -1206,21 +1329,36 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
               {bidMonthStatusBadge(mStatus)}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {m.status === 'FINALIZED' &&
                 !m.is_reserved &&
-                m.winner_customer_id &&
-                !m.payout_record_id &&
+                m.payout_paise > 0 &&
                 hasPermission('payouts.manage') && (
                   <Button
                     size="sm"
                     icon={<Wallet className="w-3.5 h-3.5" />}
-                    onClick={() => setPayoutMonth(m)}
+                    onClick={() => {
+                      const paidIds = new Set((m.payouts || []).map((p) => p.bid_member_id).filter(Boolean));
+                      const defaultTarget =
+                        m.winner_member_id && !paidIds.has(m.winner_member_id)
+                          ? String(m.winner_member_id)
+                          : String(members.find((bm) => bm.status === 'ACTIVE' && !paidIds.has(bm.id))?.id || '');
+                      setPayoutMemberId(defaultTarget);
+                      setPayoutMonth(m);
+                    }}
                   >
-                    {tr("Record Payout")} · {formatINR(m.payout_paise)}
+                    {(m.payouts?.length || 0) > 0
+                      ? `${tr("Add Collector Payout")} · ${formatINR(m.payout_paise)}`
+                      : `${tr("Record Payout")} · ${formatINR(m.payout_paise)}`}
                   </Button>
                 )}
-              {m.payout_code && <Badge tone="success">{tr("Payout:")} {m.payout_code}</Badge>}
+              {(m.payouts && m.payouts.length > 0)
+                ? m.payouts.map((po) => (
+                    <Badge key={po.id} tone="success">
+                      {po.payout_code} · {po.customer_name}
+                    </Badge>
+                  ))
+                : m.payout_code && <Badge tone="success">{tr("Payout:")} {m.payout_code}</Badge>}
               {m.status === 'FINALIZED' && hasPermission('payments.reverse') && !m.payout_record_id && (
                 <Button
                   size="sm"
@@ -1905,10 +2043,31 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
           size="sm"
         >
           <form onSubmit={handleBidPayout} className="space-y-3.5">
+            <SelectField
+              label={tr('Member Collecting Payout')}
+              required
+              value={payoutMemberId}
+              onChange={(e) => setPayoutMemberId(e.target.value)}
+            >
+              <option value="">{tr('Select member...')}</option>
+              {members
+                .filter((bm) => {
+                  if (bm.status !== 'ACTIVE') return false;
+                  const paidIds = new Set((payoutMonth?.payouts || []).map((p) => p.bid_member_id).filter(Boolean));
+                  return !paidIds.has(bm.id);
+                })
+                .map((bm) => (
+                  <option key={bm.id} value={bm.id}>
+                    Slot #{bm.slot_number} — {bm.customer_name} ({bm.customer_code})
+                  </option>
+                ))}
+            </SelectField>
             <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs space-y-1">
               <div className="flex justify-between">
-                <span className="text-[#758195]">{tr("Winner:")}</span>
-                <span className="font-semibold">{payoutMonth?.winner_customer_name}</span>
+                <span className="text-[#758195]">{tr("Collector:")}</span>
+                <span className="font-semibold">
+                  {members.find((bm) => bm.id === Number(payoutMemberId))?.customer_name || payoutMonth?.winner_customer_name || '—'}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[#758195]">{tr("Payout Amount:")}</span>

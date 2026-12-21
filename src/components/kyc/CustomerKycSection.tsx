@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { formatDateTimeDDMMYYYY } from '@shared/businessDate';
 import { extractAddressFromGasBillFile } from '@/lib/gasBillExtractor';
+import { compressDocumentToMaxBytes } from '@/lib/documentCompressor';
 import { api, isApiPreviewMode } from '@/lib/api';
 import {
   Badge,
@@ -250,6 +251,8 @@ export function CustomerKycSection({
   const [billExtractionNote, setBillExtractionNote] = useState<string | null>(null);
   const [consentChecked, setConsentChecked] = useState(true);
   const [queuedFile, setQueuedFile] = useState<File | null>(null);
+  const [compressingFile, setCompressingFile] = useState(false);
+  const [compressionNote, setCompressionNote] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -363,17 +366,22 @@ export function CustomerKycSection({
   const validateAndQueueFile = (file: File) => {
     setUploadError(null);
     setBillExtractionNote(null);
-    if (!KYC_ALLOWED_MIME_TYPES.includes(file.type as (typeof KYC_ALLOWED_MIME_TYPES)[number])) {
+    setCompressionNote(null);
+    setQueuedFile(null);
+
+    const lowerName = file.name.toLowerCase();
+    const isAllowedExt =
+      lowerName.endsWith('.jpg') ||
+      lowerName.endsWith('.jpeg') ||
+      lowerName.endsWith('.png') ||
+      lowerName.endsWith('.pdf');
+    if (
+      !isAllowedExt &&
+      !KYC_ALLOWED_MIME_TYPES.includes(file.type as (typeof KYC_ALLOWED_MIME_TYPES)[number])
+    ) {
       setUploadError(tr('Invalid file format. Only JPG, JPEG, PNG, and PDF files are permitted.'));
       return;
     }
-    if (file.size > maxFileBytes) {
-      setUploadError(
-        `File exceeds maximum allowed size (${(maxFileBytes / (1024 * 1024)).toFixed(1)} MB).`,
-      );
-      return;
-    }
-    setQueuedFile(file);
 
     if (uploadTarget === 'GAS_CYLINDER_BILL') {
       setExtractingBillAddress(true);
@@ -396,6 +404,26 @@ export function CustomerKycSection({
         })
         .finally(() => setExtractingBillAddress(false));
     }
+
+    const effectiveMax = Math.min(maxFileBytes, KYC_MAX_FILE_SIZE_BYTES);
+    setCompressingFile(true);
+    void compressDocumentToMaxBytes(file, effectiveMax)
+      .then((res) => {
+        setQueuedFile(res.file);
+        if (res.wasCompressed) {
+          setCompressionNote(
+            `Compressed ${formatFileSize(res.originalSize)} → ${formatFileSize(res.compressedSize)} (within 2 MB storage limit).`,
+          );
+        } else {
+          setCompressionNote(
+            `${formatFileSize(res.compressedSize)} · ${tr('Within 2 MB storage limit')}.`,
+          );
+        }
+      })
+      .catch((err) => {
+        setUploadError(err instanceof Error ? err.message : tr('Unable to compress file under 2 MB.'));
+      })
+      .finally(() => setCompressingFile(false));
   };
 
   const handleUploadSubmit = async () => {
@@ -666,6 +694,7 @@ export function CustomerKycSection({
                 onClick={() => {
                   setUploadTarget(params.docTypeCode);
                   setQueuedFile(null);
+                  setCompressionNote(null);
                   setUploadIdNumber('');
                   setBillAddressInput(params.docTypeCode === 'GAS_CYLINDER_BILL' ? data.customer.address || '' : '');
                   setBillPinInput(params.docTypeCode === 'GAS_CYLINDER_BILL' ? data.customer.pinCode || '' : '');
@@ -897,11 +926,15 @@ export function CustomerKycSection({
               }}
             />
             <UploadCloud className="w-7 h-7 text-[#3676B8] mx-auto mb-2" />
-            {queuedFile ? (
+            {compressingFile ? (
+              <div>
+                <p className="text-xs font-semibold text-[#3676B8]">{tr('Compressing document to fit 2 MB storage...')}</p>
+              </div>
+            ) : queuedFile ? (
               <div>
                 <p className="text-xs font-semibold text-[#182230]">{queuedFile.name}</p>
                 <p className="text-[11px] text-[#16865C] mt-0.5">
-                  {formatFileSize(queuedFile.size)} · {tr('Ready to upload')}
+                  {compressionNote || `${formatFileSize(queuedFile.size)} · ${tr('Ready to upload')}`}
                 </p>
               </div>
             ) : (
@@ -910,7 +943,7 @@ export function CustomerKycSection({
                   <span className="text-[#3676B8] underline">{tr('Choose a file')}</span>
                 </p>
                 <p className="text-[11px] text-[#758195] mt-1">
-                  JPG, JPEG, PNG, or PDF (Max {(maxFileBytes / (1024 * 1024)).toFixed(1)} MB)
+                  JPG, JPEG, PNG, or PDF ({tr('Any size accepted · automatically compressed & stored ≤ 2 MB')})
                 </p>
               </div>
             )}

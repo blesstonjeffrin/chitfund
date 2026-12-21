@@ -170,8 +170,8 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
     expect(reg1.body.membership.total_payable_paise).toBe(109_120 * 100);
     expect(reg1.body.membership.payout_amount_paise).toBe(96_000 * 100);
 
-    // 4. Prevent duplicate withdrawal month 7 in the same group
-    const dupSlot = await req('/api/fixed-chit/memberships', {
+    // 4. Allow multiple customers in the same withdrawal month (7), optional withdrawal month, and admin edit
+    const sameMonthEnroll = await req('/api/fixed-chit/memberships', {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
@@ -181,7 +181,41 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
         registrationDate: '2026-07-01',
       }),
     });
-    expect(dupSlot.status).toBe(409);
+    expect(sameMonthEnroll.status).toBe(201);
+
+    // Month 1 is reserved for the company -> rejected
+    const month1Attempt = await req('/api/fixed-chit/memberships', {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        customerDetails: { fullName: 'Company Month Check', mobile: '9888811111', address: 'Chennai' },
+        groupId,
+        withdrawalMonth: 1,
+        registrationDate: '2026-07-01',
+      }),
+    });
+    expect(month1Attempt.status).toBe(400);
+
+    // Enrollment without predefined withdrawal month succeeds & Admin can edit withdrawal month anytime
+    const flexEnroll = await req('/api/fixed-chit/memberships', {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        customerDetails: { fullName: 'Flexible Withdrawal Member', mobile: '9888822222', address: 'Chennai' },
+        groupId,
+        registrationDate: '2026-07-01',
+      }),
+    });
+    expect(flexEnroll.status).toBe(201);
+    expect(flexEnroll.body.membership.withdrawal_month).toBeNull();
+
+    const editedMonth = await req(`/api/fixed-chit/memberships/${flexEnroll.body.membership.id}/withdrawal-month`, {
+      method: 'PATCH',
+      cookie: superCookie,
+      body: JSON.stringify({ withdrawalMonth: 8 }),
+    });
+    expect(editedMonth.status).toBe(200);
+    expect(editedMonth.body.membership.withdrawal_month).toBe(8);
 
     // 5. Inspect generated 20 dues and record a partial payment + completion payment
     const detail = await req(`/api/fixed-chit/memberships/${reg1.body.membership.id}`, {

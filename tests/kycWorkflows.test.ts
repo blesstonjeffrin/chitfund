@@ -248,14 +248,41 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     expect(invalidSig.status).toBe(400);
     expect(invalidSig.body.error).toMatch(/signature/i);
 
-    // 4. Oversized file (>5 MB) rejected
+    // 4. Uncompressible oversized file (>2 MB after compression) rejected; large compressible PDF (>2 MB raw) compressed <= 2 MB and stored
+    const compressibleBody = 'INDANE GAS CYLINDER BILL\nAddress: 18 South Masi Street, Madurai - 625001\n'.repeat(30_000);
+    const compressiblePdf = Buffer.from(
+      `%PDF-1.4\n1 0 obj\n<<>>\nendobj\n2 0 obj\n<< /Length ${compressibleBody.length} >>\nstream\n${compressibleBody}\nendstream\nendobj\ntrailer\n<<>>\n%%EOF`,
+    );
+    expect(compressiblePdf.length).toBeGreaterThan(2 * 1024 * 1024);
+    const compressedUpload = await uploadDoc({
+      custId: customerId,
+      cookie: superCookie,
+      documentType: 'ADDRESS_PROOF',
+      fileName: 'large_compressible.pdf',
+      mimeType: 'application/pdf',
+      buffer: compressiblePdf,
+      consentGiven: true,
+    });
+    expect(compressedUpload.status).toBe(201);
+    const kycCompressedCheck = await jsonReq(`/api/kyc/customers/${customerId}`, { cookie: superCookie });
+    const storedDoc = kycCompressedCheck.body.documents.find(
+      (d: { id: number }) => d.id === compressedUpload.body.documentId,
+    );
+    expect(storedDoc.file_size).toBeLessThanOrEqual(2 * 1024 * 1024);
+
+    // Clean up temporary ADDRESS_PROOF doc so doc count expectations remain intact
+    await jsonReq(`/api/kyc/documents/${compressedUpload.body.documentId}`, {
+      method: 'DELETE',
+      cookie: superCookie,
+    });
+
     const oversized = await uploadDoc({
       custId: customerId,
       cookie: superCookie,
       documentType: 'AADHAAR_FRONT',
       fileName: 'huge.pdf',
       mimeType: 'application/pdf',
-      buffer: Buffer.concat([VALID_PDF, Buffer.alloc(6 * 1024 * 1024)]),
+      buffer: Buffer.concat([VALID_PDF, Buffer.alloc(3 * 1024 * 1024)]),
       consentGiven: true,
     });
     expect(oversized.status).toBe(400);

@@ -756,7 +756,7 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
         lateFeeDescription: settings.late_fee_description,
         kycRequireBeforeChitEnrollment: Boolean(settings.kyc_require_before_chit_enrollment),
         kycRequireBeforePayout: Boolean(settings.kyc_require_before_payout),
-        kycMaxFileSizeBytes: Number(settings.kyc_max_file_size_bytes || 5242880),
+        kycMaxFileSizeBytes: Number(settings.kyc_max_file_size_bytes || 2097152),
         clientConfirmationsJson: JSON.stringify(confirmations),
       });
       setSavedNotice(tr("Settings saved. Past records are unchanged."));
@@ -918,14 +918,14 @@ export function SettingsPage({ onDemoStateChange }: { onDemoStateChange?: (hasDe
                 />
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-2">
-                <label className="flex items-center gap-2">
+                <label className="flex items-center gap-2 text-slate-600">
                   <input
                     type="checkbox"
                     disabled={!canEdit}
-                    checked={Boolean(settings.enforce_unique_fixed_withdrawal_month)}
-                    onChange={(e) => setSettings({ ...settings, enforce_unique_fixed_withdrawal_month: e.target.checked ? 1 : 0 })}
+                    checked={Boolean(settings.allow_withdrawal_month_changes)}
+                    onChange={(e) => setSettings({ ...settings, allow_withdrawal_month_changes: e.target.checked ? 1 : 0 })}
                   />
-                  {tr("One withdrawal per month in each fixed chit group")}
+                  {tr("Allow admin to assign & edit withdrawal months anytime")}
                 </label>
                 <label className="flex items-center gap-2">
                   <input

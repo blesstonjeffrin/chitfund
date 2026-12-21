@@ -673,6 +673,54 @@ describe('End-to-End Fixed Chit & Bid Chit Group -> Member -> Payment -> Receipt
     expect(mem1AfterPartial.body.dues[0].status).toBe('PARTIALLY_PAID');
     expect(mem1AfterPartial.body.dues[0].balance_paise).toBe(due1.installment_paise - partialAmount);
 
+    // Multiple different members can collect payouts in the same open Month 1, and withdrawal month can be edited anytime (except Month 2 & ending Month 10)
+    const editResBad = await req(`/api/bid-chit/members/${mem1Id}/withdrawal-month`, {
+      method: 'PATCH',
+      cookie: superCookie,
+      body: JSON.stringify({ withdrawalMonth: 2 }),
+    });
+    expect(editResBad.status).toBe(400);
+
+    const editResEnd = await req(`/api/bid-chit/members/${mem1Id}/withdrawal-month`, {
+      method: 'PATCH',
+      cookie: superCookie,
+      body: JSON.stringify({ withdrawalMonth: 20 }),
+    });
+    expect(editResEnd.status).toBe(400);
+
+    const editResOk = await req(`/api/bid-chit/members/${mem1Id}/withdrawal-month`, {
+      method: 'PATCH',
+      cookie: superCookie,
+      body: JSON.stringify({ withdrawalMonth: 1 }),
+    });
+    expect(editResOk.status).toBe(200);
+    expect(editResOk.body.member.won_month).toBe(1);
+
+    const m1Payout1 = await req(`/api/bid-chit/auctions/${month1Id}/payout`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        bidMemberId: mem2Id,
+        payoutDate: '2026-12-14',
+        paymentMethod: 'BANK_TRANSFER',
+      }),
+    });
+    expect(m1Payout1.status).toBe(201);
+
+    const m1Payout2 = await req(`/api/bid-chit/auctions/${month1Id}/payout`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        bidMemberId: mem1Id,
+        payoutDate: '2026-12-14',
+        paymentMethod: 'UPI',
+      }),
+    });
+    expect(m1Payout2.status).toBe(201);
+
+    const gAfterMultiPayout = await req(`/api/bid-chit/groups/${groupId}`, { cookie: superCookie });
+    expect(gAfterMultiPayout.body.months[0].payouts).toHaveLength(2);
+
     // Receipt includes Bid Chit group_code & renders into PDF
     const rcpRes = await req(`/api/payments/receipts/${partialPay.body.receipt.id}`, { cookie: superCookie });
     expect(rcpRes.status).toBe(200);

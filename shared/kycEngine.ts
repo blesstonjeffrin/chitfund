@@ -5,7 +5,8 @@ import type {
   KycVerificationStatus,
 } from './types';
 
-export const KYC_MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB default
+export const KYC_MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB compressed storage target
+export const KYC_MAX_INPUT_FILE_SIZE_BYTES = 25 * 1024 * 1024; // Accept up to 25 MB input before compression
 export const KYC_ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'application/pdf'] as const;
 export const KYC_ALLOWED_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.pdf'] as const;
 

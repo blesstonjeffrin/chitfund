@@ -287,6 +287,29 @@ export async function ensurePgInitialized(): Promise<void> {
         'PostgreSQL schema appears unseeded (missing user_roles or company_settings). Apply migrations 001–005 first.',
       );
     }
+
+    // Ensure schema supports optional/editable withdrawal months and multi-collector payouts safely.
+    await pgExecute(`
+      DO $$
+      BEGIN
+        BEGIN
+          ALTER TABLE fixed_customers ALTER COLUMN withdrawal_month DROP NOT NULL;
+          ALTER TABLE fixed_customers DROP CONSTRAINT IF EXISTS fixed_customers_withdrawal_month_check;
+          ALTER TABLE fixed_customers ADD CONSTRAINT fixed_customers_withdrawal_month_check
+            CHECK (withdrawal_month IS NULL OR (withdrawal_month BETWEEN 2 AND 20));
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END;
+
+        BEGIN
+          ALTER TABLE payouts DROP CONSTRAINT IF EXISTS payouts_bid_month_id_key;
+          ALTER TABLE payouts ADD COLUMN IF NOT EXISTS bid_member_id BIGINT REFERENCES bid_members(id);
+          CREATE UNIQUE INDEX IF NOT EXISTS ux_payouts_bid_month_member
+            ON payouts(bid_month_id, bid_member_id)
+            WHERE bid_member_id IS NOT NULL;
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END;
+      END $$;
+    `);
   })().catch((err) => {
     initPromise = null;
     initKey = null;

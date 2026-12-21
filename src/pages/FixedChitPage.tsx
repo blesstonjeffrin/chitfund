@@ -78,7 +78,7 @@ export interface FixedMembershipRow {
   group_name: string;
   series_code: FixedSeriesCode;
   chit_value_paise: number;
-  withdrawal_month: number;
+  withdrawal_month: number | null;
   payout_amount_paise: number;
   total_payable_paise: number;
   total_paid_paise: number;
@@ -114,7 +114,7 @@ export function FixedChitPage() {
     customerCode: string;
     groupName: string;
     membershipCode: string;
-    withdrawalMonth: number;
+    withdrawalMonth: number | null;
   } | null>(null);
 
   // Selected membership schedule view
@@ -131,7 +131,7 @@ export function FixedChitPage() {
     seriesCode: 'A' as FixedSeriesCode,
     groupNumber: 1,
     startDate: new Date().toISOString().slice(0, 10),
-    enforceUniqueWithdrawalMonth: true,
+    enforceUniqueWithdrawalMonth: false,
   });
   const [groupSaving, setGroupSaving] = useState(false);
   const [groupError, setGroupError] = useState<string | null>(null);
@@ -157,6 +157,12 @@ export function FixedChitPage() {
   const [deleteTarget, setDeleteTarget] = useState<{ kind: 'group' | 'membership'; id: number; label: string } | null>(null);
   const [deleteSaving, setDeleteSaving] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  // Edit Withdrawal Month Modal
+  const [editMonthOpen, setEditMonthOpen] = useState(false);
+  const [editMonthDraft, setEditMonthDraft] = useState<string>('');
+  const [editMonthSaving, setEditMonthSaving] = useState(false);
+  const [editMonthError, setEditMonthError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -236,14 +242,14 @@ export function FixedChitPage() {
     setRegSaving(true);
     try {
       const res = await api.post<{
-        membership: { membership_code: string; withdrawal_month: number };
+        membership: { membership_code: string; withdrawal_month: number | null };
         customer: { customer_code: string; full_name: string };
         group: { group_name: string };
       }>('/api/fixed-chit/memberships', {
         customerId: selectedCustomerId,
         groupId: Number(regForm.groupId),
-        withdrawalMonth: Number(regForm.withdrawalMonth),
-        confirmSharedMonth: needsSharedMonth,
+        withdrawalMonth: regForm.withdrawalMonth ? Number(regForm.withdrawalMonth) : null,
+        confirmSharedMonth: false,
         registrationDate: businessNow().date,
         idempotencyKey: regIdempotencyKey,
       });
@@ -285,16 +291,33 @@ export function FixedChitPage() {
   };
 
   const handleOpenEnrollModal = (target: FixedGroupRow) => {
-    const taken = new Set((target.taken_months_csv || '').split(',').map(Number));
-    const available = Array.from({ length: FIXED_CAPACITY - 1 }, (_, i) => i + 2).find(m => !taken.has(m));
     setRegError(null);
     setSelectedCustomerId(null);
     setRegIdempotencyKey(`FX-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     setRegForm({
       groupId: String(target.id),
-      withdrawalMonth: target.enforce_unique_withdrawal_month ? available ?? 0 : 2,
+      withdrawalMonth: 0,
     });
     setRegModalOpen(true);
+  };
+
+  const handleSaveWithdrawalMonth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedMembershipId || editMonthSaving) return;
+    setEditMonthError(null);
+    setEditMonthSaving(true);
+    try {
+      await api.patch(`/api/fixed-chit/memberships/${selectedMembershipId}/withdrawal-month`, {
+        withdrawalMonth: editMonthDraft ? Number(editMonthDraft) : null,
+      });
+      setEditMonthOpen(false);
+      await loadMembershipDetail(selectedMembershipId);
+      await loadAll();
+    } catch (err) {
+      setEditMonthError(err instanceof Error ? err.message : tr('Unable to update withdrawal month'));
+    } finally {
+      setEditMonthSaving(false);
+    }
   };
 
   const activeGroup = useMemo(
@@ -319,7 +342,7 @@ export function FixedChitPage() {
 
   function openGroupForm(seriesCode: FixedSeriesCode) {
     const name = unusedGroupName(seriesCode, names);
-    setGroupForm({ seriesCode, groupNumber: Number(name.slice(1)), startDate: businessNow().date, enforceUniqueWithdrawalMonth: true });
+    setGroupForm({ seriesCode, groupNumber: Number(name.slice(1)), startDate: businessNow().date, enforceUniqueWithdrawalMonth: false });
     setGroupError(null);
     setGroupModalOpen(true);
   }
@@ -356,7 +379,11 @@ export function FixedChitPage() {
     (d) => activeMemberForPayout && d.is_withdrawal_month && d.month_number === activeMemberForPayout.withdrawal_month,
   )?.due_date;
   const payoutLocked =
-    !activeMemberForPayout || !payoutUnlockDate || activeMemberForPayout.withdrawal_month < 2 || today < payoutUnlockDate;
+    !activeMemberForPayout ||
+    !activeMemberForPayout.withdrawal_month ||
+    activeMemberForPayout.withdrawal_month < 2 ||
+    !payoutUnlockDate ||
+    today < payoutUnlockDate;
 
   const renderLevel3 = () => {
     if (!selectedMembershipId || !memberDetail) return null;
@@ -394,7 +421,7 @@ export function FixedChitPage() {
             totalPayablePaise: m.total_payable_paise,
             totalPaidPaise: m.total_paid_paise,
             remainingPaise: m.remaining_paise,
-            withdrawalMonth: m.withdrawal_month,
+            withdrawalMonth: m.withdrawal_month ?? undefined,
             payoutStatus: m.payout_status,
             payoutCode: memberDetail.payout?.payout_code ?? null,
             payoutDate: memberDetail.payout?.payout_date ?? null,
@@ -402,6 +429,19 @@ export function FixedChitPage() {
           dues={memberDetail.dues}
           headerAction={
             <div className="flex flex-wrap items-center gap-2">
+              {m.payout_status === 'PENDING' && hasPermission('fixed_chit.manage') && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setEditMonthError(null);
+                    setEditMonthDraft(m.withdrawal_month ? String(m.withdrawal_month) : '');
+                    setEditMonthOpen(true);
+                  }}
+                >
+                  {m.withdrawal_month ? tr('Edit Withdrawal Month') : tr('Assign Withdrawal Month')}
+                </Button>
+              )}
               {m.payout_status === 'PENDING' && hasPermission('payouts.manage') && (
                 <Button
                   size="sm"
@@ -414,9 +454,11 @@ export function FixedChitPage() {
                   }}
                 >
                   {payoutLocked
-                    ? payoutUnlockDate
-                      ? `${tr('Payout locked until')} ${payoutUnlockDate}`
-                      : tr('Check payout schedule')
+                    ? !m.withdrawal_month
+                      ? tr('Assign withdrawal month first')
+                      : payoutUnlockDate
+                        ? `${tr('Payout locked until')} ${formatDateDDMMYYYY(payoutUnlockDate)}`
+                        : tr('Check payout schedule')
                     : `${tr('Record payout')} · ${formatINR(m.payout_amount_paise)}`}
                 </Button>
               )}
@@ -544,7 +586,7 @@ export function FixedChitPage() {
                 <div className="mt-0.5">
                   {enrollSuccess.customerName} ({enrollSuccess.customerCode}) · {enrollSuccess.groupName} ·{' '}
                   {tr('Member #')}: <strong>{enrollSuccess.membershipCode}</strong> ·{' '}
-                  {tr('Withdrawal Month')}: <strong>{tr('Month')} {enrollSuccess.withdrawalMonth}</strong>
+                  {tr('Withdrawal Month')}: <strong>{enrollSuccess.withdrawalMonth ? `${tr('Month')} ${enrollSuccess.withdrawalMonth}` : tr('Assigned later by Admin')}</strong>
                 </div>
               </div>
             </div>
@@ -652,7 +694,7 @@ export function FixedChitPage() {
                   <div className="mt-0.5">
                     {enrollSuccess.customerName} ({enrollSuccess.customerCode}) · {enrollSuccess.groupName} ·{' '}
                     {tr('Member #')}: <strong>{enrollSuccess.membershipCode}</strong> ·{' '}
-                    {tr('Withdrawal Month')}: <strong>{tr('Month')} {enrollSuccess.withdrawalMonth}</strong>
+                    {tr('Withdrawal Month')}: <strong>{enrollSuccess.withdrawalMonth ? `${tr('Month')} ${enrollSuccess.withdrawalMonth}` : tr('Assigned later by Admin')}</strong>
                   </div>
                 </div>
               </div>
@@ -841,19 +883,9 @@ export function FixedChitPage() {
             value={groupForm.startDate}
             onChange={(e) => setGroupForm({ ...groupForm, startDate: e.target.value })}
           />
-          <label className="flex items-start gap-2.5 text-xs text-[#182230] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={groupForm.enforceUniqueWithdrawalMonth}
-              onChange={(e) =>
-                setGroupForm({ ...groupForm, enforceUniqueWithdrawalMonth: e.target.checked })
-              }
-              className="mt-0.5 rounded border-[#CBD5E1]"
-            />
-            <span>
-              {tr("Use separate withdrawal months for the first 19 members. Member 20 must share a month.")}
-            </span>
-          </label>
+          <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5 text-xs text-slate-600">
+            {tr('Month 1 is reserved for the company. Multiple customers can collect in any Month 2–20, and withdrawal months can be set or edited anytime.')}
+          </div>
           <div className="flex flex-wrap justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setGroupModalOpen(false)}>
               {tr("Cancel")}
@@ -879,37 +911,65 @@ export function FixedChitPage() {
           {selectedCustomerId !== null && (
             <>
               <SelectField
-                label={tr("Withdrawal Month (2–20)")}
-                required
+                label={tr("Withdrawal Month (Optional · Month 2–20)")}
                 value={regForm.withdrawalMonth || ''}
-                onChange={(e) => setRegForm({ ...regForm, withdrawalMonth: Number(e.target.value) })}
+                onChange={(e) => setRegForm({ ...regForm, withdrawalMonth: Number(e.target.value) || 0 })}
               >
-                {needsSharedMonth && <option disabled value="">{tr('Choose a shared month')}</option>}
-                {Array.from({ length: 19 }, (_, i) => i + 2).map((m) => {
-                  const isTaken =
-                    !needsSharedMonth && Boolean(selectedGroup?.enforce_unique_withdrawal_month) && takenMonths.has(m);
-                  return (
-                    <option key={m} value={m} disabled={isTaken}>
-                      {tr("Month")} {m} {isTaken ? tr("(Already Allocated)") : ''}
-                    </option>
-                  );
-                })}
+                <option value="">{tr('Assign later (Optional — Admin can set anytime)')}</option>
+                {Array.from({ length: 19 }, (_, i) => i + 2).map((m) => (
+                  <option key={m} value={m}>
+                    {tr("Month")} {m}
+                  </option>
+                ))}
               </SelectField>
-              {needsSharedMonth && (
-                <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-900">
-                  {tr('Month 1 is reserved. Confirming this enrollment assigns two customers to the selected withdrawal month.')}
-                </p>
-              )}
+              <p className="text-[11px] text-[#758195]">
+                {tr('Month 1 is reserved for the company. Any number of customers can collect in any Month 2–20, and withdrawal month can be edited anytime.')}
+              </p>
               <div className="flex flex-wrap justify-end gap-2">
                 <Button type="button" variant="secondary" disabled={regSaving} onClick={() => setRegModalOpen(false)}>
                   {tr("Cancel")}
                 </Button>
-                <Button type="submit" loading={regSaving} disabled={!regForm.withdrawalMonth || regSaving}>
+                <Button type="submit" loading={regSaving} disabled={regSaving}>
                   {tr("Add Member")}
                 </Button>
               </div>
             </>
           )}
+        </form>
+      </Modal>
+
+      <Modal
+        open={editMonthOpen}
+        onClose={() => { if (!editMonthSaving) setEditMonthOpen(false); }}
+        title={tr('Edit Withdrawal Month')}
+        subtitle={memberDetail ? `${memberDetail.membership.customer_name} · ${memberDetail.membership.group_name}` : undefined}
+        size="sm"
+      >
+        <form onSubmit={handleSaveWithdrawalMonth} className="space-y-4">
+          {editMonthError && <ErrorBanner message={editMonthError} />}
+          <SelectField
+            label={tr('Withdrawal Month (Month 1 reserved for company)')}
+            value={editMonthDraft}
+            onChange={(e) => setEditMonthDraft(e.target.value)}
+          >
+            <option value="">{tr('Not assigned yet (BEFORE schedule applies)')}</option>
+            {Array.from({ length: 19 }, (_, i) => i + 2).map((m) => (
+              <option key={m} value={m}>
+                {tr('Month')} {m}
+              </option>
+            ))}
+          </SelectField>
+          <p className="text-[11px] text-[#758195]">
+            {tr('Any number of customers can collect during Months 2–20. Unpaid installments adjust automatically.')}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" disabled={editMonthSaving} onClick={() => setEditMonthOpen(false)}>
+              {tr('Cancel')}
+            </Button>
+            <Button type="submit" loading={editMonthSaving}>
+              {tr('Save Withdrawal Month')}
+            </Button>
+          </div>
         </form>
       </Modal>
 
