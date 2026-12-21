@@ -133,7 +133,7 @@ export function buildReferenceBillFromReceiptPayload(data: ReceiptPdfPayload): R
       const isPending = s.balance_paise > 0;
       return {
         slNo: idx + 1,
-        customerName: (data.customerName || '').toUpperCase(),
+        customerName: (s.slot_holder_name || data.customerName || '').toUpperCase(),
         groupName: s.group_name,
         startMonthLabel: formatShortMonthYear(s.group_start_date),
         chitLabel: formatChitLakhLabel(s.chit_value_paise, s.group_name),
@@ -155,7 +155,7 @@ export function buildReferenceBillFromReceiptPayload(data: ReceiptPdfPayload): R
     rows = [
       {
         slNo: 1,
-        customerName: (data.customerName || '').toUpperCase(),
+        customerName: (data.slotHolderName || data.customerName || '').toUpperCase(),
         groupName: data.groupName,
         startMonthLabel: formatShortMonthYear(data.groupStartDate),
         chitLabel: formatChitLakhLabel(data.chitValuePaise, data.groupName),
@@ -211,7 +211,7 @@ export function buildReferenceBillFromMonthlySchedule(
     const takenVal = collected ? (m?.withdrawal_month ?? m?.won_month ?? null) : null;
     return {
       slNo: idx + 1,
-      customerName: details.customer.full_name.toUpperCase(),
+      customerName: (d.slot_holder_name || m?.slot_holder_name || details.customer.full_name).toUpperCase(),
       groupName: d.group_name,
       startMonthLabel: formatShortMonthYear(m?.group_start_date || m?.joined_date),
       chitLabel: formatChitLakhLabel(m?.chit_value_paise, d.group_name),

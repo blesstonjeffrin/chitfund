@@ -27,6 +27,7 @@ import {
   EnrollmentValidationError,
   getCachedIdempotentResponse,
   inlineCustomerSchema,
+  resolveIndirectSlotHolderInTx,
   resolveOrCreateCustomerInTx,
   storeIdempotentResponse,
 } from '../services/customerEnrollmentService';
@@ -235,7 +236,7 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
       paid_installments: number;
     }
   >(
-    `SELECT bm.*, c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile,
+    `SELECT bm.*, COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
             COALESCE((SELECT SUM(md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id), 0) as total_paid_paise,
             COALESCE((SELECT SUM(md.installment_paise - md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status != 'PAID'), 0) as outstanding_paise,
             COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status = 'PAID'), 0) as paid_installments,
@@ -271,7 +272,7 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
   >(
     `SELECT bmo.*,
             (bmo.snapshot_json->>'memberCount')::integer as finalized_member_count,
-            c.full_name as winner_customer_name, c.customer_code as winner_customer_code,
+            COALESCE(wbm.slot_holder_name, c.full_name) as winner_customer_name, c.customer_code as winner_customer_code,
             c.mobile as winner_customer_mobile,
             po.id as payout_record_id, po.payout_code, po.payout_date, po.status as payout_record_status,
             COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_month_id = bmo.id AND (md.status = 'PAID' OR md.amount_paid_paise >= md.installment_paise)), 0) as paid_members_count,
@@ -281,6 +282,7 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
             COALESCE((SELECT SUM(md.installment_paise - md.amount_paid_paise) FROM member_dues md WHERE md.bid_month_id = bmo.id AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise), 0) as remaining_paise,
             COALESCE((SELECT SUM(md.installment_paise) FROM member_dues md WHERE md.bid_month_id = bmo.id), 0) as total_due_paise
      FROM bid_month bmo
+     LEFT JOIN bid_members wbm ON wbm.id = bmo.winner_member_id
      LEFT JOIN customers c ON c.id = bmo.winner_customer_id
      LEFT JOIN LATERAL (
        SELECT id, payout_code, payout_date, status
@@ -309,7 +311,7 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
     status: string;
   }>(
     `SELECT po.id, po.payout_code, po.bid_month_id, po.bid_member_id, po.customer_id,
-            c.full_name as customer_name, c.customer_code, bm.membership_code,
+            COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.customer_code, bm.membership_code,
             po.payout_amount_paise, po.payout_date, po.payment_method, po.status
      FROM payouts po
      JOIN bid_month bmo ON bmo.id = po.bid_month_id
@@ -383,7 +385,7 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
             (md.installment_paise - md.amount_paid_paise) as balance_paise,
             md.status as raw_status,
             bm.membership_code, bm.slot_number,
-            c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile
+            COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, bm.slot_holder_name, c.customer_code, c.mobile as customer_mobile
      FROM member_dues md
      JOIN bid_members bm ON bm.id = md.bid_member_id
      JOIN customers c ON c.id = bm.customer_id
@@ -398,7 +400,7 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
 bidChitRouter.get('/members/:memberId', requireAuth, requirePermission('bid_chit.view'), async (req, res) => {
   const memberId = Number(req.params.memberId);
   const member = await pgQueryOne<{ id: number; bid_group_id: number } & Record<string, unknown>>(
-    `SELECT bm.*, c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile,
+    `SELECT bm.*, COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
             bg.group_name, bg.group_code, bg.status as group_status, bg.member_count,
             bs.name as scheme_name, bs.scheme_code, bs.chit_value_paise, bs.duration_months,
             bs.base_installment_paise, bs.bid_method,
@@ -460,6 +462,8 @@ bidChitRouter.post(
     const schema = z.object({
       customerId: z.number().int().positive().optional(),
       customerDetails: inlineCustomerSchema.optional(),
+      indirectCustomerId: z.string().trim().max(100).optional().nullable(),
+      indirectName: z.string().trim().max(120).optional().nullable(),
       joinedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       withdrawalMonth: z.number().int().positive().nullable().optional(),
       idempotencyKey: z.string().max(120).optional(),
@@ -555,14 +559,25 @@ bidChitRouter.post(
           ipAddress: req.ip,
         });
 
+        const { slotHolderName } = await resolveIndirectSlotHolderInTx({
+          client,
+          customerId: resolvedCustomer.id,
+          directCustomerName: resolvedCustomer.full_name,
+          indirectCustomerId: d.indirectCustomerId,
+          indirectName: d.indirectName,
+        });
+
         const existingActive = await pgQueryOne<{ id: number }>(
-          `SELECT id FROM bid_members WHERE bid_group_id = $1 AND customer_id = $2 AND status = 'ACTIVE'`,
-          [groupId, resolvedCustomer.id],
+          `SELECT id FROM bid_members
+           WHERE bid_group_id = $1 AND customer_id = $2
+             AND COALESCE(LOWER(slot_holder_name), '') = COALESCE(LOWER($3), '')
+             AND status = 'ACTIVE'`,
+          [groupId, resolvedCustomer.id, slotHolderName],
           client,
         );
         if (existingActive) {
           throw new EnrollmentValidationError(
-            `${resolvedCustomer.full_name} is already an active member of ${group.group_name}.`,
+            `${slotHolderName || resolvedCustomer.full_name} is already an active member of ${group.group_name}.`,
             409,
           );
         }
@@ -578,8 +593,8 @@ bidChitRouter.post(
         const membershipCode = `BDM-${String(newMemberId).padStart(4, '0')}`;
 
         const created = await pgQueryOne(
-          `INSERT INTO bid_members (id, membership_code, bid_group_id, customer_id, slot_number, has_won, won_month, joined_date)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          `INSERT INTO bid_members (id, membership_code, bid_group_id, customer_id, slot_number, has_won, won_month, joined_date, slot_holder_name)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            RETURNING *`,
           [
             newMemberId,
@@ -590,6 +605,7 @@ bidChitRouter.post(
             requestedWonMonth !== null,
             requestedWonMonth,
             d.joinedDate,
+            slotHolderName,
           ],
           client,
         );
@@ -1076,7 +1092,7 @@ bidChitRouter.post(
             has_won: boolean | number;
             customer_name: string;
           }>(
-            `SELECT bm.id, bm.customer_id, bm.has_won, c.full_name as customer_name
+            `SELECT bm.id, bm.customer_id, bm.has_won, COALESCE(bm.slot_holder_name, c.full_name) as customer_name
              FROM bid_members bm
              JOIN customers c ON c.id = bm.customer_id
              WHERE bm.id = $1 AND bm.bid_group_id = $2 AND bm.status = 'ACTIVE'
@@ -1412,7 +1428,7 @@ bidChitRouter.patch(
         customer_mobile: string;
       }>(
         `SELECT bm.id, bm.customer_id, bm.has_won, bm.won_month,
-                c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile
+                COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.customer_code, c.mobile as customer_mobile
          FROM bid_members bm
          JOIN customers c ON c.id = bm.customer_id
          WHERE bm.id = $1 AND bm.bid_group_id = $2 AND bm.status = 'ACTIVE'

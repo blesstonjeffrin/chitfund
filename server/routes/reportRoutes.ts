@@ -84,7 +84,7 @@ reportRouter.get('/', requireAuth, requirePermission('reports.view'), async (req
     const rows = await pgQuery<{ amount_paise: number; payment_status: string } & Record<string, unknown>>(
       `SELECT p.id, p.payment_code, p.payment_date, p.chit_category, p.month_number,
               p.amount_paise, p.payment_method, p.payment_status, p.transaction_ref,
-              c.customer_code, c.full_name as customer_name,
+              c.customer_code, COALESCE(fc.slot_holder_name, bm.slot_holder_name, c.full_name) as customer_name,
               COALESCE(fg.group_name, bg.group_name) as group_name,
               fc.series_code, r.receipt_number
        FROM payments p
@@ -136,7 +136,7 @@ reportRouter.get('/', requireAuth, requirePermission('reports.view'), async (req
     } & Record<string, unknown>>(
       `SELECT fc.membership_code, fc.series_code, fc.withdrawal_month, fc.registration_date,
               fc.payout_amount_paise, fc.total_payable_paise, fc.payout_status, fc.membership_status,
-              c.customer_code, c.full_name as customer_name, fg.group_name,
+              c.customer_code, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, fg.group_name,
               COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
               COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as balance_paise
        FROM fixed_customers fc
@@ -230,7 +230,7 @@ reportRouter.get('/', requireAuth, requirePermission('reports.view'), async (req
       chitCategory === 'BID'
         ? []
         : await pgQuery<{ balance_paise: number } & Record<string, unknown>>(
-            `SELECT 'FIXED' as chit_category, c.customer_code, c.full_name as customer_name, c.mobile,
+            `SELECT 'FIXED' as chit_category, c.customer_code, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, c.mobile,
                     fg.group_name, fd.series_code as scheme_or_series, fd.month_number, fd.due_date,
                     fd.installment_paise, fd.amount_paid_paise,
                     (fd.installment_paise - fd.amount_paid_paise) as balance_paise, fd.status
@@ -246,11 +246,12 @@ reportRouter.get('/', requireAuth, requirePermission('reports.view'), async (req
       chitCategory === 'FIXED'
         ? []
         : await pgQuery<{ balance_paise: number } & Record<string, unknown>>(
-            `SELECT 'BID' as chit_category, c.customer_code, c.full_name as customer_name, c.mobile,
+            `SELECT 'BID' as chit_category, c.customer_code, COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.mobile,
                     bg.group_name, bs.scheme_code as scheme_or_series, md.month_number, md.due_date,
                     md.installment_paise, md.amount_paid_paise,
                     (md.installment_paise - md.amount_paid_paise) as balance_paise, md.status
              FROM member_dues md
+             JOIN bid_members bm ON bm.id = md.bid_member_id
              JOIN bid_group bg ON bg.id = md.bid_group_id
              JOIN bid_scheme bs ON bs.id = bg.scheme_id
              JOIN customers c ON c.id = md.customer_id
@@ -285,9 +286,11 @@ reportRouter.get('/', requireAuth, requirePermission('reports.view'), async (req
     }
 
     const rows = await pgQuery<{ payout_amount_paise: number; status: string } & Record<string, unknown>>(
-      `SELECT po.*, c.customer_code, c.full_name as customer_name
+      `SELECT po.*, c.customer_code, COALESCE(fc.slot_holder_name, bm.slot_holder_name, c.full_name) as customer_name
        FROM payouts po
        JOIN customers c ON c.id = po.customer_id
+       LEFT JOIN fixed_customers fc ON fc.id = po.fixed_customer_id
+       LEFT JOIN bid_members bm ON bm.id = po.bid_member_id
        ${where}
        ORDER BY po.payout_date DESC, po.id DESC`,
       params,

@@ -13,6 +13,7 @@ export interface ScheduledDue {
   due_id: number;
   membership_id: number;
   membership_code: string;
+  slot_holder_name?: string | null;
   group_name: string;
   month_number: number;
   due_date: string;
@@ -65,6 +66,11 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
     </div>
     {visible.map(d => <div key={d.chit_category + d.due_id} className="flex flex-wrap items-center gap-3 justify-between border-b border-slate-100 p-4 text-sm">
       <div className="min-w-36 flex-1"><strong>{d.group_name}</strong> · {d.membership_code}
+        {d.slot_holder_name && d.slot_holder_name !== details.customer.full_name && (
+          <span className="ml-2 inline-flex items-center rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 border border-blue-200">
+            {d.slot_holder_name}
+          </span>
+        )}
         <div className="text-slate-600">{t('Month')} {d.month_number} · {formatDateDDMMYYYY(d.due_date)}</div>
       </div>
       <div className="tabular-nums flex-1 min-w-48">{formatINR(d.installment_paise)} − {formatINR(d.amount_paid_paise)} {t('Paid')}</div>

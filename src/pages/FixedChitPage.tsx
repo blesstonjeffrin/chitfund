@@ -19,7 +19,8 @@ import {
   MemberInstallmentManager,
   type InstallmentDueItem,
 } from '@/components/MemberInstallmentManager';
-import { MemberPicker } from '@/components/MemberPicker';
+import { MemberPicker, type MemberPickerCustomer } from '@/components/MemberPicker';
+import { IndirectSlotSelector, type SlotSelectionMode } from '@/components/IndirectSlotSelector';
 import { api } from '@/lib/api';
 import {
   Badge,
@@ -139,6 +140,10 @@ export function FixedChitPage() {
   // Member selection
   const [regModalOpen, setRegModalOpen] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
+  const [selectedCustomerObj, setSelectedCustomerObj] = useState<MemberPickerCustomer | null>(null);
+  const [slotMode, setSlotMode] = useState<SlotSelectionMode>('direct');
+  const [indirectCustomerId, setIndirectCustomerId] = useState('');
+  const [newIndirectName, setNewIndirectName] = useState('');
   const [regForm, setRegForm] = useState({
     groupId: '',
     withdrawalMonth: 0,
@@ -237,16 +242,22 @@ export function FixedChitPage() {
       setRegError(tr('Please select a Fixed Chit Group.'));
       return;
     }
+    if (slotMode === 'new_indirect' && newIndirectName.trim().length < 2) {
+      setRegError(tr('Please enter an indirect customer name (at least 2 characters).'));
+      return;
+    }
 
     setRegError(null);
     setRegSaving(true);
     try {
       const res = await api.post<{
-        membership: { membership_code: string; withdrawal_month: number | null };
+        membership: { membership_code: string; withdrawal_month: number | null; slot_holder_name?: string | null };
         customer: { customer_code: string; full_name: string };
         group: { group_name: string };
       }>('/api/fixed-chit/memberships', {
         customerId: selectedCustomerId,
+        indirectCustomerId: slotMode === 'existing_indirect' ? indirectCustomerId : null,
+        indirectName: slotMode === 'new_indirect' ? newIndirectName.trim() : null,
         groupId: Number(regForm.groupId),
         withdrawalMonth: regForm.withdrawalMonth ? Number(regForm.withdrawalMonth) : null,
         confirmSharedMonth: false,
@@ -255,7 +266,7 @@ export function FixedChitPage() {
       });
       setRegModalOpen(false);
       setEnrollSuccess({
-        customerName: res.customer.full_name,
+        customerName: res.membership.slot_holder_name || res.customer.full_name,
         customerCode: res.customer.customer_code,
         groupName: res.group.group_name,
         membershipCode: res.membership.membership_code,
@@ -293,6 +304,10 @@ export function FixedChitPage() {
   const handleOpenEnrollModal = (target: FixedGroupRow) => {
     setRegError(null);
     setSelectedCustomerId(null);
+    setSelectedCustomerObj(null);
+    setSlotMode('direct');
+    setIndirectCustomerId('');
+    setNewIndirectName('');
     setRegIdempotencyKey(`FX-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     setRegForm({
       groupId: String(target.id),
@@ -907,9 +922,27 @@ export function FixedChitPage() {
         <form onSubmit={handleRegisterMember} className="space-y-4">
           {regError && <ErrorBanner message={regError} />}
           <MemberPicker kind="fixed" groupId={regForm.groupId} selected={selectedCustomerId}
-            onSelect={id => { if (!regSaving) { setSelectedCustomerId(id); setRegError(null); } }} />
+            onSelect={id => { if (!regSaving) { setSelectedCustomerId(id); setRegError(null); } }}
+            onSelectCustomer={c => {
+              if (!regSaving) {
+                setSelectedCustomerObj(c);
+                setSlotMode('direct');
+                setIndirectCustomerId(c?.indirect_customers?.[0]?.id ?? '');
+                setNewIndirectName('');
+              }
+            }}
+          />
           {selectedCustomerId !== null && (
             <>
+              <IndirectSlotSelector
+                customer={selectedCustomerObj}
+                mode={slotMode}
+                indirectCustomerId={indirectCustomerId}
+                newIndirectName={newIndirectName}
+                onChangeMode={setSlotMode}
+                onChangeIndirectCustomerId={setIndirectCustomerId}
+                onChangeNewIndirectName={setNewIndirectName}
+              />
               <SelectField
                 label={tr("Withdrawal Month (Optional · Month 2–20)")}
                 value={regForm.withdrawalMonth || ''}

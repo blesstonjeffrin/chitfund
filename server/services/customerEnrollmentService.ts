@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
 import {
@@ -7,6 +8,11 @@ import {
   pgQuery,
   pgQueryOne,
 } from '../db/postgres';
+import {
+  formatDirectIndirectName,
+  parseIndirectCustomers,
+  type IndirectCustomerEntry,
+} from '../../shared/indirectCustomers';
 import { recordAuditLog } from '../security/auth';
 import type { AuthUser } from '../../shared/types';
 
@@ -280,6 +286,93 @@ export async function resolveOrCreateCustomerInTx(params: {
   }
 
   return { ...resolved, wasCreated };
+}
+
+/**
+ * Resolves an optional indirect customer slot holder under a direct customer inside an active transaction.
+ * If a new indirectName is supplied inline, appends it to customers.indirect_customers_json under Direct/Indirect format.
+ */
+export async function resolveIndirectSlotHolderInTx(params: {
+  client: PoolClient;
+  customerId: number;
+  directCustomerName: string;
+  indirectCustomerId?: string | null;
+  indirectName?: string | null;
+}): Promise<{ slotHolderName: string | null; indirectEntry: IndirectCustomerEntry | null }> {
+  const cleanId = params.indirectCustomerId?.trim() || '';
+  const cleanIndirect = params.indirectName?.trim() || '';
+
+  if (!cleanId && !cleanIndirect) {
+    return { slotHolderName: null, indirectEntry: null };
+  }
+
+  const row = await pgQueryOne<{
+    id: number;
+    full_name: string;
+    indirect_customers_json: unknown;
+  }>(
+    `SELECT id, full_name, indirect_customers_json
+     FROM customers WHERE id = $1 FOR UPDATE`,
+    [params.customerId],
+    params.client,
+  );
+  if (!row) {
+    throw new EnrollmentValidationError('Direct customer not found.', 404);
+  }
+
+  const directName = row.full_name || params.directCustomerName;
+  const entries = parseIndirectCustomers(row.indirect_customers_json);
+
+  if (cleanId) {
+    const found = entries.find((e) => e.id === cleanId);
+    if (!found) {
+      throw new EnrollmentValidationError(
+        'Selected indirect customer was not found under this direct customer.',
+        404,
+      );
+    }
+    const slotHolderName = formatDirectIndirectName(directName, found.indirectName);
+    return {
+      slotHolderName,
+      indirectEntry: { ...found, fullName: slotHolderName },
+    };
+  }
+
+  if (cleanIndirect.length < 2) {
+    throw new EnrollmentValidationError(
+      'Indirect customer name must be at least 2 characters.',
+      400,
+    );
+  }
+
+  const existing = entries.find(
+    (e) => e.indirectName.toLowerCase() === cleanIndirect.toLowerCase(),
+  );
+  if (existing) {
+    const slotHolderName = formatDirectIndirectName(directName, existing.indirectName);
+    return {
+      slotHolderName,
+      indirectEntry: { ...existing, fullName: slotHolderName },
+    };
+  }
+
+  const newEntry: IndirectCustomerEntry = {
+    id: randomUUID(),
+    indirectName: cleanIndirect,
+    fullName: formatDirectIndirectName(directName, cleanIndirect),
+    createdAt: new Date().toISOString(),
+  };
+
+  await pgExecute(
+    `UPDATE customers SET indirect_customers_json = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+    [JSON.stringify([...entries, newEntry]), row.id],
+    params.client,
+  );
+
+  return {
+    slotHolderName: newEntry.fullName,
+    indirectEntry: newEntry,
+  };
 }
 
 /**

@@ -461,6 +461,135 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
     expect(r4.status).toBe(200);
     expect(r4.body.evaluation.overallStatus).toBe('VERIFIED');
   });
+
+  it('manages Indirect Customers under Direct Customers in Direct/Indirect format across Fixed, Bid, Search, Bills, and Renames', async () => {
+    // 1. Add Indirect Customer under Ananya Sharma
+    const addRes = await req(`/api/customers/${custFixedOnlyId}/indirect`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({ indirectName: 'Nithya' }),
+    });
+    expect(addRes.status).toBe(201);
+    expect(addRes.body.indirectCustomer.fullName).toBe('Ananya Sharma/Nithya');
+    const nithyaId = addRes.body.indirectCustomer.id as string;
+
+    // 2. Duplicate indirect customer check
+    const dupRes = await req(`/api/customers/${custFixedOnlyId}/indirect`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({ indirectName: 'nithya' }),
+    });
+    expect(dupRes.status).toBe(409);
+
+    // Add a temporary unlinked indirect customer and verify removal succeeds while unused
+    const tempAdd = await req(`/api/customers/${custFixedOnlyId}/indirect`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({ indirectName: 'TempSister' }),
+    });
+    expect(tempAdd.status).toBe(201);
+    const tempRemove = await req(`/api/customers/${custFixedOnlyId}/indirect/${tempAdd.body.indirectCustomer.id}`, {
+      method: 'DELETE',
+      cookie: superCookie,
+    });
+    expect(tempRemove.status).toBe(200);
+
+    // 3. Enroll indirect customer into Fixed Chit
+    const fxEnroll = await req('/api/fixed-chit/memberships', {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        customerId: custFixedOnlyId,
+        indirectCustomerId: nithyaId,
+        groupId: fixedGroupActiveId,
+        withdrawalMonth: 4,
+        registrationDate: '2026-07-01',
+      }),
+    });
+    expect(fxEnroll.status).toBe(201);
+    expect(fxEnroll.body.membership.slot_holder_name).toBe('Ananya Sharma/Nithya');
+
+    // Linked indirect customer cannot be deleted while chit slot is active
+    const linkedDel = await req(`/api/customers/${custFixedOnlyId}/indirect/${nithyaId}`, {
+      method: 'DELETE',
+      cookie: superCookie,
+    });
+    expect(linkedDel.status).toBe(409);
+
+    // 4. Enroll direct customer + a new indirect customer inline into the SAME Bid group
+    const bidDirect = await req(`/api/bid-chit/groups/${bidGroupId}/members`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        customerId: custFixedOnlyId,
+        joinedDate: '2026-09-01',
+      }),
+    });
+    expect(bidDirect.status).toBe(201);
+
+    const bidIndirect = await req(`/api/bid-chit/groups/${bidGroupId}/members`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({
+        customerId: custFixedOnlyId,
+        indirectName: 'Lakshmi',
+        joinedDate: '2026-09-01',
+      }),
+    });
+    expect(bidIndirect.status).toBe(201);
+    expect(bidIndirect.body.member.slot_holder_name).toBe('Ananya Sharma/Lakshmi');
+
+    // Search by indirect name finds direct customer
+    const searchRes = await req('/api/customers?search=Lakshmi', { cookie: superCookie });
+    expect(searchRes.status).toBe(200);
+    expect(searchRes.body.customers.some((c: { id: number }) => c.id === custFixedOnlyId)).toBe(true);
+
+    // 5. Renaming direct customer syncs Direct/Indirect names in profile and slots
+    const renameRes = await req(`/api/customers/${custFixedOnlyId}`, {
+      method: 'PUT',
+      cookie: superCookie,
+      body: JSON.stringify({
+        fullName: 'Ananya S',
+        mobile: '9800011101',
+        address: '12 Lake View Road',
+        registrationDate: '2026-07-01',
+        status: 'ACTIVE',
+      }),
+    });
+    expect(renameRes.status).toBe(200);
+
+    const profileAfterRename = await req(`/api/customers/${custFixedOnlyId}`, { cookie: superCookie });
+    expect(profileAfterRename.body.indirectCustomers.map((i: { fullName: string }) => i.fullName)).toEqual([
+      'Ananya S/Nithya',
+      'Ananya S/Lakshmi',
+    ]);
+    expect(profileAfterRename.body.fixedMemberships.some((m: { slot_holder_name?: string }) => m.slot_holder_name === 'Ananya S/Nithya')).toBe(true);
+    expect(profileAfterRename.body.bidMemberships.some((m: { slot_holder_name?: string }) => m.slot_holder_name === 'Ananya S/Lakshmi')).toBe(true);
+
+    // Monthly bill endpoint includes slot_holder_name for indirect slots
+    const firstDue = profileAfterRename.body.outstandingDues.find((d: { chit_category: string }) => d.chit_category === 'FIXED');
+    const billRes = await req(`/api/payments/bills/FIXED/${firstDue.due_id}`, { cookie: superCookie });
+    expect(billRes.status).toBe(200);
+    expect(
+      billRes.body.receipt.customer_month_slots.some(
+        (s: { slot_holder_name?: string }) => s.slot_holder_name === 'Ananya S/Nithya',
+      ),
+    ).toBe(true);
+
+    // Restore name for subsequent export test
+    const restoreRes = await req(`/api/customers/${custFixedOnlyId}`, {
+      method: 'PUT',
+      cookie: superCookie,
+      body: JSON.stringify({
+        fullName: 'Ananya Sharma',
+        mobile: '9800011101',
+        address: '12 Lake View Road',
+        registrationDate: '2026-07-01',
+        status: 'ACTIVE',
+      }),
+    });
+    expect(restoreRes.status).toBe(200);
+  });
 });
 
 describe('Authorized Customer Export & Multi-Page PDF Generation', () => {

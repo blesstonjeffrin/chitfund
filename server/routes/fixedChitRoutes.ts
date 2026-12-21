@@ -26,6 +26,7 @@ import {
   EnrollmentValidationError,
   getCachedIdempotentResponse,
   inlineCustomerSchema,
+  resolveIndirectSlotHolderInTx,
   resolveOrCreateCustomerInTx,
   storeIdempotentResponse,
 } from '../services/customerEnrollmentService';
@@ -212,7 +213,7 @@ fixedChitRouter.get('/memberships', requireAuth, requirePermission('fixed_chit.v
       overdue_installments: number;
     }
   >(
-    `SELECT fc.*, c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile,
+    `SELECT fc.*, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
             fg.group_name, fg.group_code, fs.chit_value_paise,
             COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
             COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as remaining_paise,
@@ -251,6 +252,8 @@ fixedChitRouter.post(
     const schema = z.object({
       customerId: z.number().int().positive().optional(),
       customerDetails: inlineCustomerSchema.optional(),
+      indirectCustomerId: z.string().trim().max(100).optional().nullable(),
+      indirectName: z.string().trim().max(120).optional().nullable(),
       groupId: z.number().int().positive(),
       confirmSharedMonth: z.boolean().default(false),
       withdrawalMonth: z
@@ -337,6 +340,14 @@ fixedChitRouter.post(
           ipAddress: req.ip,
         });
 
+        const { slotHolderName } = await resolveIndirectSlotHolderInTx({
+          client,
+          customerId: resolvedCustomer.id,
+          directCustomerName: resolvedCustomer.full_name,
+          indirectCustomerId: d.indirectCustomerId,
+          indirectName: d.indirectName,
+        });
+
         const scheduleDb = await loadScheduleFromDb(client);
         const preview = generateFixedRegistrationPreview(group.series_code, withdrawalMonth, scheduleDb);
 
@@ -346,8 +357,9 @@ fixedChitRouter.post(
         const created = await pgQueryOne(
           `INSERT INTO fixed_customers (
             id, membership_code, customer_id, group_id, series_code, withdrawal_month,
-            registration_date, payout_amount_paise, total_payable_paise, payout_status, membership_status
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PENDING', 'ACTIVE')
+            registration_date, payout_amount_paise, total_payable_paise, payout_status, membership_status,
+            slot_holder_name
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PENDING', 'ACTIVE', $10)
           RETURNING *`,
           [
             fcId,
@@ -359,6 +371,7 @@ fixedChitRouter.post(
             d.registrationDate,
             preview.payoutPaise,
             preview.totalPayablePaise,
+            slotHolderName,
           ],
           client,
         );
@@ -441,7 +454,7 @@ fixedChitRouter.post(
 fixedChitRouter.get('/memberships/:id', requireAuth, requirePermission('fixed_chit.view'), async (req, res) => {
   const id = Number(req.params.id);
   const membership = await pgQueryOne(
-    `SELECT fc.*, c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile,
+    `SELECT fc.*, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
             fg.group_name, fg.group_code, fs.chit_value_paise, fs.company_cut_paise,
             COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
             COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as remaining_paise

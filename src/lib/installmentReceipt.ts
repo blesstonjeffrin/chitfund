@@ -7,6 +7,7 @@ interface ReceiptDetailPayload {
     receipt_number: string;
     payment_status: string;
     customer_name: string;
+    slot_holder_name?: string | null;
     customer_code: string;
     customer_mobile: string;
     membership_code?: string | null;
@@ -58,6 +59,7 @@ export function receiptPayload(d: ReceiptDetailPayload, info: {
     companyPhone: d.company.phone,
     companyEmail: d.company.email,
     customerName: d.receipt.customer_name,
+    slotHolderName: d.receipt.slot_holder_name ?? null,
     customerCode: d.receipt.customer_code,
     customerMobile: d.receipt.customer_mobile,
     memberNumber: d.receipt.membership_code || info.memberNumber,

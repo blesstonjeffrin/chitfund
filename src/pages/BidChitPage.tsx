@@ -35,7 +35,8 @@ import {
   MemberInstallmentManager,
   type InstallmentDueItem,
 } from '@/components/MemberInstallmentManager';
-import { MemberPicker } from '@/components/MemberPicker';
+import { MemberPicker, type MemberPickerCustomer } from '@/components/MemberPicker';
+import { IndirectSlotSelector, type SlotSelectionMode } from '@/components/IndirectSlotSelector';
 import { api } from '@/lib/api';
 import {
   Badge,
@@ -320,6 +321,10 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
   const [addMemberOpen, setAddMemberOpen] = useState(false);
   const [enrollBidGroupId, setEnrollBidGroupId] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(null);
+  const [selectedCustomerObj, setSelectedCustomerObj] = useState<MemberPickerCustomer | null>(null);
+  const [slotMode, setSlotMode] = useState<SlotSelectionMode>('direct');
+  const [indirectCustomerId, setIndirectCustomerId] = useState('');
+  const [newIndirectName, setNewIndirectName] = useState('');
   const [enrollWithdrawalMonth, setEnrollWithdrawalMonth] = useState('');
   const [addMemberIdempotencyKey, setAddMemberIdempotencyKey] = useState('');
   const [addMemberError, setAddMemberError] = useState<string | null>(null);
@@ -518,6 +523,10 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
   const openEnrollModal = (targetGroupId?: number) => {
     setAddMemberError(null);
     setSelectedCustomerId(null);
+    setSelectedCustomerObj(null);
+    setSlotMode('direct');
+    setIndirectCustomerId('');
+    setNewIndirectName('');
     setEnrollWithdrawalMonth('');
     setAddMemberIdempotencyKey(`BD-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     setEnrollBidGroupId(
@@ -566,23 +575,29 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
       setAddMemberError(tr('Select an existing customer'));
       return;
     }
+    if (slotMode === 'new_indirect' && newIndirectName.trim().length < 2) {
+      setAddMemberError(tr('Please enter an indirect customer name (at least 2 characters).'));
+      return;
+    }
 
     setAddMemberError(null);
     setAddMemberSaving(true);
     try {
       const res = await api.post<{
-        member: { membership_code: string; slot_number: number };
+        member: { membership_code: string; slot_number: number; slot_holder_name?: string | null };
         customer: { customer_code: string; full_name: string };
         group: { group_name: string };
       }>(`/api/bid-chit/groups/${targetGroupId}/members`, {
         customerId: selectedCustomerId,
+        indirectCustomerId: slotMode === 'existing_indirect' ? indirectCustomerId : null,
+        indirectName: slotMode === 'new_indirect' ? newIndirectName.trim() : null,
         joinedDate: businessNow().date,
         withdrawalMonth: enrollWithdrawalMonth ? Number(enrollWithdrawalMonth) : null,
         idempotencyKey: addMemberIdempotencyKey,
       });
       setAddMemberOpen(false);
       setEnrollSuccess({
-        customerName: res.customer.full_name,
+        customerName: res.member.slot_holder_name || res.customer.full_name,
         customerCode: res.customer.customer_code,
         groupName: res.group.group_name,
         membershipCode: res.member.membership_code,
@@ -776,10 +791,31 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
           {addMemberError && <ErrorBanner message={addMemberError} />}
 
           <MemberPicker kind="bid" groupId={enrollBidGroupId} selected={selectedCustomerId}
-            onSelect={id => { setSelectedCustomerId(id); setAddMemberError(null); }} />
+            onSelect={id => { setSelectedCustomerId(id); setAddMemberError(null); }}
+            onSelectCustomer={c => {
+              setSelectedCustomerObj(c);
+              if (c?.has_direct_slot) {
+                const hasIndirects = Boolean(c.indirect_customers?.length);
+                setSlotMode(hasIndirects ? 'existing_indirect' : 'new_indirect');
+              } else {
+                setSlotMode('direct');
+              }
+              setIndirectCustomerId(c?.indirect_customers?.[0]?.id ?? '');
+              setNewIndirectName('');
+            }}
+          />
 
           {selectedCustomerId !== null && (
             <>
+              <IndirectSlotSelector
+                customer={selectedCustomerObj}
+                mode={slotMode}
+                indirectCustomerId={indirectCustomerId}
+                newIndirectName={newIndirectName}
+                onChangeMode={setSlotMode}
+                onChangeIndirectCustomerId={setIndirectCustomerId}
+                onChangeNewIndirectName={setNewIndirectName}
+              />
               <SelectField
                 label={tr('Collection / Withdrawal Month (Optional)')}
                 value={enrollWithdrawalMonth}

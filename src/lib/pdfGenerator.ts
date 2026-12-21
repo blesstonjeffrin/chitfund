@@ -18,6 +18,7 @@ export interface CustomerMonthSlotSummary {
   due_id: number;
   membership_id: number;
   membership_code: string;
+  slot_holder_name?: string | null;
   group_name: string;
   group_start_date: string;
   chit_value_paise: number;
@@ -40,6 +41,7 @@ export interface ReceiptPdfPayload {
   companyPhone: string;
   companyEmail: string;
   customerName: string;
+  slotHolderName?: string | null;
   customerCode: string;
   customerMobile: string;
   memberNumber?: string | null;

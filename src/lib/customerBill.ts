@@ -13,6 +13,7 @@ export interface BillDetails {
   memberships: {
     id: number;
     category: 'FIXED' | 'BID';
+    slot_holder_name?: string | null;
     group_name: string;
     membership_code: string;
     duration_months: number;

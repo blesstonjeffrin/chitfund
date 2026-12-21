@@ -1,6 +1,7 @@
 import { CustomerMonthlyPayments, type ScheduledDue } from '@/components/CustomerMonthlyPayments';
 import { PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
 import { formatDateDDMMYYYY } from '@shared/businessDate';
+import { formatDirectIndirectName, type IndirectCustomerEntry } from '@shared/indirectCustomers';
 import { extractAddressFromGasBillFile } from '@/lib/gasBillExtractor';
 import { t as tr } from '@/lib/language';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -101,6 +102,7 @@ interface CustomerRow {
   total_paid_paise: number;
   outstanding_paise: number;
   associated_groups?: AssociatedGroupSummary[];
+  indirect_customers?: IndirectCustomerEntry[];
 }
 
 interface FilterOptions {
@@ -111,10 +113,12 @@ interface FilterOptions {
 interface CustomerProfileData {
   billing?: { address: string; phone: string };
   customer: CustomerRow;
+  indirectCustomers?: IndirectCustomerEntry[];
   fixedMemberships: Array<{
     id: number;
     group_id: number;
     membership_code: string;
+    slot_holder_name?: string | null;
     group_name: string;
     group_code: string;
     group_status: string;
@@ -140,6 +144,7 @@ interface CustomerProfileData {
     id: number;
     group_id: number;
     membership_code: string;
+    slot_holder_name?: string | null;
     group_name: string;
     group_code: string;
     group_status: string;
@@ -324,6 +329,10 @@ export function CustomersPage({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [newIndirectName, setNewIndirectName] = useState('');
+  const [indirectSaving, setIndirectSaving] = useState(false);
+  const [indirectError, setIndirectError] = useState<string | null>(null);
+  const [indirectRemovingId, setIndirectRemovingId] = useState<string | null>(null);
 
   const loadCustomers = useCallback(async () => {
     setLoading(true);
@@ -376,10 +385,49 @@ export function CustomersPage({
       setPayDateTo('');
       setFixedGroupPage(1);
       setBidGroupPage(1);
+      setNewIndirectName('');
+      setIndirectError(null);
       setProfileSection(initialTab === 'kyc' ? 'kyc' : 'overview');
       void loadProfile(selectedId);
     }
   }, [selectedId, initialTab, loadProfile]);
+
+  const handleAddIndirectCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile?.customer || indirectSaving) return;
+    const clean = newIndirectName.trim();
+    if (clean.length < 2) {
+      setIndirectError(tr('Indirect customer name must be at least 2 characters.'));
+      return;
+    }
+    setIndirectSaving(true);
+    setIndirectError(null);
+    try {
+      await api.post(`/api/customers/${profile.customer.id}/indirect`, {
+        indirectName: clean,
+      });
+      setNewIndirectName('');
+      await Promise.all([loadProfile(profile.customer.id), loadCustomers()]);
+    } catch (err) {
+      setIndirectError(err instanceof Error ? err.message : tr('Unable to add indirect customer'));
+    } finally {
+      setIndirectSaving(false);
+    }
+  };
+
+  const handleDeleteIndirectCustomer = async (indirectId: string) => {
+    if (!profile?.customer || indirectRemovingId) return;
+    setIndirectRemovingId(indirectId);
+    setIndirectError(null);
+    try {
+      await api.delete(`/api/customers/${profile.customer.id}/indirect/${encodeURIComponent(indirectId)}`);
+      await Promise.all([loadProfile(profile.customer.id), loadCustomers()]);
+    } catch (err) {
+      setIndirectError(err instanceof Error ? err.message : tr('Unable to remove indirect customer'));
+    } finally {
+      setIndirectRemovingId(null);
+    }
+  };
 
   useEffect(() => {
     if (initialCustomerId) {
@@ -632,8 +680,13 @@ export function CustomersPage({
       sortValue: (r) => r.full_name,
       render: (r) => (
         <div>
-          <div className="font-semibold text-[#182230] flex items-center gap-1.5">
+          <div className="font-semibold text-[#182230] flex items-center gap-1.5 flex-wrap">
             <span>{r.full_name}</span>
+            {r.indirect_customers && r.indirect_customers.length > 0 && (
+              <span className="inline-flex items-center rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 border border-blue-200">
+                +{r.indirect_customers.length} {tr('Indirect')}
+              </span>
+            )}
           </div>
           <div className="text-[11px] font-medium text-[#758195]">{r.customer_code}</div>
         </div>
@@ -1140,6 +1193,72 @@ export function CustomersPage({
                     </div>
                   </div>
                 </Card>
+
+                {/* Indirect Customers (Bridge Holders) */}
+                <Card
+                  title={tr('Indirect Customers')}
+                  subtitle={`${tr('Bridge customers represented under')} ${c.full_name} (${tr('Direct Name / Indirect Name')})`}
+                >
+                  <div className="space-y-3 text-xs">
+                    {indirectError && <ErrorBanner message={indirectError} />}
+                    {hasPermission('customers.manage') && (
+                      <form onSubmit={handleAddIndirectCustomer} className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+                        <div className="flex-1 space-y-1">
+                          <label className="block font-semibold text-[#182230]">
+                            {tr('Add Indirect Customer under')} {c.full_name}
+                          </label>
+                          <input
+                            type="text"
+                            value={newIndirectName}
+                            onChange={(e) => { setNewIndirectName(e.target.value); setIndirectError(null); }}
+                            placeholder={tr('Enter indirect customer name (e.g., Nithya)')}
+                            className="w-full px-3 py-2 text-xs bg-white border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3676B8]/25 focus:border-[#3676B8]"
+                          />
+                          {newIndirectName.trim().length > 0 && (
+                            <div className="text-[11px] text-blue-800 bg-blue-50 border border-blue-200 rounded px-2 py-1">
+                              {tr('Will save as:')}{' '}
+                              <strong>{formatDirectIndirectName(c.full_name, newIndirectName)}</strong>
+                            </div>
+                          )}
+                        </div>
+                        <Button type="submit" size="sm" icon={<Plus className="w-3.5 h-3.5" />} loading={indirectSaving}>
+                          {tr('Add Indirect Customer')}
+                        </Button>
+                      </form>
+                    )}
+
+                    {(profile.indirectCustomers || c.indirect_customers || []).length === 0 ? (
+                      <p className="text-[#758195] py-1">
+                        {tr('No indirect customers linked under this direct customer yet.')}
+                      </p>
+                    ) : (
+                      <div className="divide-y divide-[#E2E8F0] border border-[#E2E8F0] rounded-lg bg-[#F8FAFC]/50">
+                        {(profile.indirectCustomers || c.indirect_customers || []).map((ic) => (
+                          <div key={ic.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                            <div>
+                              <div className="font-semibold text-[#182230]">{ic.fullName}</div>
+                              <div className="text-[11px] text-[#758195]">
+                                {tr('Direct bridge')}: {c.full_name} · {tr('Indirect')}: {ic.indirectName}
+                              </div>
+                            </div>
+                            {hasPermission('customers.manage') && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                loading={indirectRemovingId === ic.id}
+                                icon={<Trash2 className="w-3.5 h-3.5 text-red-600" />}
+                                onClick={() => void handleDeleteIndirectCustomer(ic.id)}
+                              >
+                                {tr('Remove')}
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </Card>
               </div>
             )}
 
@@ -1407,6 +1526,11 @@ export function CustomersPage({
                                       <div className="text-[11px] text-[#758195]">
                                         {fm.group_code} · Series {fm.series_code}
                                       </div>
+                                      {fm.slot_holder_name && fm.slot_holder_name !== c.full_name && (
+                                        <div className="text-[11px] font-semibold text-blue-700 mt-0.5">
+                                          {fm.slot_holder_name}
+                                        </div>
+                                      )}
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-semibold">
                                       <CurrencyText paise={fm.chit_value_paise} />
@@ -1518,6 +1642,11 @@ export function CustomersPage({
                                       <div className="text-[11px] text-[#758195]">
                                         {bm.group_code} · {bm.scheme_name}
                                       </div>
+                                      {bm.slot_holder_name && bm.slot_holder_name !== c.full_name && (
+                                        <div className="text-[11px] font-semibold text-blue-700 mt-0.5">
+                                          {bm.slot_holder_name}
+                                        </div>
+                                      )}
                                     </td>
                                     <td className="px-3 py-2.5 text-right font-semibold">
                                       <CurrencyText paise={bm.chit_value_paise} />

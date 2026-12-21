@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import {
   nextPgSequenceId,
+  parseJsonValue,
   pgExecute,
   pgQuery,
   pgQueryOne,
@@ -17,6 +19,11 @@ import {
 import { getCustomerKycSummary } from '../services/kycService';
 import { findCustomersByMobile } from '../services/customerEnrollmentService';
 import { maskAadhaarNumber, maskPanNumber } from '../../shared/kycEngine';
+import {
+  formatDirectIndirectName,
+  parseIndirectCustomers,
+  type IndirectCustomerEntry,
+} from '../../shared/indirectCustomers';
 
 export const customerRouter = Router();
 
@@ -97,6 +104,8 @@ export async function loadCustomerProfilePayload(id: number) {
   );
   if (!customer) return null;
 
+  const indirectCustomers = parseIndirectCustomers(customer.indirect_customers_json);
+
   const fixedRows = await pgQuery<
     Record<string, unknown> & {
       overdue_installments: number;
@@ -107,6 +116,7 @@ export async function loadCustomerProfilePayload(id: number) {
     `SELECT fc.*, fg.id as group_id, fg.group_name, fg.group_code, fg.status as group_status,
             fg.start_date as group_start_date, fs.name as series_name, fs.chit_value_paise, fs.duration_months,
             fc.registration_date as joined_date,
+            COALESCE(fc.slot_holder_name, $2) as display_name,
             COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
             COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status IN ('PENDING','PARTIALLY_PAID','OVERDUE')), 0) as outstanding_paise,
             COALESCE((SELECT MIN(fd.installment_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as min_installment_paise,
@@ -120,7 +130,7 @@ export async function loadCustomerProfilePayload(id: number) {
      JOIN fixed_series fs ON fs.series_code = fc.series_code
      WHERE fc.customer_id = $1
      ORDER BY fc.id DESC`,
-    [id],
+    [id, String(customer.full_name || '')],
   );
 
   const fixedMemberships = fixedRows.map((row) => ({
@@ -142,6 +152,7 @@ export async function loadCustomerProfilePayload(id: number) {
   >(
     `SELECT bm.*, bg.id as group_id, bg.group_name, bg.group_code, bg.status as group_status,
             bg.start_date as group_start_date, bg.member_count,
+            COALESCE(bm.slot_holder_name, $2) as display_name,
             bs.name as scheme_name, bs.scheme_code, bs.chit_value_paise, bs.duration_months,
             bs.base_installment_paise, bs.bid_method,
             COALESCE((SELECT SUM(md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id), 0) as total_paid_paise,
@@ -156,7 +167,7 @@ export async function loadCustomerProfilePayload(id: number) {
      JOIN bid_scheme bs ON bs.id = bg.scheme_id
      WHERE bm.customer_id = $1
      ORDER BY bm.id DESC`,
-    [id],
+    [id, String(customer.full_name || '')],
   );
 
   const bidMemberships = bidRows.map((row) => ({
@@ -201,6 +212,7 @@ export async function loadCustomerProfilePayload(id: number) {
   } & Record<string, unknown>>(
     `SELECT 'FIXED' as chit_category, fd.id as due_id, fd.fixed_customer_id as membership_id,
             fg.id as group_id, fg.group_name, fg.group_code, fd.month_number, fd.due_date,
+            fc.slot_holder_name,
             fd.installment_paise, fd.amount_paid_paise,
             (fd.installment_paise - fd.amount_paid_paise) as balance_paise, fd.status
      FROM fixed_dues fd
@@ -210,9 +222,11 @@ export async function loadCustomerProfilePayload(id: number) {
      UNION ALL
      SELECT 'BID' as chit_category, md.id as due_id, md.bid_member_id as membership_id,
             bg.id as group_id, bg.group_name, bg.group_code, md.month_number, md.due_date,
+            bm.slot_holder_name,
             md.installment_paise, md.amount_paid_paise,
             (md.installment_paise - md.amount_paid_paise) as balance_paise, md.status
      FROM member_dues md
+     JOIN bid_members bm ON bm.id = md.bid_member_id
      JOIN bid_group bg ON bg.id = md.bid_group_id
      WHERE md.customer_id = $1 AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise
      ORDER BY due_date ASC`,
@@ -222,6 +236,7 @@ export async function loadCustomerProfilePayload(id: number) {
   const installmentSchedule = await pgQuery<{ status: string } & Record<string, unknown>>(
     `SELECT 'FIXED' as chit_category, fd.id as due_id, fd.fixed_customer_id as membership_id,
             fg.id as group_id, fg.group_name, fg.group_code, fd.month_number, fd.due_date,
+            fc.slot_holder_name,
             fd.installment_paise, fd.amount_paid_paise,
             (fd.installment_paise - fd.amount_paid_paise) as balance_paise, fd.status
      FROM fixed_dues fd
@@ -231,9 +246,11 @@ export async function loadCustomerProfilePayload(id: number) {
      UNION ALL
      SELECT 'BID' as chit_category, md.id as due_id, md.bid_member_id as membership_id,
             bg.id as group_id, bg.group_name, bg.group_code, md.month_number, md.due_date,
+            bm.slot_holder_name,
             md.installment_paise, md.amount_paid_paise,
             (md.installment_paise - md.amount_paid_paise) as balance_paise, md.status
      FROM member_dues md
+     JOIN bid_members bm ON bm.id = md.bid_member_id
      JOIN bid_group bg ON bg.id = md.bid_group_id
      WHERE md.customer_id = $1
      ORDER BY due_date DESC, month_number DESC`,
@@ -287,7 +304,8 @@ export async function loadCustomerProfilePayload(id: number) {
   const overdueInstallmentsCount = outstandingDues.filter((d) => d.status === 'OVERDUE').length;
 
   return {
-    customer,
+    customer: { ...customer, indirect_customers: indirectCustomers },
+    indirectCustomers,
     billing,
     fixedMemberships,
     bidMemberships,
@@ -322,7 +340,7 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
   if (search) {
     params.push(`%${search}%`);
     const pIdx = params.length;
-    where += ` AND (LOWER(c.full_name) LIKE $${pIdx} OR LOWER(c.customer_code) LIKE $${pIdx} OR LOWER(c.mobile) LIKE $${pIdx} OR LOWER(COALESCE(c.alternate_mobile, '')) LIKE $${pIdx} OR LOWER(COALESCE(c.email, '')) LIKE $${pIdx})`;
+    where += ` AND (LOWER(c.full_name) LIKE $${pIdx} OR LOWER(c.customer_code) LIKE $${pIdx} OR LOWER(c.mobile) LIKE $${pIdx} OR LOWER(COALESCE(c.alternate_mobile, '')) LIKE $${pIdx} OR LOWER(COALESCE(c.email, '')) LIKE $${pIdx} OR LOWER(COALESCE(c.indirect_customers_json::text, '')) LIKE $${pIdx})`;
   }
   if (status && status !== 'ALL') {
     params.push(status);
@@ -365,7 +383,7 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
   const rows = await pgQuery<{ id: number } & Record<string, unknown>>(
     `SELECT c.id, c.customer_code, c.full_name, c.mobile, c.alternate_mobile, c.email,
             c.registration_date, c.status, c.kyc_status, c.aadhaar_kyc_status, c.pan_kyc_status,
-            c.is_demo, c.created_at, c.updated_at,
+            c.indirect_customers_json, c.is_demo, c.created_at, c.updated_at,
             (SELECT COUNT(*) FROM fixed_customers fc WHERE fc.customer_id = c.id AND fc.membership_status = 'ACTIVE') +
             (SELECT COUNT(*) FROM bid_members bm WHERE bm.customer_id = c.id AND bm.status = 'ACTIVE') as active_memberships,
             COALESCE((SELECT SUM(p.amount_paise) FROM payments p WHERE p.customer_id = c.id AND p.payment_status = 'COMPLETED'), 0) as total_paid_paise,
@@ -451,6 +469,7 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
 
   const customers = rows.map((r) => ({
     ...r,
+    indirect_customers: parseIndirectCustomers(r.indirect_customers_json),
     associated_groups: groupMap.get(r.id) || [],
   }));
 
@@ -576,17 +595,25 @@ customerRouter.get('/available-members/:kind/:groupId', requireAuth, async (req:
   if (!req.user?.permissions.includes(fixed ? 'fixed_chit.manage' : 'bid_chit.manage')) {
     return res.status(403).json({ error: 'Missing membership permission' });
   }
-  const bidExclusion = fixed
-    ? ''
-    : `AND NOT EXISTS (
-        SELECT 1 FROM bid_members m WHERE m.bid_group_id = $1 AND m.customer_id = c.id AND m.status = 'ACTIVE'
-      )`;
-  const customers = await pgQuery(
-    `SELECT c.id, c.customer_code, c.full_name, c.mobile FROM customers c
-     WHERE c.status = 'ACTIVE' ${bidExclusion}
-     ORDER BY LOWER(c.full_name), c.id`,
-    fixed ? [] : [Number(groupId)],
-  );
+  const directSlotSelect = fixed
+    ? 'FALSE AS has_direct_slot'
+    : `EXISTS (
+        SELECT 1 FROM bid_members m WHERE m.bid_group_id = $1 AND m.customer_id = c.id AND m.slot_holder_name IS NULL AND m.status = 'ACTIVE'
+      ) AS has_direct_slot`;
+  const customers = (
+    await pgQuery<Record<string, unknown>>(
+      `SELECT c.id, c.customer_code, c.full_name, c.mobile, c.indirect_customers_json,
+              ${directSlotSelect}
+       FROM customers c
+       WHERE c.status = 'ACTIVE'
+       ORDER BY LOWER(c.full_name), c.id`,
+      fixed ? [] : [Number(groupId)],
+    )
+  ).map((c) => ({
+    ...c,
+    has_direct_slot: Boolean(c.has_direct_slot),
+    indirect_customers: parseIndirectCustomers(c.indirect_customers_json),
+  }));
   res.json({ customers });
 });
 
@@ -640,7 +667,7 @@ customerRouter.get(
       entityId: id,
       details: {
         customerId: id,
-        customerCode: (profile.customer as { customer_code: string }).customer_code,
+        customerCode: (profile.customer as unknown as { customer_code: string }).customer_code,
       },
       ipAddress: req.ip,
     });
@@ -692,8 +719,8 @@ customerRouter.put(
   requirePermission('customers.manage'),
   async (req: AuthenticatedRequest, res) => {
     const id = Number(req.params.id);
-    const existing = await pgQueryOne<{ customer_code: string }>(
-      'SELECT customer_code FROM customers WHERE id = $1',
+    const existing = await pgQueryOne<{ customer_code: string; full_name: string; indirect_customers_json: unknown }>(
+      'SELECT customer_code, full_name, indirect_customers_json FROM customers WHERE id = $1',
       [id],
     );
     if (!existing) {
@@ -732,34 +759,63 @@ customerRouter.put(
       return;
     }
 
-    const updated = await pgQueryOne(
-      `UPDATE customers
-       SET full_name = $1, father_husband_name = $2, gender = $3, mobile = $4, alternate_mobile = $5,
-           email = $6, address = $7, city = $8, district = $9, state = $10, pin_code = $11,
-           date_of_birth = $12, government_id_ref = $13, registration_date = $14, status = $15, notes = $16,
-           updated_at = NOW()
-       WHERE id = $17
-       RETURNING *`,
-      [
-        d.fullName.trim(),
-        cleanOptionalText(d.fatherHusbandName),
-        cleanOptionalText(d.gender),
-        mobile,
-        alternateMobile,
-        d.email ? d.email.trim().toLowerCase() : null,
-        d.address.trim(),
-        cleanOptionalText(d.city),
-        cleanOptionalText(d.district),
-        cleanOptionalText(d.state),
-        cleanOptionalText(d.pinCode),
-        d.dateOfBirth || null,
-        sanitizeGovIdRef(d.governmentIdRef),
-        d.registrationDate,
-        d.status,
-        cleanOptionalText(d.notes),
-        id,
-      ],
-    );
+    const nextFullName = d.fullName.trim();
+    const oldIndirects = parseIndirectCustomers(existing.indirect_customers_json);
+    const updatedIndirects = oldIndirects.map((item) => ({
+      ...item,
+      fullName: formatDirectIndirectName(nextFullName, item.indirectName),
+    }));
+
+    const updated = await runPgTransaction(async (client) => {
+      const row = await pgQueryOne(
+        `UPDATE customers
+         SET full_name = $1, father_husband_name = $2, gender = $3, mobile = $4, alternate_mobile = $5,
+             email = $6, address = $7, city = $8, district = $9, state = $10, pin_code = $11,
+             date_of_birth = $12, government_id_ref = $13, registration_date = $14, status = $15, notes = $16,
+             indirect_customers_json = $17::jsonb,
+             updated_at = NOW()
+         WHERE id = $18
+         RETURNING *`,
+        [
+          nextFullName,
+          cleanOptionalText(d.fatherHusbandName),
+          cleanOptionalText(d.gender),
+          mobile,
+          alternateMobile,
+          d.email ? d.email.trim().toLowerCase() : null,
+          d.address.trim(),
+          cleanOptionalText(d.city),
+          cleanOptionalText(d.district),
+          cleanOptionalText(d.state),
+          cleanOptionalText(d.pinCode),
+          d.dateOfBirth || null,
+          sanitizeGovIdRef(d.governmentIdRef),
+          d.registrationDate,
+          d.status,
+          cleanOptionalText(d.notes),
+          JSON.stringify(updatedIndirects),
+          id,
+        ],
+        client,
+      );
+
+      if (existing.full_name !== nextFullName && updatedIndirects.length > 0) {
+        for (let idx = 0; idx < oldIndirects.length; idx += 1) {
+          await pgExecute(
+            `UPDATE fixed_customers SET slot_holder_name = $1 WHERE customer_id = $2 AND slot_holder_name = $3`,
+            [updatedIndirects[idx].fullName, id, oldIndirects[idx].fullName],
+            client,
+          );
+          await pgExecute(
+            `UPDATE bid_members SET slot_holder_name = $1 WHERE customer_id = $2 AND slot_holder_name = $3`,
+            [updatedIndirects[idx].fullName, id, oldIndirects[idx].fullName],
+            client,
+          );
+        }
+      }
+
+      return row;
+    });
 
     await recordAuditLog({
       user: req.user,
@@ -769,13 +825,186 @@ customerRouter.put(
       details: {
         customerId: id,
         customerCode: existing.customer_code,
-        fullName: d.fullName.trim(),
+        fullName: nextFullName,
         status: d.status,
       },
       ipAddress: req.ip,
     });
 
     res.json({ customer: updated });
+  },
+);
+
+customerRouter.post(
+  '/:id/indirect',
+  requireAuth,
+  requirePermission('customers.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid customer ID.' });
+      return;
+    }
+
+    const schema = z.object({
+      indirectName: z.string().trim().min(1, 'Indirect customer name is required.').max(120),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid indirect customer name.' });
+      return;
+    }
+
+    const outcome = await runPgTransaction(async (client) => {
+      const direct = await pgQueryOne<{
+        id: number;
+        customer_code: string;
+        full_name: string;
+        indirect_customers_json: unknown;
+      }>(
+        'SELECT id, customer_code, full_name, indirect_customers_json FROM customers WHERE id = $1 FOR UPDATE',
+        [id],
+        client,
+      );
+      if (!direct) {
+        return { errorStatus: 404, error: 'Direct customer not found.' };
+      }
+
+      const existing = parseIndirectCustomers(direct.indirect_customers_json);
+      const formattedName = formatDirectIndirectName(direct.full_name, parsed.data.indirectName);
+      const cleanIndirect = formattedName.slice(direct.full_name.trim().length + 1).trim();
+      if (!cleanIndirect) {
+        return { errorStatus: 400, error: 'Indirect customer name cannot be empty.' };
+      }
+
+      if (existing.some((item) => item.indirectName.toLowerCase() === cleanIndirect.toLowerCase())) {
+        return {
+          errorStatus: 409,
+          error: `Indirect customer "${formattedName}" already exists under ${direct.full_name}.`,
+        };
+      }
+
+      const entry: IndirectCustomerEntry = {
+        id: crypto.randomUUID(),
+        indirectName: cleanIndirect,
+        fullName: formattedName,
+        createdAt: new Date().toISOString(),
+      };
+      const nextList = [...existing, entry];
+
+      await pgExecute(
+        `UPDATE customers SET indirect_customers_json = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+        [JSON.stringify(nextList), id],
+        client,
+      );
+
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'INDIRECT_CUSTOMER_ADDED',
+          entityType: 'customers',
+          entityId: id,
+          details: {
+            customerId: id,
+            customerCode: direct.customer_code,
+            indirectCustomerName: formattedName,
+          },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+
+      return { indirectCustomer: entry, indirectCustomers: nextList };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({ error: outcome.error });
+      return;
+    }
+
+    res.status(201).json(outcome);
+  },
+);
+
+customerRouter.delete(
+  '/:id/indirect/:indirectId',
+  requireAuth,
+  requirePermission('customers.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    const indirectId = String(req.params.indirectId || '').trim();
+    if (!Number.isSafeInteger(id) || id <= 0 || !indirectId) {
+      res.status(400).json({ error: 'Invalid indirect customer identifier.' });
+      return;
+    }
+
+    const outcome = await runPgTransaction(async (client) => {
+      const direct = await pgQueryOne<{
+        id: number;
+        customer_code: string;
+        indirect_customers_json: unknown;
+      }>(
+        'SELECT id, customer_code, indirect_customers_json FROM customers WHERE id = $1 FOR UPDATE',
+        [id],
+        client,
+      );
+      if (!direct) {
+        return { errorStatus: 404, error: 'Direct customer not found.' };
+      }
+
+      const existing = parseIndirectCustomers(direct.indirect_customers_json);
+      const target = existing.find((item) => item.id === indirectId);
+      if (!target) {
+        return { errorStatus: 404, error: 'Indirect customer not found under this direct customer.' };
+      }
+
+      const linkedSlots = await pgQueryOne<{ cnt: number }>(
+        `SELECT (
+           (SELECT COUNT(*) FROM fixed_customers WHERE customer_id = $1 AND slot_holder_name = $2) +
+           (SELECT COUNT(*) FROM bid_members WHERE customer_id = $1 AND slot_holder_name = $2)
+         )::int AS cnt`,
+        [id, target.fullName],
+        client,
+      );
+      if ((linkedSlots?.cnt ?? 0) > 0) {
+        return {
+          errorStatus: 409,
+          error: `Cannot remove "${target.fullName}" because it is assigned to ${linkedSlots!.cnt} chit enrollment(s).`,
+        };
+      }
+
+      const nextList = existing.filter((item) => item.id !== indirectId);
+      await pgExecute(
+        `UPDATE customers SET indirect_customers_json = $1::jsonb, updated_at = NOW() WHERE id = $2`,
+        [JSON.stringify(nextList), id],
+        client,
+      );
+
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'INDIRECT_CUSTOMER_REMOVED',
+          entityType: 'customers',
+          entityId: id,
+          details: {
+            customerId: id,
+            customerCode: direct.customer_code,
+            indirectCustomerName: target.fullName,
+          },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+
+      return { ok: true, indirectCustomers: nextList };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({ error: outcome.error });
+      return;
+    }
+
+    res.json(outcome);
   },
 );
 

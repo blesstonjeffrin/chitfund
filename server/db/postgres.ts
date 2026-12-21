@@ -308,6 +308,17 @@ export async function ensurePgInitialized(): Promise<void> {
             WHERE bid_member_id IS NOT NULL;
         EXCEPTION WHEN OTHERS THEN NULL;
         END;
+
+        BEGIN
+          ALTER TABLE customers ADD COLUMN IF NOT EXISTS indirect_customers_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+          ALTER TABLE fixed_customers ADD COLUMN IF NOT EXISTS slot_holder_name VARCHAR(250);
+          ALTER TABLE bid_members ADD COLUMN IF NOT EXISTS slot_holder_name VARCHAR(250);
+          DROP INDEX IF EXISTS ux_bid_members_active_customer;
+          CREATE UNIQUE INDEX IF NOT EXISTS ux_bid_members_active_customer_slot
+            ON bid_members (bid_group_id, customer_id, COALESCE(LOWER(slot_holder_name), ''))
+            WHERE status = 'ACTIVE';
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END;
       END $$;
     `);
   })().catch((err) => {

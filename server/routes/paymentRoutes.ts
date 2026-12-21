@@ -33,7 +33,7 @@ paymentRouter.get('/', requireAuth, requirePermission('payments.view'), async (r
   if (search) {
     params.push(`%${search}%`);
     const pIdx = params.length;
-    where += ` AND (LOWER(p.payment_code) LIKE $${pIdx} OR LOWER(c.full_name) LIKE $${pIdx} OR LOWER(c.customer_code) LIKE $${pIdx} OR LOWER(COALESCE(p.transaction_ref,'')) LIKE $${pIdx})`;
+    where += ` AND (LOWER(p.payment_code) LIKE $${pIdx} OR LOWER(c.full_name) LIKE $${pIdx} OR LOWER(COALESCE(fc.slot_holder_name, bm.slot_holder_name, '')) LIKE $${pIdx} OR LOWER(c.customer_code) LIKE $${pIdx} OR LOWER(COALESCE(p.transaction_ref,'')) LIKE $${pIdx})`;
   }
   if (status && status !== 'ALL') {
     params.push(status);
@@ -49,7 +49,8 @@ paymentRouter.get('/', requireAuth, requirePermission('payments.view'), async (r
   }
 
   const payments = await pgQuery(
-    `SELECT p.*, c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile,
+    `SELECT p.*, COALESCE(fc.slot_holder_name, bm.slot_holder_name, c.full_name) as customer_name,
+            COALESCE(fc.slot_holder_name, bm.slot_holder_name) as slot_holder_name, c.customer_code, c.mobile as customer_mobile,
             r.id as receipt_id, r.receipt_number,
             COALESCE(fg.group_name, bg.group_name) as group_name,
             u.full_name as recorded_by_name
@@ -82,7 +83,7 @@ paymentRouter.get('/dues/open', requireAuth, requirePermission('payments.view'),
                   fd.installment_paise, fd.amount_paid_paise,
                   (fd.installment_paise - fd.amount_paid_paise) as balance_paise, fd.status,
                   EXISTS (SELECT 1 FROM payments p WHERE p.fixed_due_id = fd.id AND p.payment_status = 'PENDING_VERIFICATION') AS awaiting_verification,
-                  c.id as customer_id, c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile
+                  c.id as customer_id, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, fc.slot_holder_name, c.customer_code, c.mobile as customer_mobile
            FROM fixed_dues fd
            JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
            JOIN fixed_groups fg ON fg.id = fc.group_id
@@ -102,7 +103,7 @@ paymentRouter.get('/dues/open', requireAuth, requirePermission('payments.view'),
                   md.installment_paise, md.amount_paid_paise,
                   (md.installment_paise - md.amount_paid_paise) as balance_paise, md.status,
                   EXISTS (SELECT 1 FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'PENDING_VERIFICATION') AS awaiting_verification,
-                  c.id as customer_id, c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile
+                  c.id as customer_id, COALESCE(bm.slot_holder_name, c.full_name) as customer_name, bm.slot_holder_name, c.customer_code, c.mobile as customer_mobile
            FROM member_dues md
            JOIN bid_members bm ON bm.id = md.bid_member_id
            JOIN bid_group bg ON bg.id = md.bid_group_id
@@ -865,6 +866,7 @@ async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
     due_id: number;
     membership_id: number;
     membership_code: string;
+    slot_holder_name: string;
     group_name: string;
     group_start_date: string;
     chit_value_paise: number;
@@ -878,6 +880,7 @@ async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
     balance_paise: number;
   }>(
     `SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id, fc.membership_code,
+            COALESCE(fc.slot_holder_name, c.full_name) AS slot_holder_name,
             fg.group_name, fg.start_date::text AS group_start_date, fs.chit_value_paise,
             fd.month_number, fd.due_date::text AS due_date, fc.withdrawal_month,
             fc.payout_status, 0::bigint AS applied_bid_paise,
@@ -885,12 +888,14 @@ async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
             (fd.installment_paise - fd.amount_paid_paise) AS balance_paise
      FROM fixed_dues fd
      JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
+     JOIN customers c ON c.id = fc.customer_id
      JOIN fixed_groups fg ON fg.id = fc.group_id
      JOIN fixed_series fs ON fs.series_code = fc.series_code
      WHERE fd.customer_id = $1 AND TO_CHAR(fd.due_date, 'YYYY-MM') = $2
        AND fc.membership_status != 'CANCELLED'
      UNION ALL
      SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id, bm.membership_code,
+            COALESCE(bm.slot_holder_name, c.full_name) AS slot_holder_name,
             bg.group_name, bg.start_date::text AS group_start_date, bs.chit_value_paise,
             md.month_number, md.due_date::text AS due_date, bm.won_month AS withdrawal_month,
             CASE WHEN bm.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status,
@@ -899,6 +904,7 @@ async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
             (md.installment_paise - md.amount_paid_paise) AS balance_paise
      FROM member_dues md
      JOIN bid_members bm ON bm.id = md.bid_member_id
+     JOIN customers c ON c.id = bm.customer_id
      JOIN bid_group bg ON bg.id = bm.bid_group_id
      JOIN bid_scheme bs ON bs.id = bg.scheme_id
      JOIN bid_month bmo ON bmo.id = md.bid_month_id
@@ -933,7 +939,7 @@ paymentRouter.get('/bills/:category/:id', requireAuth, requirePermission('receip
             m.id AS membership_id, m.membership_code, g.group_name, g.group_code,
             g.start_date::text AS group_start_date, s.chit_value_paise, s.duration_months,
             ${fixed ? 'm.withdrawal_month, m.payout_status' : "m.won_month AS withdrawal_month, CASE WHEN m.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status"},
-            c.full_name AS customer_name, c.customer_code, c.mobile AS customer_mobile
+            COALESCE(m.slot_holder_name, c.full_name) AS customer_name, m.slot_holder_name, c.customer_code, c.mobile AS customer_mobile
      FROM ${
        fixed
          ? 'fixed_dues d JOIN fixed_customers m ON m.id = d.fixed_customer_id JOIN fixed_groups g ON g.id = m.group_id JOIN fixed_series s ON s.series_code = m.series_code'
@@ -977,7 +983,8 @@ paymentRouter.get('/receipts/:id', requireAuth, requirePermission('receipts.view
       snapshot_json: unknown;
     } & Record<string, unknown>
   >(
-    `SELECT r.*, c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile, c.address as customer_address,
+    `SELECT r.*, COALESCE(fc.slot_holder_name, bm.slot_holder_name, c.full_name) as customer_name,
+            COALESCE(fc.slot_holder_name, bm.slot_holder_name) as slot_holder_name, c.customer_code, c.mobile as customer_mobile, c.address as customer_address,
             p.payment_code, p.payment_status, COALESCE(p.fixed_customer_id, p.bid_member_id) AS membership_id,
             GREATEST(0, COALESCE(fs.duration_months, bs.duration_months) - r.month_number) AS remaining_months,
             COALESCE(fc.membership_code, bm.membership_code) as membership_code,
