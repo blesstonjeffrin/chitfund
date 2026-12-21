@@ -61,7 +61,7 @@ describe('Reference Bill Image Model & Color Coding', () => {
         membership_code: 'FXM-B-0001',
         group_name: 'B-11',
         month_number: 4,
-        due_date: '2026-12-15',
+        due_date: '2026-11-15',
         installment_paise: 12_000 * 100,
         amount_paid_paise: 0,
         balance_paise: 12_000 * 100,
@@ -73,7 +73,7 @@ describe('Reference Bill Image Model & Color Coding', () => {
         membership_code: 'FXM-B-0002',
         group_name: 'B-11',
         month_number: 4,
-        due_date: '2026-12-15',
+        due_date: '2026-11-15',
         installment_paise: 9_660 * 100,
         amount_paid_paise: 0,
         balance_paise: 9_660 * 100,
@@ -85,17 +85,17 @@ describe('Reference Bill Image Model & Color Coding', () => {
         membership_code: 'FXM-A-0003',
         group_name: 'A-12',
         month_number: 4,
-        due_date: '2026-12-15',
+        due_date: '2026-11-15',
         installment_paise: 6_000 * 100,
         amount_paid_paise: 0,
         balance_paise: 6_000 * 100,
       },
     ];
 
-    const model = buildReferenceBillFromMonthlySchedule(details, schedule, '2026-12');
+    const model = buildReferenceBillFromMonthlySchedule(details, schedule, '2026-11');
     expect(model.companyBanner).toBe('ALAIAMMAN CHIT FUND - 2026');
     expect(model.monthBanner).toBe('DECEMBER - 2026');
-    expect(model.footerLabel).toBe('CHIT AMOUNT - DEC-2026');
+    expect(model.footerLabel).toBe('CHIT AMOUNT - NOV-2026');
     expect(model.totalPaise).toBe(27_660 * 100);
     expect(model.rows).toHaveLength(3);
 
@@ -151,7 +151,7 @@ describe('Reference Bill Image Model & Color Coding', () => {
       groupName: 'B-11',
       chitCategory: 'FIXED',
       monthNumber: 4,
-      issuedDate: '2026-12-15',
+      issuedDate: '2026-11-15',
       amountPaise: 9_660 * 100,
       remainingMonths: 16,
       paymentMethod: 'UPI',

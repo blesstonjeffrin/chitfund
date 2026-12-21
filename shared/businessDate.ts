@@ -5,6 +5,20 @@ export function businessNow(now = new Date()) {
 }
 
 /**
+ * Shifts a YYYY-MM string by N calendar months (e.g. '2026-12', -1 -> '2026-11').
+ */
+export function shiftYearMonth(yearMonth: string, deltaMonths: number): string {
+  const [yStr, mStr] = yearMonth.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr) - 1;
+  if (!Number.isFinite(y) || !Number.isFinite(m)) return yearMonth;
+  const total = y * 12 + m + deltaMonths;
+  const targetYear = Math.floor(total / 12);
+  const targetMonth = ((total % 12) + 12) % 12;
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}`;
+}
+
+/**
  * Formats any ISO date/timestamp string or Date into DD-MM-YYYY format.
  */
 export function formatDateDDMMYYYY(

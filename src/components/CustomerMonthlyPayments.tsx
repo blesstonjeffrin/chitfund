@@ -3,7 +3,7 @@ import { Button } from './ui/Primitives';
 import { type BillDetails } from '@/lib/customerBill';
 import { downloadMonthlyCustomerBillImage } from '@/lib/billImageGenerator';
 import { useState } from 'react';
-import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY, shiftYearMonth } from '@shared/businessDate';
 import { formatINR } from '@shared/money';
 import { isTamil, t } from '@/lib/language';
 import { installmentStatus, PaymentLabel, PaymentStatusFilter, type PaymentFilter } from './PaymentStatusFilter';
@@ -35,8 +35,9 @@ export function monthlyPayments(schedule: ScheduledDue[], month: string) {
 
 export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: BillDetails & { schedule: ScheduledDue[]; canDownload: boolean }) {
   const current = businessNow().date.slice(0, 7);
-  const months = [...new Set([current, ...schedule.map(d => d.due_date.slice(0, 7))])].sort();
-  const [month, setMonth] = useState(current);
+  const defaultBillMonth = shiftYearMonth(current, -1);
+  const months = [...new Set([defaultBillMonth, current, ...schedule.map(d => d.due_date.slice(0, 7))])].sort();
+  const [month, setMonth] = useState(defaultBillMonth);
   const [filter, setFilter] = useState<PaymentFilter>('ALL');
   const { rows, paid, remaining, total } = monthlyPayments(schedule, month);
   const visible = rows.filter(d => filter === 'ALL' || filter === d.status);

@@ -1,4 +1,4 @@
-import { formatDateDDMMYYYY } from '@shared/businessDate';
+import { formatDateDDMMYYYY, shiftYearMonth } from '@shared/businessDate';
 import { formatIndianInteger } from '@shared/money';
 import type { BillDetails } from './customerBill';
 import type { ReceiptPdfPayload } from './pdfGenerator';
@@ -52,15 +52,21 @@ function formatShortMonthYear(isoDate?: string | null): string {
   return `${SHORT_MONTHS[monthIdx]}-${year}`;
 }
 
-function formatBannerMonthYear(yearMonthOrIso?: string | null): { full: string; footer: string; year: string } {
-  const clean = (yearMonthOrIso || '').trim();
-  const year = /^\d{4}/.test(clean) ? clean.slice(0, 4) : String(new Date().getFullYear());
-  const m = clean.length >= 7 ? Number(clean.slice(5, 7)) - 1 : new Date().getMonth();
-  const idx = m >= 0 && m <= 11 ? m : 0;
+function formatBannerMonthYear(billedYearMonthOrIso?: string | null): { full: string; footer: string; year: string } {
+  const raw = (billedYearMonthOrIso || '').trim();
+  const billedYm = raw.length >= 7 ? raw.slice(0, 7) : `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
+  const billedYear = /^\d{4}/.test(billedYm) ? billedYm.slice(0, 4) : String(new Date().getFullYear());
+  const billedIdx = Math.max(0, Math.min(11, Number(billedYm.slice(5, 7)) - 1));
+
+  // Issue/bill-header month is the following month (e.g., in December, bill covers November -> header: DECEMBER - 2026, footer: CHIT AMOUNT - NOV-2026)
+  const issueYm = shiftYearMonth(billedYm, 1);
+  const issueYear = /^\d{4}/.test(issueYm) ? issueYm.slice(0, 4) : billedYear;
+  const issueIdx = Math.max(0, Math.min(11, Number(issueYm.slice(5, 7)) - 1));
+
   return {
-    full: `${FULL_MONTHS[idx]} - ${year}`,
-    footer: `CHIT AMOUNT - ${SHORT_MONTHS[idx].toUpperCase()}-${year}`,
-    year,
+    full: `${FULL_MONTHS[issueIdx]} - ${issueYear}`,
+    footer: `CHIT AMOUNT - ${SHORT_MONTHS[billedIdx].toUpperCase()}-${billedYear}`,
+    year: issueYear,
   };
 }
 

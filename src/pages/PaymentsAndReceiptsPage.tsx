@@ -1,4 +1,4 @@
-import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY, shiftYearMonth } from '@shared/businessDate';
 import { BillButton } from '@/components/BillButton';
 import { receiptPayload } from '@/lib/installmentReceipt';
 import { PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
@@ -609,7 +609,7 @@ export function PaymentsPage({ onViewReceipt }: { onViewReceipt?: (receiptId: nu
 export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number | null }) {
   const { hasPermission } = useAuth();
   const [section, setSection] = useState<'bills' | 'receipts'>('receipts');
-  const [billMonth, setBillMonth] = useState(() => businessNow().date.slice(0, 7));
+  const [billMonth, setBillMonth] = useState(() => shiftYearMonth(businessNow().date.slice(0, 7), -1));
   const [dues, setDues] = useState<OpenDueRow[]>([]);
   const [receipts, setReceipts] = useState<ReceiptListRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -670,7 +670,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
         keyExtractor={dueKey} loading={loading} error={error} onRetry={loadReceipts}
         searchPlaceholder={tr('Search by customer or group')}
         filterSlot={<InputField type="month" label={tr('Payment month')} required value={billMonth}
-          onChange={e => setBillMonth(e.target.value || businessNow().date.slice(0, 7))}/>}
+          onChange={e => setBillMonth(e.target.value || shiftYearMonth(businessNow().date.slice(0, 7), -1))}/>}
         columns={[
           { key: 'customer', header: tr('Customer'), render: d => d.customer_name },
           { key: 'group', header: tr('Chit Group'), render: d => d.group_name + ' / ' + d.membership_code },
