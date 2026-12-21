@@ -27,7 +27,7 @@ describe('Bid calculator', () => {
     expect(edited.estimateOnly).toBe(false);
     expect(edited.previewCalc).toMatchObject({
       appliedBidPaise: 6000039, payoutPaise: 23999961, commissionPaise: 900000,
-      dividendPoolPaise: 5100039, individualDividendPaise: 255001, installmentPaise: 1744999,
+      dividendPoolPaise: 5100039, individualDividendPaise: 255001, installmentPaise: 1745000,
     });
   });
 

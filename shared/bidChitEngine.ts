@@ -1,6 +1,7 @@
 import {
   applyBasisPoints,
   assertSafeIntegerPaise,
+  ceilPaiseToWholeRupee,
   dividePaise,
   type RoundingPolicy,
 } from './money';
@@ -135,11 +136,12 @@ export function calculateBidMonth(input: BidCalculationInput): BidMonthCalculati
     );
   }
 
-  // 4. Normal month formulas in integer paise.
+  // 4. Normal month formulas in integer paise; round monthly installment UP to next whole rupee so no decimal paise remain pending.
   const payoutPaise = scheme.chitValuePaise - applicableBidPaise;
   const dividendPoolPaise = applicableBidPaise - commissionPaise;
   const individualDividendPaise = dividePaise(dividendPoolPaise, memberCount, roundingPolicy);
-  const installmentPaise = scheme.baseInstallmentPaise - individualDividendPaise;
+  const rawInstallmentPaise = scheme.baseInstallmentPaise - individualDividendPaise;
+  const installmentPaise = ceilPaiseToWholeRupee(rawInstallmentPaise);
 
   if (installmentPaise < 0) {
     throw new Error('Calculated installment cannot be negative.');

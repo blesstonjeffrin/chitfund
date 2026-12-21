@@ -99,6 +99,17 @@ export function applyBasisPoints(
 }
 
 /**
+ * Rounds an integer paise amount UP to the next whole rupee (multiple of 100 paise)
+ * when any fractional paise remainder exists (e.g. 1654025 -> 1654100, i.e. ₹16,540.25 -> ₹16,541).
+ */
+export function ceilPaiseToWholeRupee(paise: number): number {
+  assertSafeIntegerPaise(paise, 'ceilPaiseToWholeRupee');
+  const rem = paise % 100;
+  if (rem === 0) return paise;
+  return rem > 0 ? paise + (100 - rem) : paise - rem;
+}
+
+/**
  * Divides integer paise by a positive integer divisor using a deterministic rounding policy.
  */
 export function dividePaise(

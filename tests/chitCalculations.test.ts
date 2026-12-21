@@ -7,6 +7,7 @@ import {
 } from '@shared/fixedChitEngine';
 import { BID_1L_STANDARD_SCHEDULE, BID_SCHEMES_DATA } from '@shared/bidChitData';
 import { calculateBidMonth, getBidSchemeByCode, isBidReservedMonth } from '@shared/bidChitEngine';
+import { ceilPaiseToWholeRupee } from '@shared/money';
 import { formatINR, rupeesToPaise } from '@shared/money';
 
 describe('Money & Indian Currency Utilities (Integer Paise)', () => {
@@ -202,7 +203,10 @@ describe('Bid Chit Specification V1.1', () => {
       roundingPolicy: 'FLOOR',
     });
     expect(floorCalc.individualDividendPaise).toBe(256_250);
-    expect(floorCalc.installmentPaise).toBe(2_000_000 - 256_250);
+    expect(floorCalc.installmentPaise).toBe(1_743_800); // ₹17,437.50 rounded up to next whole rupee ₹17,438
+    expect(floorCalc.installmentPaise % 100).toBe(0);
+    expect(ceilPaiseToWholeRupee(1_654_025)).toBe(1_654_100); // ₹16,540.25 -> ₹16,541
+    expect(ceilPaiseToWholeRupee(1_654_000)).toBe(1_654_000); // exact whole rupee unchanged
 
     // Negative dividend pool rejected (bid < commission ₹9,000)
     expect(() =>

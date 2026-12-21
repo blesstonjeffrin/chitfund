@@ -406,7 +406,7 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
     });
     expect(m1.status).toBe(200);
     expect(m1.body.calculation).toEqual(preview.body.calculation);
-    expect(m1.body.calculation.installmentPaise).toBe(1316667);
+    expect(m1.body.calculation.installmentPaise).toBe(1316700); // ₹13,166.67 rounded up to ₹13,167 whole rupee
     expect(m1.body.calculation.payoutPaise).toBe(250_000 * 100);
 
     // Finalize Month 2 (Reserved -> full ₹20,000 installment)
