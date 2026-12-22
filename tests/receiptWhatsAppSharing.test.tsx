@@ -169,8 +169,25 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
     expect(actionsHtml).toContain('Download Receipt PDF');
     expect(actionsHtml).toContain('title="Download Payment Receipt"');
     expect(actionsHtml).toContain('title="Share Receipt via WhatsApp"');
+    expect(actionsHtml).toContain('<a href="https://wa.me/919876501234?text=');
+    expect(actionsHtml).toContain('target="_blank"');
+    expect(actionsHtml).toContain('rel="noopener noreferrer"');
+    expect(actionsHtml).not.toContain('Popup blocked');
     expect(actionsHtml).toContain('<svg');
     expect(actionsHtml).toContain('flex-nowrap');
+
+    // Missing phone renders safe fallback button instead of broken wa.me link
+    const missingPhoneHtml = renderToStaticMarkup(
+      <ReceiptWhatsAppActions
+        receiptId={16}
+        customerName="No Phone"
+        customerMobile=""
+        amountPaise={500_000}
+        paymentDate="2026-12-22"
+      />,
+    );
+    expect(missingPhoneHtml).not.toContain('https://wa.me/');
+    expect(missingPhoneHtml).toContain('Share Receipt via WhatsApp');
 
     const bidHtml = renderToStaticMarkup(
       <MemberInstallmentManager

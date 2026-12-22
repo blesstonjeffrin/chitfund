@@ -83,36 +83,21 @@ export function ReceiptWhatsAppActions({
     }
   };
 
-  const handleOpenWhatsApp = () => {
-    const wa = buildPaymentReceiptWhatsAppLink({
-      customerName: customerName || receiptPayload?.customerName,
-      customerMobile: customerMobile ?? receiptPayload?.customerMobile,
-      amountPaise: amountPaise || receiptPayload?.amountPaise || 0,
-      paymentDate: paymentDate || receiptPayload?.issuedDate || '',
-      receiptNumber: receiptNumber ?? receiptPayload?.receiptNumber,
-      groupName: groupName ?? receiptPayload?.groupName,
-      monthNumber: monthNumber ?? receiptPayload?.monthNumber,
-      transactionRef: transactionRef ?? receiptPayload?.transactionRef,
-    });
-
-    if (!wa.ok) {
-      onError?.(wa.error);
-      return;
-    }
-
-    try {
-      const win = window.open(wa.url, '_blank', 'noopener,noreferrer');
-      if (!win) {
-        onError?.(tr('Popup blocked while opening WhatsApp. Please allow popups for this site and try again.'));
-        return;
-      }
-      onSuccess?.(tr('WhatsApp opened. Please attach the downloaded PDF receipt and send.'));
-    } catch {
-      onError?.(tr('Unable to open WhatsApp on this device.'));
-    }
-  };
+  const wa = buildPaymentReceiptWhatsAppLink({
+    customerName: customerName || receiptPayload?.customerName,
+    customerMobile: customerMobile ?? receiptPayload?.customerMobile,
+    amountPaise: amountPaise || receiptPayload?.amountPaise || 0,
+    paymentDate: paymentDate || receiptPayload?.issuedDate || '',
+    receiptNumber: receiptNumber ?? receiptPayload?.receiptNumber,
+    groupName: groupName ?? receiptPayload?.groupName,
+    monthNumber: monthNumber ?? receiptPayload?.monthNumber,
+    transactionRef: transactionRef ?? receiptPayload?.transactionRef,
+  });
 
   const hasReceipt = Boolean(receiptPayload || (receiptId && receiptId > 0));
+  const waButtonClasses = `inline-flex items-center justify-center rounded-md border border-[#16A34A]/30 bg-[#25D366]/15 text-[#15803D] hover:bg-[#25D366] hover:text-white transition-colors cursor-pointer shrink-0 ${
+    compact ? 'w-7 h-7' : 'w-8 h-8'
+  }`;
 
   return (
     <div className="inline-flex items-center gap-1.5 flex-nowrap shrink-0">
@@ -136,17 +121,31 @@ export function ReceiptWhatsAppActions({
         </button>
       )}
 
-      <button
-        type="button"
-        onClick={handleOpenWhatsApp}
-        title={tr('Share Receipt via WhatsApp')}
-        aria-label={tr('Share Receipt via WhatsApp')}
-        className={`inline-flex items-center justify-center rounded-md border border-[#16A34A]/30 bg-[#25D366]/15 text-[#15803D] hover:bg-[#25D366] hover:text-white transition-colors cursor-pointer shrink-0 ${
-          compact ? 'w-7 h-7' : 'w-8 h-8'
-        }`}
-      >
-        <WhatsAppGlyph className="w-4 h-4" />
-      </button>
+      {wa.ok ? (
+        <a
+          href={wa.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={() => {
+            onSuccess?.(tr('WhatsApp opened. Please manually attach the downloaded PDF receipt and send.'));
+          }}
+          title={tr('Share Receipt via WhatsApp')}
+          aria-label={tr('Share Receipt via WhatsApp')}
+          className={waButtonClasses}
+        >
+          <WhatsAppGlyph className="w-4 h-4" />
+        </a>
+      ) : (
+        <button
+          type="button"
+          onClick={() => onError?.(wa.error)}
+          title={tr('Share Receipt via WhatsApp')}
+          aria-label={tr('Share Receipt via WhatsApp')}
+          className={waButtonClasses}
+        >
+          <WhatsAppGlyph className="w-4 h-4" />
+        </button>
+      )}
     </div>
   );
 }
