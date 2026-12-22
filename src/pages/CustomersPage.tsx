@@ -1914,7 +1914,7 @@ export function CustomersPage({
                   membership_code: (d.chit_category === 'FIXED' ? profile.fixedMemberships : profile.bidMemberships)
                     .find(m => m.id === d.membership_id)?.membership_code ?? '#' + d.membership_id,
                 }))}/>
-                <details className="space-y-4">
+                <details open className="space-y-4">
                   <summary className="cursor-pointer text-sm font-semibold text-blue-900 py-2">{tr('Payment History')} · {tr('All months')}</summary>
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                   <Card>

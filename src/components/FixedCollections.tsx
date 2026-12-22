@@ -195,7 +195,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
             </strong>
           )}
         </span>
-        {filter !== 'ALL' && filter !== 'PAID' && receiptButton(saved)}
+        {receiptButton(saved)}
         <button className="ml-auto underline" onClick={() => setSaved(undefined)}>{t('Dismiss')}</button>
       </div>}
       {!dues ? !error && <div className="p-4">{t('Loading...')}</div> : !rows.length ?
@@ -255,7 +255,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
             );
           });
           if (!multiple) return split[0];
-          return <details key={'customer-' + first.customer_id} className="border-b border-slate-200">
+          return <details open key={'customer-' + first.customer_id} className="border-b border-slate-200">
             <summary className="p-4 cursor-pointer hover:bg-slate-50 text-blue-900">
               <span className="inline-flex w-[90%] sm:w-[94%] flex-wrap items-center justify-between gap-3 align-middle">
                 <span className="flex flex-col min-w-0"><strong className="break-words">{first.customer_name}</strong>

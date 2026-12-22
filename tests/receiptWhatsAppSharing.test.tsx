@@ -10,6 +10,7 @@ import {
 import { createReceiptDocument, downloadReceiptPdf, type ReceiptPdfPayload } from '../src/lib/pdfGenerator';
 import { ReceiptWhatsAppActions } from '../src/components/ReceiptWhatsAppActions';
 import { MemberInstallmentManager } from '../src/components/MemberInstallmentManager';
+import { CustomerMonthlyPayments } from '../src/components/CustomerMonthlyPayments';
 import {
   apiReq,
   assertIsolatedTestDatabase,
@@ -228,6 +229,52 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
     expect(bidHtml).toContain('Download Receipt PDF');
     expect(bidHtml).toContain('Share Receipt via WhatsApp');
     expect(bidHtml).toContain('RCP-2026-00031');
+
+    // CustomerMonthlyPayments (Customer Layer -> Customer Details -> Payments tab) renders Download Receipt PDF + WhatsApp icon
+    const customerMonthlyHtml = renderToStaticMarkup(
+      <CustomerMonthlyPayments
+        customer={{
+          full_name: 'Lakshmi Devi',
+          customer_code: 'CUS-0055',
+          mobile: '9876505555',
+        }}
+        memberships={[
+          {
+            id: 9,
+            category: 'FIXED',
+            group_name: 'A1',
+            membership_code: 'FXM-A-0009',
+            duration_months: 20,
+            joined_date: '2026-10-01',
+            group_start_date: '2026-10-01',
+            chit_value_paise: 100_000 * 100,
+          },
+        ]}
+        payments={[]}
+        canDownload
+        schedule={[
+          {
+            chit_category: 'FIXED',
+            due_id: 91,
+            membership_id: 9,
+            membership_code: 'FXM-A-0009',
+            group_name: 'A1',
+            month_number: 2,
+            due_date: '2026-11-15',
+            installment_paise: 500_000,
+            amount_paid_paise: 500_000,
+            balance_paise: 0,
+            paid_date: '2026-11-15',
+            receipt_id: 77,
+            receipt_number: 'RCP-2026-00077',
+            transaction_ref: 'CUST-TX-77',
+          },
+        ]}
+      />,
+    );
+    expect(customerMonthlyHtml).toContain('Download Receipt PDF');
+    expect(customerMonthlyHtml).toContain('<a href="https://wa.me/919876505555?text=');
+    expect(customerMonthlyHtml).toContain('Share Receipt via WhatsApp');
   });
 });
 
@@ -448,12 +495,69 @@ describe('End-to-End Fixed Chit & Bid Chit Receipt PDF + WhatsApp API Integratio
       expect(bdWa.message).toContain('16-10-2026');
     }
 
-    // 3. Customer profile includes receipt_id on payment records
+    // 3. Customer profile includes receipt_id on both payments and installmentSchedule
     const profileRes = await apiReq(baseUrl, `/api/customers/${customerId}`, { cookie: superCookie });
     expect(profileRes.status).toBe(200);
     expect(profileRes.body.payments.every((p: { receipt_id?: number }) => Number(p.receipt_id) > 0)).toBe(true);
+    const paidScheduleRows = profileRes.body.installmentSchedule.filter(
+      (s: { amount_paid_paise: number }) => s.amount_paid_paise > 0,
+    );
+    expect(paidScheduleRows.length).toBeGreaterThanOrEqual(2);
+    expect(paidScheduleRows.every((s: { receipt_id?: number }) => Number(s.receipt_id) > 0)).toBe(true);
 
-    // 4. RBAC check: stripping receipts.view blocks receipt retrieval cleanly
+    // 4. Register a SECOND customer in the same Bid Chit group and pay Month 1 -> verify Bid monthDues, Fixed dues, Payment Layer, and Dashboard each return distinct customer_mobile & receipt_id
+    const cust2 = await registerTestCustomerWithKyc(baseUrl, superCookie, {
+      fullName: 'Second Distinct Customer',
+      mobile: '9876599999',
+      address: '88 West Masi Street, Madurai',
+      registrationDate: '2026-10-01',
+    });
+    expect(cust2.status).toBe(201);
+    const bMem2 = await apiReq(baseUrl, `/api/bid-chit/groups/${bg.body.group.id}/members`, {
+      method: 'POST',
+      cookie: superCookie,
+      body: JSON.stringify({ customerId: cust2.body.customer.id, joinedDate: '2026-10-01' }),
+    });
+    expect(bMem2.status).toBe(201);
+
+    // Verify Bid monthDues returns receipt_id + exact customer_mobile for Customer 1
+    const bidGroupCheck = await apiReq(baseUrl, `/api/bid-chit/groups/${bg.body.group.id}`, {
+      cookie: superCookie,
+    });
+    const cust1MonthDue = bidGroupCheck.body.monthDues.find(
+      (d: { customer_id: number }) => d.customer_id === customerId,
+    );
+    expect(cust1MonthDue.receipt_id).toBe(bPay.body.receipt.id);
+    expect(cust1MonthDue.customer_mobile).toBe('+919876512345');
+
+    // Verify Fixed Chit group dues returns receipt_id + receipt_number
+    const fixedDuesCheck = await apiReq(baseUrl, `/api/fixed-chit/groups/${fg.body.group.id}/dues`, {
+      cookie: superCookie,
+    });
+    const fxPaidDue = fixedDuesCheck.body.dues.find((d: { receipt_id: number | null }) => d.receipt_id != null);
+    expect(fxPaidDue.receipt_id).toBe(fPay.body.receipt.id);
+
+    // Verify Payment Layer + Dashboard recentPayments return receipt_id and customer_mobile per payment owner
+    const payList = await apiReq(baseUrl, '/api/payments', { cookie: superCookie });
+    expect(payList.status).toBe(200);
+    expect(payList.body.payments.length).toBeGreaterThanOrEqual(2);
+    expect(
+      payList.body.payments.every(
+        (p: { receipt_id?: number; customer_mobile?: string }) =>
+          Number(p.receipt_id) > 0 && p.customer_mobile === '+919876512345',
+      ),
+    ).toBe(true);
+
+    const dashSummary = await apiReq(baseUrl, '/api/dashboard/summary', { cookie: superCookie });
+    expect(dashSummary.status).toBe(200);
+    expect(
+      dashSummary.body.lists.recentPayments.every(
+        (p: { receipt_id?: number; customer_mobile?: string }) =>
+          Number(p.receipt_id) > 0 && p.customer_mobile === '+919876512345',
+      ),
+    ).toBe(true);
+
+    // 5. RBAC check: stripping receipts.view blocks receipt retrieval cleanly
     const users = await apiReq(baseUrl, '/api/admin/users', { cookie: superCookie });
     const adminRole = users.body.roles.find((r: { name: string }) => r.name === 'ADMIN');
     await apiReq(baseUrl, `/api/admin/roles/${adminRole.id}/permissions`, {

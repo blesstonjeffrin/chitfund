@@ -16,6 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { kycStatusBadge } from '@/components/kyc/CustomerKycSection';
+import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '@shared/businessDate';
 import { api } from '@/lib/api';
 import {
@@ -70,7 +71,12 @@ interface DashboardSummary {
       payment_method: string;
       payment_status: string;
       payment_date: string;
+      transaction_ref?: string | null;
       customer_name: string;
+      customer_mobile?: string | null;
+      group_name?: string | null;
+      receipt_id?: number | null;
+      receipt_number?: string | null;
       is_demo: number;
     }>;
     upcomingPayouts: Array<{
@@ -146,6 +152,7 @@ export function DashboardPage({
   const [error, setError] = useState<string | null>(null);
   const [kycFilter, setKycFilter] = useState<'ALL' | 'PENDING' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED'>('ALL');
   const [kycQueueRows, setKycQueueRows] = useState<NonNullable<DashboardSummary['kyc']>['queue']>([]);
+  const [receiptActionError, setReceiptActionError] = useState<string | null>(null);
 
   const loadSummary = useCallback(async () => {
     setLoading(true);
@@ -472,12 +479,17 @@ export function DashboardPage({
           }
           noPadding
         >
+          {receiptActionError && (
+            <div className="p-4 border-b border-[#E2E8F0]">
+              <ErrorBanner message={receiptActionError} onRetry={() => setReceiptActionError(null)} />
+            </div>
+          )}
           {lists.recentPayments.length === 0 ? (
             <p className="p-5 text-xs text-[#758195]">{tr("No payments recorded yet.")}</p>
           ) : (
             <div className="divide-y divide-[#E2E8F0]">
               {lists.recentPayments.map((p) => (
-                <div key={p.id} className="px-5 py-3 flex items-center justify-between gap-3">
+                <div key={p.id} className="px-5 py-3 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-[#182230] truncate">
                       {p.customer_name}
@@ -486,11 +498,29 @@ export function DashboardPage({
                       {p.payment_code} · {p.chit_category} M{p.month_number} · {formatDateDDMMYYYY(p.payment_date)}
                     </div>
                   </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-xs font-bold text-[#16865C] tabular-nums">
-                      <CurrencyText paise={p.amount_paise} />
+                  <div className="flex items-center gap-2.5 flex-wrap justify-end shrink-0">
+                    {p.receipt_id && p.payment_status === 'COMPLETED' && hasPermission('receipts.view') && (
+                      <ReceiptWhatsAppActions
+                        compact
+                        receiptId={p.receipt_id}
+                        customerName={p.customer_name}
+                        customerMobile={p.customer_mobile}
+                        amountPaise={p.amount_paise}
+                        paymentDate={p.payment_date}
+                        receiptNumber={p.receipt_number}
+                        groupName={p.group_name}
+                        monthNumber={p.month_number}
+                        transactionRef={p.transaction_ref}
+                        onError={(msg) => setReceiptActionError(msg)}
+                        onSuccess={() => setReceiptActionError(null)}
+                      />
+                    )}
+                    <div className="text-right">
+                      <div className="text-xs font-bold text-[#16865C] tabular-nums">
+                        <CurrencyText paise={p.amount_paise} />
+                      </div>
+                      <div className="mt-0.5">{statusBadge(p.payment_status)}</div>
                     </div>
-                    <div className="mt-0.5">{statusBadge(p.payment_status)}</div>
                   </div>
                 </div>
               ))}

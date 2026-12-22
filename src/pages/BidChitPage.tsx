@@ -35,6 +35,7 @@ import {
   MemberInstallmentManager,
   type InstallmentDueItem,
 } from '@/components/MemberInstallmentManager';
+import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
 import { MemberPicker, type MemberPickerCustomer } from '@/components/MemberPicker';
 import { IndirectSlotSelector, type SlotSelectionMode } from '@/components/IndirectSlotSelector';
 import { api } from '@/lib/api';
@@ -189,6 +190,10 @@ interface BidMonthDueRow {
   customer_name: string;
   customer_code: string;
   customer_mobile: string;
+  paid_date?: string | null;
+  transaction_ref?: string | null;
+  receipt_id?: number | null;
+  receipt_number?: string | null;
 }
 
 function getEffectiveBidMonthStatus(m: BidMonthRow, today: string, firstPendingMonth: number | null): BidMonthDisplayStatus {
@@ -358,6 +363,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [finalizing, setFinalizing] = useState(false);
   const [finalizeMsg, setFinalizeMsg] = useState<string | null>(null);
+  const [monthReceiptError, setMonthReceiptError] = useState<string | null>(null);
 
   // Reversal & Payout Modals
   const [reverseMonthId, setReverseMonthId] = useState<number | null>(null);
@@ -1677,6 +1683,11 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
               </div>
             </div>
 
+            {monthReceiptError && (
+              <div className="p-4 border-b border-[#E2E8F0]">
+                <ErrorBanner message={monthReceiptError} onRetry={() => setMonthReceiptError(null)} />
+              </div>
+            )}
             {duesForMonth.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#758195]">
                 {m.status !== 'FINALIZED'
@@ -1721,14 +1732,34 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
                             <PaymentLabel status={installmentStatus(d.balance_paise, d.amount_paid_paise)} balance={d.balance_paise}/>
                           </td>
                           <td className="px-4 py-2.5 text-right">
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              icon={<Eye className="w-3.5 h-3.5" />}
-                              onClick={() => setSelectedMemberId(d.bid_member_id)}
-                            >
-                              {tr("Manage Payments")}
-                            </Button>
+                            <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                              {d.receipt_id && d.amount_paid_paise > 0 && hasPermission('receipts.view') && (
+                                <ReceiptWhatsAppActions
+                                  compact
+                                  receiptId={d.receipt_id}
+                                  memberNumber={d.membership_code}
+                                  groupCode={group.group_code}
+                                  customerName={d.customer_name}
+                                  customerMobile={d.customer_mobile}
+                                  amountPaise={d.amount_paid_paise}
+                                  paymentDate={d.paid_date || d.due_date}
+                                  receiptNumber={d.receipt_number}
+                                  groupName={group.group_name}
+                                  monthNumber={d.month_number}
+                                  transactionRef={d.transaction_ref}
+                                  onError={(msg) => setMonthReceiptError(msg)}
+                                  onSuccess={() => setMonthReceiptError(null)}
+                                />
+                              )}
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                icon={<Eye className="w-3.5 h-3.5" />}
+                                onClick={() => setSelectedMemberId(d.bid_member_id)}
+                              >
+                                {tr("Manage Payments")}
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       );

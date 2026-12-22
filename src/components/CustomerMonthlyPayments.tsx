@@ -1,5 +1,6 @@
 import { Download } from 'lucide-react';
-import { Button } from './ui/Primitives';
+import { Button, ErrorBanner } from './ui/Primitives';
+import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
 import { type BillDetails } from '@/lib/customerBill';
 import { downloadMonthlyCustomerBillImage } from '@/lib/billImageGenerator';
 import { useState } from 'react';
@@ -20,6 +21,10 @@ export interface ScheduledDue {
   installment_paise: number;
   amount_paid_paise: number;
   balance_paise: number;
+  paid_date?: string | null;
+  transaction_ref?: string | null;
+  receipt_id?: number | null;
+  receipt_number?: string | null;
 }
 
 export function monthlyPayments(schedule: ScheduledDue[], month: string) {
@@ -40,6 +45,7 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
   const months = [...new Set([defaultBillMonth, current, ...schedule.map(d => d.due_date.slice(0, 7))])].sort();
   const [month, setMonth] = useState(defaultBillMonth);
   const [filter, setFilter] = useState<PaymentFilter>('ALL');
+  const [actionError, setActionError] = useState<string | null>(null);
   const { rows, paid, remaining, total } = monthlyPayments(schedule, month);
   const visible = rows.filter(d => filter === 'ALL' || filter === d.status);
   return <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -57,6 +63,7 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
       }}>{t('Download Monthly Bill')}</Button>}
       <PaymentStatusFilter value={filter} onChange={setFilter}/>
     </div>
+    {actionError && <div className="px-4 pb-3"><ErrorBanner message={actionError} onRetry={() => setActionError(null)} /></div>}
     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-slate-50 border-y border-slate-200 p-4 text-sm">
       <div>{t('Monthly total')}<strong className="block text-lg">{formatINR(total)}</strong></div>
       <div>{t('Paid')}<strong className="block text-lg text-emerald-700">{formatINR(paid)}</strong></div>
@@ -74,9 +81,26 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
         <div className="text-slate-600">{t('Month')} {d.month_number} · {formatDateDDMMYYYY(d.due_date)}</div>
       </div>
       <div className="tabular-nums flex-1 min-w-48">{formatINR(d.installment_paise)} − {formatINR(d.amount_paid_paise)} {t('Paid')}</div>
-      <div className="sm:text-right min-w-40">
+      <div className="sm:text-right min-w-40 flex flex-col sm:items-end gap-1.5">
         {d.status === 'UNPAID' && <strong className="block">{formatINR(d.balance_paise)}</strong>}
         <PaymentLabel status={d.status} balance={d.balance_paise}/>
+        {canDownload && d.receipt_id && d.amount_paid_paise > 0 && (
+          <ReceiptWhatsAppActions
+            compact
+            receiptId={d.receipt_id}
+            memberNumber={d.membership_code}
+            customerName={d.slot_holder_name || details.customer.full_name}
+            customerMobile={details.customer.mobile}
+            amountPaise={d.amount_paid_paise}
+            paymentDate={d.paid_date || d.due_date}
+            receiptNumber={d.receipt_number}
+            groupName={d.group_name}
+            monthNumber={d.month_number}
+            transactionRef={d.transaction_ref}
+            onError={(msg) => setActionError(msg)}
+            onSuccess={() => setActionError(null)}
+          />
+        )}
       </div>
     </div>)}
     {!visible.length && <p className="p-4 text-slate-600">{t(rows.length ? 'No payment records match your filters.' : 'No installments this month')}</p>}

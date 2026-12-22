@@ -266,7 +266,12 @@ export async function loadCustomerProfilePayload(id: number) {
             fg.id as group_id, fg.group_name, fg.group_code, fd.month_number, fd.due_date,
             fc.slot_holder_name,
             fd.installment_paise, fd.amount_paid_paise,
-            (fd.installment_paise - fd.amount_paid_paise) as balance_paise, fd.status
+            (fd.installment_paise - fd.amount_paid_paise) as balance_paise, fd.status,
+            (SELECT p.id FROM payments p WHERE p.fixed_due_id = fd.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as latest_payment_id,
+            (SELECT p.payment_date FROM payments p WHERE p.fixed_due_id = fd.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as paid_date,
+            (SELECT p.transaction_ref FROM payments p WHERE p.fixed_due_id = fd.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as transaction_ref,
+            (SELECT r.id FROM payments p JOIN receipts r ON r.payment_id = p.id WHERE p.fixed_due_id = fd.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as receipt_id,
+            (SELECT r.receipt_number FROM payments p JOIN receipts r ON r.payment_id = p.id WHERE p.fixed_due_id = fd.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as receipt_number
      FROM fixed_dues fd
      JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
      JOIN fixed_groups fg ON fg.id = fc.group_id
@@ -276,7 +281,12 @@ export async function loadCustomerProfilePayload(id: number) {
             bg.id as group_id, bg.group_name, bg.group_code, md.month_number, md.due_date,
             bm.slot_holder_name,
             md.installment_paise, md.amount_paid_paise,
-            (md.installment_paise - md.amount_paid_paise) as balance_paise, md.status
+            (md.installment_paise - md.amount_paid_paise) as balance_paise, md.status,
+            (SELECT p.id FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as latest_payment_id,
+            (SELECT p.payment_date FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as paid_date,
+            (SELECT p.transaction_ref FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as transaction_ref,
+            (SELECT r.id FROM payments p JOIN receipts r ON r.payment_id = p.id WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as receipt_id,
+            (SELECT r.receipt_number FROM payments p JOIN receipts r ON r.payment_id = p.id WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as receipt_number
      FROM member_dues md
      JOIN bid_members bm ON bm.id = md.bid_member_id
      JOIN bid_group bg ON bg.id = md.bid_group_id

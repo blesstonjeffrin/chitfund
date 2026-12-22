@@ -80,10 +80,18 @@ dashboardRouter.get('/summary', requireAuth, async (_req: AuthenticatedRequest, 
 
   const recentPayments = await pgQuery(
     `SELECT p.id, p.payment_code, p.chit_category, p.month_number, p.amount_paise,
-            p.payment_method, p.payment_status, p.payment_date, p.is_demo,
-            c.full_name as customer_name, c.customer_code
+            p.payment_method, p.payment_status, p.payment_date, p.transaction_ref, p.is_demo,
+            COALESCE(fc.slot_holder_name, bm.slot_holder_name, c.full_name) as customer_name,
+            c.customer_code, c.mobile as customer_mobile,
+            COALESCE(fg.group_name, bg.group_name) as group_name,
+            r.id as receipt_id, r.receipt_number
      FROM payments p
      JOIN customers c ON c.id = p.customer_id
+     LEFT JOIN receipts r ON r.payment_id = p.id
+     LEFT JOIN fixed_customers fc ON fc.id = p.fixed_customer_id
+     LEFT JOIN fixed_groups fg ON fg.id = fc.group_id
+     LEFT JOIN bid_members bm ON bm.id = p.bid_member_id
+     LEFT JOIN bid_group bg ON bg.id = bm.bid_group_id
      ORDER BY p.payment_date DESC, p.id DESC
      LIMIT 6`,
   );

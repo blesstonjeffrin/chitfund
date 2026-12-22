@@ -385,7 +385,11 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
             (md.installment_paise - md.amount_paid_paise) as balance_paise,
             md.status as raw_status,
             bm.membership_code, bm.slot_number,
-            COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, bm.slot_holder_name, c.customer_code, c.mobile as customer_mobile
+            COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, bm.slot_holder_name, c.customer_code, c.mobile as customer_mobile,
+            (SELECT p.payment_date FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as paid_date,
+            (SELECT p.transaction_ref FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as transaction_ref,
+            (SELECT r.id FROM payments p JOIN receipts r ON r.payment_id = p.id WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as receipt_id,
+            (SELECT r.receipt_number FROM payments p JOIN receipts r ON r.payment_id = p.id WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as receipt_number
      FROM member_dues md
      JOIN bid_members bm ON bm.id = md.bid_member_id
      JOIN customers c ON c.id = bm.customer_id

@@ -760,6 +760,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
       >
         {detail && (
           <div className="space-y-4">
+            {error && <ErrorBanner message={error} onRetry={() => setError(null)} />}
             <div className="flex flex-wrap justify-end items-center gap-2 no-print">
               <ReceiptWhatsAppActions
                 receiptId={detail.receipt.id}
