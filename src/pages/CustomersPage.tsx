@@ -1,5 +1,6 @@
 import { CustomerMonthlyPayments, type ScheduledDue } from '@/components/CustomerMonthlyPayments';
 import { PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
+import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
 import { formatDateDDMMYYYY } from '@shared/businessDate';
 import { formatDirectIndirectName, type IndirectCustomerEntry } from '@shared/indirectCustomers';
 import { extractAddressFromGasBillFile, extractIdNumberFromKycFile } from '@/lib/gasBillExtractor';
@@ -180,6 +181,7 @@ interface CustomerProfileData {
     payment_method: string;
     payment_status: string;
     payment_date: string;
+    receipt_id?: number | null;
     receipt_number?: string | null;
     transaction_ref: string | null;
   }>;
@@ -236,6 +238,7 @@ interface LedgerRow {
   displayStatus: string;
   filterBucket: 'PAID' | 'UNPAID' | 'OTHER';
   paymentMethod: string;
+  receiptId: number | null;
   receiptNumber: string;
   transactionRef: string;
 }
@@ -342,6 +345,7 @@ export function CustomersPage({
   const [payGroupFilter, setPayGroupFilter] = useState('ALL');
   const [payDateFrom, setPayDateFrom] = useState('');
   const [payDateTo, setPayDateTo] = useState('');
+  const [receiptActionError, setReceiptActionError] = useState<string | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -763,6 +767,7 @@ export function CustomersPage({
         displayStatus: p.payment_status === 'COMPLETED' ? 'PAID' : p.payment_status,
         filterBucket: bucket,
         paymentMethod: p.payment_method.replace(/_/g, ' '),
+        receiptId: p.receipt_id ?? null,
         receiptNumber: p.receipt_number || '—',
         transactionRef: p.transaction_ref || '—',
       });
@@ -782,6 +787,7 @@ export function CustomersPage({
         displayStatus: d.status,
         filterBucket: 'UNPAID',
         paymentMethod: '—',
+        receiptId: null,
         receiptNumber: '—',
         transactionRef: '—',
       });
@@ -2011,6 +2017,9 @@ export function CustomersPage({
                   }
                 >
                   <div className="space-y-4">
+                    {receiptActionError && (
+                      <ErrorBanner message={receiptActionError} onRetry={() => setReceiptActionError(null)} />
+                    )}
                     {/* Simple Status Pills + Search + Date + Group Filters */}
                     <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
 
@@ -2140,10 +2149,28 @@ export function CustomersPage({
                           key: 'receipt',
                           header: tr('Receipt'),
                           render: (r) => (
-                            <div title={r.transactionRef !== '—' ? `Ref: ${r.transactionRef}` : undefined}>
-                              <span className="font-mono text-xs">{r.receiptNumber}</span>
-                              {r.paymentMethod !== '—' && (
-                                <div className="text-[10px] text-[#758195]">{r.paymentMethod}</div>
+                            <div className="flex flex-col gap-1.5" title={r.transactionRef !== '—' ? `Ref: ${r.transactionRef}` : undefined}>
+                              <div>
+                                <span className="font-mono text-xs">{r.receiptNumber}</span>
+                                {r.paymentMethod !== '—' && (
+                                  <div className="text-[10px] text-[#758195]">{r.paymentMethod}</div>
+                                )}
+                              </div>
+                              {r.receiptId && hasPermission('receipts.view') && (
+                                <ReceiptWhatsAppActions
+                                  compact
+                                  receiptId={r.receiptId}
+                                  customerName={c.full_name}
+                                  customerMobile={c.mobile}
+                                  amountPaise={r.amountPaidPaise}
+                                  paymentDate={r.date}
+                                  receiptNumber={r.receiptNumber !== '—' ? r.receiptNumber : null}
+                                  groupName={r.groupName}
+                                  monthNumber={r.monthNumber}
+                                  transactionRef={r.transactionRef !== '—' ? r.transactionRef : null}
+                                  onError={(msg) => setReceiptActionError(msg)}
+                                  onSuccess={() => setReceiptActionError(null)}
+                                />
                               )}
                             </div>
                           ),

@@ -73,8 +73,23 @@ function formatPdfInr(paise: number): string {
 }
 
 export function downloadReceiptPdf(data: ReceiptPdfPayload): void {
-  if (isTamil() || /[\u0B80-\u0BFF]/.test(JSON.stringify(data))) return void localReceipt(data);
-  createReceiptDocument(data).save(`${data.receiptNumber}.pdf`);
+  if (!data || !data.receiptNumber?.trim() || !data.customerName?.trim() || !data.issuedDate?.trim()) {
+    throw new Error('Payment receipt details are incomplete and cannot be downloaded.');
+  }
+  const safeName = data.receiptNumber.trim().replace(/[^\w.-]/g, '_');
+  try {
+    if (isTamil() || /[\u0B80-\u0BFF]/.test(JSON.stringify(data))) {
+      localReceipt(data);
+      return;
+    }
+    createReceiptDocument(data).save(`${safeName}.pdf`);
+  } catch (err) {
+    throw new Error(
+      err instanceof Error && err.message
+        ? `Failed to generate PDF receipt: ${err.message}`
+        : 'Failed to generate PDF receipt. Please try again.',
+    );
+  }
 }
 
 export function createReceiptDocument(data: ReceiptPdfPayload) {

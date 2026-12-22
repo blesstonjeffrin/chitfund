@@ -1,3 +1,4 @@
+import { formatDateDDMMYYYY } from './businessDate';
 import { formatINR } from './money';
 
 export function isDemoContactMobile(mobile?: string | null): boolean {
@@ -9,8 +10,128 @@ export function whatsappNumber(mobile: string) {
   if (isDemoContactMobile(mobile)) return '';
   const number = (mobile || '').trim().replace(/[\s()-]/g, '');
   if (/^0?[6-9]\d{9}$/.test(number)) return '91' + number.slice(-10);
-  if (/^\+?91[6-9]\d{9}$/.test(number)) return number.slice(-12);
+  if (/^(?:\+?91|0091)[6-9]\d{9}$/.test(number)) return '91' + number.slice(-10);
   return /^\+(?!91)[1-9]\d{7,14}$/.test(number) ? number.slice(1) : '';
+}
+
+export type WhatsAppPhoneValidation =
+  | { ok: true; phone: string }
+  | { ok: false; reason: 'MISSING' | 'INVALID' | 'DEMO'; error: string };
+
+/**
+ * Normalizes a customer's registered phone number for WhatsApp click-to-chat
+ * with user-friendly validation errors (no silent failures).
+ */
+export function validateWhatsAppPhone(mobile?: string | null): WhatsAppPhoneValidation {
+  const raw = (mobile || '').trim();
+  if (!raw) {
+    return {
+      ok: false,
+      reason: 'MISSING',
+      error: 'Customer mobile number is missing. Please add a valid 10-digit Indian mobile number.',
+    };
+  }
+  if (isDemoContactMobile(raw)) {
+    return {
+      ok: false,
+      reason: 'DEMO',
+      error: 'WhatsApp is unavailable for anonymized demo phone numbers. Update with a valid mobile number.',
+    };
+  }
+  const phone = whatsappNumber(raw);
+  if (!phone) {
+    return {
+      ok: false,
+      reason: 'INVALID',
+      error: 'Customer mobile number is invalid. Enter a valid 10-digit Indian number (+91).',
+    };
+  }
+  return { ok: true, phone };
+}
+
+export interface PaymentReceiptWhatsAppParams {
+  customerName?: string | null;
+  customerMobile?: string | null;
+  amountPaise: number;
+  paymentDate: string;
+  receiptNumber?: string | null;
+  groupName?: string | null;
+  monthNumber?: number | null;
+  transactionRef?: string | null;
+}
+
+export type PaymentReceiptWhatsAppResult =
+  | { ok: true; phone: string; message: string; url: string }
+  | { ok: false; error: string; phone: ''; message: ''; url: '' };
+
+/**
+ * Builds an official https://wa.me/ click-to-chat link with prefilled payment receipt
+ * greeting for manual PDF sharing (never auto-sends or claims automatic attachment).
+ */
+export function buildPaymentReceiptWhatsAppLink(
+  params: PaymentReceiptWhatsAppParams,
+): PaymentReceiptWhatsAppResult {
+  if (!Number.isFinite(params.amountPaise) || params.amountPaise <= 0) {
+    return {
+      ok: false,
+      error: 'Payment amount is missing or invalid for WhatsApp receipt sharing.',
+      phone: '',
+      message: '',
+      url: '',
+    };
+  }
+  const rawDate = (params.paymentDate || '').trim();
+  if (!rawDate) {
+    return {
+      ok: false,
+      error: 'Payment date is missing for WhatsApp receipt sharing.',
+      phone: '',
+      message: '',
+      url: '',
+    };
+  }
+
+  const phoneCheck = validateWhatsAppPhone(params.customerMobile);
+  if (!phoneCheck.ok) {
+    return {
+      ok: false,
+      error: phoneCheck.error,
+      phone: '',
+      message: '',
+      url: '',
+    };
+  }
+
+  const amount = formatINR(params.amountPaise);
+  const formattedDate = formatDateDDMMYYYY(rawDate);
+  const detailParts = [
+    params.receiptNumber ? `Receipt No: ${params.receiptNumber}` : '',
+    params.groupName
+      ? `Chit Group: ${params.groupName}${params.monthNumber ? ` (Month ${params.monthNumber})` : ''}`
+      : '',
+    params.transactionRef ? `Ref: ${params.transactionRef}` : '',
+  ].filter(Boolean);
+
+  const lines = [
+    'Dear Customer,',
+    '',
+    'Greetings from Alai Amman Chit Fund!',
+    '',
+    `Your payment receipt for ${amount}, dated ${formattedDate}, is ready.`,
+    ...(detailParts.length > 0 ? ['', detailParts.join(' | ')] : []),
+    '',
+    'Please find your payment receipt attached.',
+    '',
+    'Thank you for choosing Alai Amman Chit Fund.',
+  ];
+  const message = lines.join('\n');
+
+  return {
+    ok: true,
+    phone: phoneCheck.phone,
+    message,
+    url: `https://wa.me/${phoneCheck.phone}?text=${encodeURIComponent(message)}`,
+  };
 }
 
 export interface ReminderDue {

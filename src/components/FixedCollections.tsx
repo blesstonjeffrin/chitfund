@@ -1,14 +1,13 @@
 import { BillButton } from '@/components/BillButton';
+import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
 import { installmentStatus, PaymentLabel, type PaymentFilter } from './PaymentStatusFilter';
 import { useEffect, useState } from 'react';
-import { CheckCircle2, ChevronLeft, ChevronRight, Download, MessageCircle, ReceiptText, Share2 } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, MessageCircle } from 'lucide-react';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
-import { isDemoContactMobile, reminder, whatsappNumber } from '@shared/reminders';
+import { isDemoContactMobile, reminder } from '@shared/reminders';
 import { formatINR } from '@shared/money';
 import { api } from '@/lib/api';
 import { isTamil, t } from '@/lib/language';
-import { getInstallmentReceipt } from '@/lib/installmentReceipt';
-import { createReceiptImageBlob } from '@/lib/billImageGenerator';
 import { useAuth } from '@/context/AuthContext';
 import type { FixedMembershipRow as Member } from '@/pages/FixedChitPage';
 import { Button, ErrorBanner, InputField, Modal, SelectField } from './ui/Primitives';
@@ -80,8 +79,6 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
   const [ref, setRef] = useState('');
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<Target>();
-  const [receipt, setReceipt] = useState<{ target: Target; file: File; url: string }>();
-  const [opening, setOpening] = useState<number>();
   const today = businessNow().date;
 
   useEffect(() => {
@@ -141,48 +138,34 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
     }
   }
 
-  async function openReceipt(target: Target) {
-    const { due, member } = target;
-    if (!due.receipt_id || opening || !canReceipt) return;
-    setOpening(due.id);
-    setError('');
-    try {
-      const data = await getInstallmentReceipt(due.receipt_id, { memberNumber: member.membership_code, groupCode: group.group_code });
-      if (data.status !== 'COMPLETED' || data.customerCode !== member.customer_code || data.monthNumber !== due.month_number)
-        throw new Error(t('Check the latest receipt before sharing.'));
-      const blob = await createReceiptImageBlob(data);
-      const file = new File([blob], data.receiptNumber + '.png', { type: 'image/png' });
-      const phone = whatsappNumber(data.customerMobile || '');
-      const text = [data.companyName, t('Payment Receipt') + ' ' + data.receiptNumber,
-        data.customerName, group.group_name + ' · ' + member.membership_code + ' · ' + t('Month') + ' ' + data.monthNumber,
-        t('Amount Paid') + ' ' + formatINR(data.amountPaise), t('Payment Date') + ' ' + dateLabel(due.paid_date || data.issuedDate),
-        t(data.paymentMethod.replaceAll('_', ' '))].join('\n');
-      setReceipt({ target, file, url: phone ? 'https://wa.me/' + phone + '?text=' + encodeURIComponent(text) : '' });
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setOpening(undefined);
-    }
-  }
-
   function receiptButton(target: Target) {
-    return canReceipt && target.due.receipt_id ? (
-      <Button variant="secondary" icon={<ReceiptText size={17}/>} disabled={!!opening}
-        loading={opening === target.due.id} onClick={() => openReceipt(target)}>
-        {t('Send receipt')}
-      </Button>
+    const { due, member } = target;
+    return canReceipt && due.receipt_id ? (
+      <ReceiptWhatsAppActions
+        compact
+        receiptId={due.receipt_id}
+        memberNumber={member.membership_code}
+        groupCode={group.group_code}
+        customerName={member.customer_name}
+        customerMobile={member.customer_mobile}
+        amountPaise={due.receipt_amount ?? due.amount_paid_paise}
+        paymentDate={due.paid_date || due.due_date}
+        receiptNumber={due.receipt_number}
+        groupName={group.group_name}
+        monthNumber={due.month_number}
+        onError={(msg) => setError(msg)}
+      />
     ) : null;
   }
 
   const imported = members.some(m => m.source_month_number != null);
   const rows = groupedCollections(members.filter(m => !m.source_month_number || m.source_month_number === month ||
     dues?.some(d => d.fixed_customer_id === m.id && d.month_number === month)), dues ?? [], month).filter(row => filter === 'ALL' || filter === row.status);
-  const canShare = receipt && navigator.canShare?.({ files: [receipt.file] });
   const changeMonth = (n: number) => { setSaved(undefined); setMonth(n); };
   const close = () => {
     if (busy) return;
     if (error) reload(n => n + 1);
-    setPay(undefined); setReceipt(undefined); setError('');
+    setPay(undefined); setError('');
   };
   return (
     <div>
@@ -201,7 +184,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
           <Button variant="secondary" aria-label={t('Next month')} disabled={month === 20 || (imported && !members.some(m => m.source_month_number === month + 1) && !dues?.some(d => d.month_number === month + 1))} onClick={() => changeMonth(month + 1)}><ChevronRight size={18}/></Button>
         </div>
       </div>
-      {error && !pay && !receipt && <ErrorBanner message={error} onRetry={close}/>}
+      {error && !pay && <ErrorBanner message={error} onRetry={close}/>}
       {saved && <div role="status" className="flex flex-wrap items-center gap-2 bg-emerald-50 text-emerald-800 text-sm p-3">
         <CheckCircle2 size={18}/>
         <span>
@@ -338,30 +321,6 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
             </form>
           );
         })()}
-      </Modal>
-      <Modal open={!!receipt} onClose={close} title={t('Send receipt')} size="sm">
-        {receipt && <div className="space-y-3">
-          <p className="font-semibold">{receipt.target.member.customer_name} · {receipt.target.member.customer_mobile}</p>
-          <p>{receipt.target.due.receipt_number} · {t('Month')} {receipt.target.due.month_number} · {formatINR(receipt.target.due.receipt_amount!)}</p>
-          {receipt.url ? <a href={receipt.url} className={waClass + ' w-full'} target="_blank" rel="noopener noreferrer"><MessageCircle size={18}/>{t('WhatsApp receipt')}</a>
-            : isDemoContactMobile(receipt.target.member.customer_mobile)
-              ? <p className="text-xs font-medium px-2.5 py-1.5 rounded bg-slate-100 text-slate-700">{t('External WhatsApp launch unavailable for this contact number. Download the receipt image below.')}</p>
-              : <p>{t('Valid 10-digit Indian mobile number required for WhatsApp.')}</p>}
-          <p className="text-sm text-slate-600">{t('WhatsApp opens a text receipt. Tap Send in the chat.')}</p>
-          <div className="flex gap-2 flex-wrap">
-            {canShare && <Button icon={<Share2 size={16}/>} onClick={async () => {
-              try { await navigator.share({ files: [receipt.file] }); }
-              catch (err) { if ((err as Error).name !== 'AbortError') setError(t('Download the receipt image and attach it in WhatsApp.')); }
-            }}>{t('Share Image')}</Button>}
-            <Button variant="secondary" icon={<Download size={16}/>} onClick={() => {
-              const a = document.createElement('a');
-              a.href = URL.createObjectURL(receipt.file); a.download = receipt.file.name; a.click();
-              setTimeout(() => URL.revokeObjectURL(a.href), 30000);
-            }}>{t('Download Image')}</Button>
-          </div>
-          {!canShare && <p className="text-xs">{t('Download the receipt image and attach it in WhatsApp.')}</p>}
-          {error && <ErrorBanner message={error}/>}
-        </div>}
       </Modal>
     </div>
   );

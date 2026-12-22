@@ -1,6 +1,6 @@
 import { BillButton } from '@/components/BillButton';
+import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
 import { PaymentStatusFilter, type PaymentFilter, matchesPaymentStatus } from '@/components/PaymentStatusFilter';
-import { getInstallmentReceipt } from '@/lib/installmentReceipt';
 import { t as tr } from '@/lib/language';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { buildInstallmentWhatsAppLink, isDemoContactMobile } from '@shared/reminders';
@@ -13,7 +13,6 @@ import {
   CircleCheck,
   Clock,
   Copy,
-  Download,
   ExternalLink,
   IndianRupee,
   Layers,
@@ -37,7 +36,6 @@ import {
   SelectField,
 } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
-import { downloadBillReceiptImage } from '@/lib/billImageGenerator';
 
 export interface InstallmentDueItem {
   id: number;
@@ -143,7 +141,7 @@ export function MemberInstallmentManager({
   const [preparedDraftDueId, setPreparedDraftDueId] = useState<number | null>(null);
   const [draftMessageText, setDraftMessageText] = useState('');
   const [draftCopied, setDraftCopied] = useState(false);
-  const [downloadingReceiptId, setDownloadingReceiptId] = useState<number | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const enrichedDues = useMemo(
     () =>
@@ -303,23 +301,15 @@ export function MemberInstallmentManager({
     }
   };
 
-  const handleDownloadReceipt = async (receiptId: number) => {
-    setDownloadingReceiptId(receiptId);
-    try {
-      await downloadBillReceiptImage(await getInstallmentReceipt(receiptId, info));
-    } catch (err) {
-      setActionBanner(err instanceof Error ? err.message : tr('Unable to download receipt'));
-    } finally {
-      setDownloadingReceiptId(null);
-    }
-  };
-
   const canRecord = hasPermission('payments.record');
   const canReverse = hasPermission('payments.reverse');
   const canDownloadReceipt = hasPermission('receipts.view');
 
   return (
     <div className="space-y-4">
+      {actionError && (
+        <ErrorBanner message={actionError} onRetry={() => setActionError(null)} />
+      )}
       {actionBanner && (
         <div className="p-3 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] flex items-center justify-between gap-2">
           <span className="flex items-center gap-2 font-medium">
@@ -770,16 +760,12 @@ export function MemberInstallmentManager({
                               <span className="text-[#758195]">{tr('View only')}</span>
                             )}
 
-                            {waInfo.url && (
+                            {!isPaid && waInfo.url && (
                               <a
                                 href={waInfo.url}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                title={
-                                  isPaid
-                                    ? tr('Open WhatsApp payment confirmation')
-                                    : tr('Open WhatsApp payment reminder')
-                                }
+                                title={tr('Open WhatsApp payment reminder')}
                                 className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#16865C]/12 text-[#106344] hover:bg-[#16865C] hover:text-white font-semibold transition-colors"
                               >
                                 <MessageCircle className="w-3.5 h-3.5" />
@@ -788,16 +774,29 @@ export function MemberInstallmentManager({
                             )}
 
                             {!isPaid && <BillButton category={info.chitCategory} dueId={due.id}/>}
-                  {due.receipt_id && due.amount_paid_paise > 0 && canDownloadReceipt && (
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                loading={downloadingReceiptId === due.receipt_id}
-                                icon={<Download className="w-3.5 h-3.5" />}
-                                onClick={() => void handleDownloadReceipt(due.receipt_id!)}
-                              >
-                                {tr('Download Receipt')}
-                              </Button>
+                            {due.receipt_id && due.amount_paid_paise > 0 && canDownloadReceipt && (
+                              <ReceiptWhatsAppActions
+                                compact
+                                receiptId={due.receipt_id}
+                                memberNumber={info.memberNumber}
+                                groupCode={info.groupCode}
+                                customerName={info.customerName}
+                                customerMobile={info.customerMobile}
+                                amountPaise={due.amount_paid_paise}
+                                paymentDate={due.paid_date || due.due_date}
+                                receiptNumber={due.receipt_number}
+                                groupName={info.groupName}
+                                monthNumber={due.month_number}
+                                transactionRef={due.transaction_ref}
+                                onError={(msg) => {
+                                  setActionBanner(null);
+                                  setActionError(msg);
+                                }}
+                                onSuccess={(msg) => {
+                                  setActionError(null);
+                                  setActionBanner(msg);
+                                }}
+                              />
                             )}
 
                             {canReverse && due.latest_payment_id && due.amount_paid_paise > 0 && (

@@ -33,6 +33,7 @@ import { useAuth } from '@/context/AuthContext';
 import { formatINR } from '@shared/money';
 import { type CustomerMonthSlotSummary, type HistoryRow } from '@/lib/pdfGenerator';
 import { buildReferenceBillFromReceiptPayload, downloadBillReceiptImage } from '@/lib/billImageGenerator';
+import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
 
 import { customerDues, dueKey, type OpenDueRow, type DueOption } from '@/lib/paymentDues';
 
@@ -42,6 +43,7 @@ interface PaymentRow {
   customer_id: number;
   customer_name: string;
   customer_code: string;
+  customer_mobile?: string | null;
   chit_category: 'FIXED' | 'BID';
   month_number: number;
   amount_paise: number;
@@ -62,6 +64,7 @@ interface ReceiptListRow {
   payment_code: string;
   customer_name: string;
   customer_code: string;
+  customer_mobile?: string | null;
   chit_category: 'FIXED' | 'BID';
   group_name: string;
   month_number: number;
@@ -339,7 +342,22 @@ export function PaymentsPage({ onViewReceipt }: { onViewReceipt?: (receiptId: nu
       header: tr("Actions"),
       align: 'right',
       render: (r) => (
-        <div className="inline-flex items-center gap-1">
+        <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+          {r.receipt_id && hasPermission('receipts.view') && (
+            <ReceiptWhatsAppActions
+              compact
+              receiptId={r.receipt_id}
+              customerName={r.customer_name}
+              customerMobile={r.customer_mobile}
+              amountPaise={r.amount_paise}
+              paymentDate={r.payment_date}
+              receiptNumber={r.receipt_number}
+              groupName={r.group_name}
+              monthNumber={r.month_number}
+              transactionRef={r.transaction_ref}
+              onError={(msg) => setError(msg)}
+            />
+          )}
           {r.receipt_id && onViewReceipt && (
             <Button size="sm" variant="ghost" onClick={() => onViewReceipt(r.receipt_id!)}>
               {tr("Receipt")}
@@ -707,9 +725,26 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
             header: tr("Actions"),
             align: 'right',
             render: (r) => (
-              <Button size="sm" variant="secondary" icon={<Eye className="w-3.5 h-3.5" />} onClick={() => openReceipt(r.id)}>
-                {tr("View Image")}
-              </Button>
+              <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                {hasPermission('receipts.view') && (
+                  <ReceiptWhatsAppActions
+                    compact
+                    receiptId={r.id}
+                    customerName={r.customer_name}
+                    customerMobile={r.customer_mobile}
+                    amountPaise={r.amount_paise}
+                    paymentDate={r.issued_date}
+                    receiptNumber={r.receipt_number}
+                    groupName={r.group_name}
+                    monthNumber={r.month_number}
+                    transactionRef={r.transaction_ref}
+                    onError={(msg) => setError(msg)}
+                  />
+                )}
+                <Button size="sm" variant="secondary" icon={<Eye className="w-3.5 h-3.5" />} onClick={() => openReceipt(r.id)}>
+                  {tr("View")}
+                </Button>
+              </div>
             ),
           },
         ]}
@@ -725,7 +760,20 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
       >
         {detail && (
           <div className="space-y-4">
-            <div className="flex justify-end gap-2 no-print">
+            <div className="flex flex-wrap justify-end items-center gap-2 no-print">
+              <ReceiptWhatsAppActions
+                receiptId={detail.receipt.id}
+                receiptPayload={receiptPayload(detail)}
+                customerName={detail.receipt.customer_name}
+                customerMobile={detail.receipt.customer_mobile}
+                amountPaise={detail.receipt.amount_paise}
+                paymentDate={detail.receipt.issued_date}
+                receiptNumber={detail.receipt.receipt_number}
+                groupName={detail.receipt.group_name}
+                monthNumber={detail.receipt.month_number}
+                transactionRef={detail.receipt.transaction_ref}
+                onError={(msg) => setError(msg)}
+              />
               <Button
                 size="sm"
                 variant="secondary"
@@ -736,6 +784,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
               </Button>
               <Button
                 size="sm"
+                variant="secondary"
                 icon={<Download className="w-3.5 h-3.5" />}
                 onClick={() => handleDownloadImage(detail)}
               >

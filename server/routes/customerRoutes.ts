@@ -214,7 +214,7 @@ export async function loadCustomerProfilePayload(id: number) {
     payment_status: string;
   } & Record<string, unknown>>(
     `SELECT p.*, u.full_name as recorded_by_name,
-            r.receipt_number,
+            r.id as receipt_id, r.receipt_number,
             COALESCE(fg.id, bg.id) as group_id,
             COALESCE(fg.group_name, bg.group_name) as group_name,
             COALESCE(fg.group_code, bg.group_code) as group_code,
