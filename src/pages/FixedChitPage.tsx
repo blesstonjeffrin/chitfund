@@ -131,7 +131,7 @@ export function FixedChitPage() {
   const [groupForm, setGroupForm] = useState({
     seriesCode: 'A' as FixedSeriesCode,
     groupNumber: 1,
-    startDate: new Date().toISOString().slice(0, 10),
+    startDate: businessNow().date,
     enforceUniqueWithdrawalMonth: false,
   });
   const [groupSaving, setGroupSaving] = useState(false);
@@ -155,7 +155,7 @@ export function FixedChitPage() {
   // Disburse Payout Modal
   const [payoutModalOpen, setPayoutModalOpen] = useState(false);
   const [payoutMethod, setPayoutMethod] = useState<'BANK_TRANSFER' | 'UPI' | 'CASH' | 'CHEQUE' | 'OTHER'>('BANK_TRANSFER');
-  const [payoutDate, setPayoutDate] = useState(new Date().toISOString().slice(0, 10));
+  const [payoutDate, setPayoutDate] = useState(() => businessNow().date);
   const [payoutRef, setPayoutRef] = useState('');
   const [payoutSaving, setPayoutSaving] = useState(false);
   const [payoutError, setPayoutError] = useState<string | null>(null);

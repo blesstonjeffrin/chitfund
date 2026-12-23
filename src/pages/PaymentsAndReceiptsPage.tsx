@@ -117,7 +117,7 @@ export function PaymentsPage({ onViewReceipt }: { onViewReceipt?: (receiptId: nu
   const [amountRupees, setAmountRupees] = useState('');
   const [method, setMethod] = useState<'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CHEQUE' | 'OTHER'>('UPI');
   const [payStatus, setPayStatus] = useState<'COMPLETED' | 'PENDING_VERIFICATION'>('COMPLETED');
-  const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
+  const [payDate, setPayDate] = useState(() => businessNow().date);
   const [txRef, setTxRef] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -160,7 +160,7 @@ export function PaymentsPage({ onViewReceipt }: { onViewReceipt?: (receiptId: nu
     setAmountRupees(String(due.balance_paise / 100));
     setMethod('UPI');
     setPayStatus('COMPLETED');
-    setPayDate(new Date().toISOString().slice(0, 10));
+    setPayDate(businessNow().date);
     setTxRef('');
     setNotes('');
     setFormError(null);

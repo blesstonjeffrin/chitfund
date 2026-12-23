@@ -1,7 +1,7 @@
 import { CustomerMonthlyPayments, type ScheduledDue } from '@/components/CustomerMonthlyPayments';
 import { PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
 import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
-import { formatDateDDMMYYYY } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { formatDirectIndirectName, type IndirectCustomerEntry } from '@shared/indirectCustomers';
 import { extractAddressFromGasBillFile, extractIdNumberFromKycFile } from '@/lib/gasBillExtractor';
 import { compressDocumentToMaxBytes } from '@/lib/documentCompressor';
@@ -61,11 +61,8 @@ import {
   kycStatusBadge,
   type CustomerKycSummaryResponse,
 } from '@/components/kyc/CustomerKycSection';
-import {
-  downloadCsv,
-  downloadCustomerDetailsPdf,
-  type CustomerExportPayload,
-} from '@/lib/pdfGenerator';
+import { downloadCsv } from '@/lib/csvExport';
+import type { CustomerExportPayload } from '@/lib/pdfGenerator';
 import { formatINR } from '@shared/money';
 import { isDemoContactMobile } from '@shared/reminders';
 
@@ -256,7 +253,7 @@ const EMPTY_FORM = {
   state: '',
   pinCode: '',
   dateOfBirth: '',
-  registrationDate: new Date().toISOString().slice(0, 10),
+  registrationDate: businessNow().date,
   status: 'ACTIVE' as CustomerStatus,
   notes: '',
 };
@@ -510,7 +507,7 @@ export function CustomersPage({
       state: c.state || '',
       pinCode: c.pin_code || '',
       dateOfBirth: c.date_of_birth || '',
-      registrationDate: c.registration_date || new Date().toISOString().slice(0, 10),
+      registrationDate: c.registration_date || businessNow().date,
       status: c.status,
       notes: c.notes || '',
     });
@@ -730,9 +727,10 @@ export function CustomersPage({
     setExportingPdf(true);
     setError(null);
     try {
-      const exportData = await api.get<CustomerExportPayload>(
-        `/api/customers/${profile.customer.id}/export`,
-      );
+      const [exportData, { downloadCustomerDetailsPdf }] = await Promise.all([
+        api.get<CustomerExportPayload>(`/api/customers/${profile.customer.id}/export`),
+        import('@/lib/pdfGenerator'),
+      ]);
       downloadCustomerDetailsPdf(exportData);
     } catch (err) {
       setError(err instanceof Error ? err.message : tr('Failed to download customer report'));

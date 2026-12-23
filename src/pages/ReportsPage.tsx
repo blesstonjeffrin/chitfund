@@ -10,9 +10,9 @@ import {
   LoadingState,
   SelectField,
 } from '@/components/ui/Primitives';
-import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '@shared/businessDate';
 import { formatINR } from '@shared/money';
-import { downloadCsv, downloadReportPdf } from '@/lib/pdfGenerator';
+import { downloadCsv } from '@/lib/csvExport';
 
 const REPORT_TYPES = [
   { id: 'DAILY_COLLECTION', get label() { return tr("1. Daily Collection Report"); } },
@@ -142,16 +142,18 @@ export function ReportsPage() {
   const handleExportPdf = () => {
     if (!data) return;
     const title = REPORT_TYPES.find((r) => r.id === reportType)?.label || reportType;
-    downloadReportPdf({
-      title,
-      companyName: data.company?.company_name || 'ChitFlow Financial Services',
-      companyAddress: data.company?.address || '',
-      filterSummary: filterSummaryText || tr("All Records"),
-      columns: columns.map(prettyHeader),
-      rows: data.rows.map((r) => columns.map((c) => formatCell(c, r[c]))),
-      summaryItems,
-      filename: `${reportType}-${new Date().toISOString().slice(0, 10)}`,
-    });
+    void import('@/lib/pdfGenerator').then(({ downloadReportPdf }) =>
+      downloadReportPdf({
+        title,
+        companyName: data.company?.company_name || 'ChitFlow Financial Services',
+        companyAddress: data.company?.address || '',
+        filterSummary: filterSummaryText || tr("All Records"),
+        columns: columns.map(prettyHeader),
+        rows: data.rows.map((r) => columns.map((c) => formatCell(c, r[c]))),
+        summaryItems,
+        filename: `${reportType}-${businessNow().date}`,
+      }),
+    );
   };
 
   const handleExportCsv = () => {
@@ -159,7 +161,7 @@ export function ReportsPage() {
     downloadCsv(
       columns.map(prettyHeader),
       data.rows.map((r) => columns.map((c) => formatCell(c, r[c]))),
-      `${reportType}-${new Date().toISOString().slice(0, 10)}`,
+      `${reportType}-${businessNow().date}`,
     );
   };
 

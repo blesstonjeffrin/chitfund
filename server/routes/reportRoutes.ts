@@ -137,11 +137,18 @@ reportRouter.get('/', requireAuth, requirePermission('reports.view'), async (req
       `SELECT fc.membership_code, fc.series_code, fc.withdrawal_month, fc.registration_date,
               fc.payout_amount_paise, fc.total_payable_paise, fc.payout_status, fc.membership_status,
               c.customer_code, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, fg.group_name,
-              COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
-              COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as balance_paise
+              COALESCE(fd_agg.total_paid_paise, 0) as total_paid_paise,
+              COALESCE(fd_agg.balance_paise, 0) as balance_paise
        FROM fixed_customers fc
        JOIN customers c ON c.id = fc.customer_id
        JOIN fixed_groups fg ON fg.id = fc.group_id
+       LEFT JOIN (
+         SELECT fd.fixed_customer_id,
+                SUM(fd.amount_paid_paise) as total_paid_paise,
+                SUM(fd.installment_paise - fd.amount_paid_paise) as balance_paise
+         FROM fixed_dues fd
+         GROUP BY fd.fixed_customer_id
+       ) fd_agg ON fd_agg.fixed_customer_id = fc.id
        ${where}
        ORDER BY fc.id DESC`,
       params,

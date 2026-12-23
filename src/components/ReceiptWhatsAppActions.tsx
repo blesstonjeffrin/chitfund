@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { FileText, Loader2 } from 'lucide-react';
 import { buildPaymentReceiptWhatsAppLink } from '@shared/reminders';
 import { getInstallmentReceipt } from '@/lib/installmentReceipt';
-import { downloadReceiptPdf, type ReceiptPdfPayload } from '@/lib/pdfGenerator';
+import type { ReceiptPdfPayload } from '@/lib/pdfGenerator';
 import { t as tr } from '@/lib/language';
 
 /**
@@ -141,6 +141,7 @@ export function ReceiptWhatsAppActions({
         }
         payload = await getInstallmentReceipt(receiptId, { memberNumber, groupCode });
       }
+      const { downloadReceiptPdf } = await import('@/lib/pdfGenerator');
       downloadReceiptPdf(payload);
       onSuccess?.(`${tr('PDF receipt downloaded')}${payload.receiptNumber ? ` (${payload.receiptNumber}.pdf)` : ''}.`);
     } catch (err) {

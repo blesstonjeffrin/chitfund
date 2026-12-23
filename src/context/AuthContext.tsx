@@ -16,44 +16,6 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-const DEV_PREVIEW_ADMIN_USER: AuthUser = {
-  id: 0,
-  username: 'dev-preview',
-  fullName: 'Development Preview Admin',
-  email: 'preview@localhost.local',
-  roleId: 0,
-  roleName: 'SUPER_ADMIN',
-  roleDisplayName: import.meta.env.DEV ? 'Super Admin (Preview)' : 'Read-Only Sample Preview',
-  permissions: [
-    'customers.view',
-    'customers.manage',
-    'kyc.view',
-    'kyc.verify',
-    'fixed_chit.view',
-    'fixed_chit.manage',
-    'bid_chit.view',
-    'bid_chit.manage',
-    'bid_chit.auction',
-    'payments.view',
-    'payments.record',
-    'payments.verify',
-    'payments.reverse',
-    'payouts.manage',
-    'receipts.view',
-    'reports.view',
-    'reports.export',
-    'notifications.view',
-    'notifications.manage',
-    'users.manage',
-    'audit.view',
-    'settings.manage',
-  ],
-  isActive: true,
-  mustChangePassword: false,
-  lastLoginAt: null,
-  createdAt: '',
-};
-
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
@@ -61,11 +23,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isDevPreview, setIsDevPreview] = useState(false);
 
   const enterDevPreview = useCallback(() => {
-    setApiPreviewMode(true);
-    setIsDevPreview(true);
-    setUser(DEV_PREVIEW_ADMIN_USER);
-    setNeedsInitialSetup(false);
-    setLoading(false);
+    if (!import.meta.env.DEV) return;
+    void import('@/lib/devPreviewUser').then(({ DEV_PREVIEW_ADMIN_USER }) => {
+      setApiPreviewMode(true);
+      setIsDevPreview(true);
+      setUser(DEV_PREVIEW_ADMIN_USER);
+      setNeedsInitialSetup(false);
+      setLoading(false);
+    });
   }, []);
 
   const refreshSession = useCallback(async () => {

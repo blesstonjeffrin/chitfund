@@ -25,7 +25,6 @@ import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
 import { formatINR } from '@shared/money';
 import { getInstallmentReceipt } from '@/lib/installmentReceipt';
-import { downloadReceiptPdf } from '@/lib/pdfGenerator';
 
 export type NavRoute =
   | 'dashboard'
@@ -139,6 +138,7 @@ export function AppShell({
     setSearchTerm('');
     setSearchResults(null);
     try {
+      const { downloadReceiptPdf } = await import('@/lib/pdfGenerator');
       downloadReceiptPdf(await getInstallmentReceipt(receiptId, {}));
     } catch {
       if (customerId && onSelectCustomer) {

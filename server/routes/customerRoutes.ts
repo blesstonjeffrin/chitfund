@@ -23,6 +23,7 @@ import {
   saveUploadedCustomerDocumentInTx,
 } from '../services/kycService';
 import { findCustomersByMobile } from '../services/customerEnrollmentService';
+import { businessNow } from '../../shared/businessDate';
 import {
   KYC_MAX_FILE_SIZE_BYTES,
   KYC_MAX_INPUT_FILE_SIZE_BYTES,
@@ -658,7 +659,7 @@ customerRouter.post(
       state: body.state || '',
       pinCode: resolvedPin || undefined,
       dateOfBirth: body.dateOfBirth || '',
-      registrationDate: body.registrationDate || new Date().toISOString().slice(0, 10),
+      registrationDate: body.registrationDate || businessNow().date,
       status: 'ACTIVE',
       notes: body.notes || '',
       kycConsentGiven: true,

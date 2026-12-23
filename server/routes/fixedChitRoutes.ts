@@ -175,7 +175,7 @@ fixedChitRouter.get('/preview', requireAuth, requirePermission('fixed_chit.view'
   const rawMonth = req.query.withdrawalMonth;
   const withdrawalMonth =
     rawMonth === undefined || rawMonth === '' || rawMonth === 'null' ? null : Number(rawMonth);
-  const startDate = String(req.query.startDate || new Date().toISOString().slice(0, 10));
+  const startDate = String(req.query.startDate || businessNow().date);
 
   try {
     const scheduleDb = await loadScheduleFromDb();

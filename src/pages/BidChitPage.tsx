@@ -56,7 +56,6 @@ import {
 import { useAuth } from '@/context/AuthContext';
 import { formatINR } from '@shared/money';
 import { isDemoContactMobile } from '@shared/reminders';
-import { downloadReportPdf } from '@/lib/pdfGenerator';
 import { previewBid, type BidSchemeRow } from '@/lib/bidCalculator';
 
 const roundingLabel = { FLOOR: 'Round down', ROUND_HALF_UP: 'Nearest paise', CEIL: 'Round up' };
@@ -317,7 +316,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
     winnerReceivesDividend: true,
     allowDuplicateWinners: false,
     maxBidBps: 4500,
-    startDate: new Date().toISOString().slice(0, 10),
+    startDate: businessNow().date,
   });
   const [createSaving, setCreateSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
@@ -372,7 +371,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
 
   const [payoutMonth, setPayoutMonth] = useState<BidMonthRow | null>(null);
   const [payoutMemberId, setPayoutMemberId] = useState('');
-  const [payoutDate, setPayoutDate] = useState(new Date().toISOString().slice(0, 10));
+  const [payoutDate, setPayoutDate] = useState(() => businessNow().date);
   const [payoutMethod, setPayoutMethod] = useState<'BANK_TRANSFER' | 'UPI' | 'CASH' | 'CHEQUE' | 'OTHER'>('BANK_TRANSFER');
   const [payoutRef, setPayoutRef] = useState('');
   const [payoutSaving, setPayoutSaving] = useState(false);
@@ -752,31 +751,33 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
 
   const exportAuctionReport = (group: BidGroupRow, months: BidMonthRow[]) => {
     const finalized = months.filter((m) => m.status === 'FINALIZED');
-    downloadReportPdf({
-      title: `${tr('Auction Report')} — ${group.group_name}`,
-      companyName: 'ChitFlow Financial Services Pvt. Ltd.',
-      companyAddress: `${group.group_code} · ${group.scheme_name} · ${group.member_count} capacity`,
-      filterSummary: `Rounding: ${group.rounding_policy} | Commission: 3%`,
-      columns: [tr("Month"), tr("Date"), tr("Type"), tr("Winner"), tr("Applied Bid"), tr("Payout"), tr("Commission"), tr('Members'), 'Dividend/Member', tr("Installment")],
-      rows: finalized.map((m) => [
-        `M${m.month_number}`,
-        formatDateDDMMYYYY(m.auction_date || m.due_date),
-        m.is_reserved ? tr("Reserved") : group.bid_method === 'STANDARDIZED' ? tr("Standard") : tr("Auction"),
-        m.winner_customer_name || (m.is_reserved ? tr("Company Reserved") : tr("Pending Recipient")),
-        formatINR(m.applied_bid_paise),
-        formatINR(m.payout_paise),
-        formatINR(m.commission_paise),
-        String(m.finalized_member_count ?? group.member_count),
-        formatINR(m.individual_dividend_paise),
-        formatINR(m.installment_paise),
-      ]),
-      summaryItems: [
-        { label: tr("Finalized Months"), value: String(finalized.length) },
-        { label: tr("Total Commission"), value: formatINR(finalized.reduce((s, m) => s + m.commission_paise, 0)) },
-        { label: tr("Total Payouts"), value: formatINR(finalized.reduce((s, m) => s + m.payout_paise, 0)) },
-      ],
-      filename: `Auction-Report-${group.group_code}`,
-    });
+    void import('@/lib/pdfGenerator').then(({ downloadReportPdf }) =>
+      downloadReportPdf({
+        title: `${tr('Auction Report')} — ${group.group_name}`,
+        companyName: 'ChitFlow Financial Services Pvt. Ltd.',
+        companyAddress: `${group.group_code} · ${group.scheme_name} · ${group.member_count} capacity`,
+        filterSummary: `Rounding: ${group.rounding_policy} | Commission: 3%`,
+        columns: [tr("Month"), tr("Date"), tr("Type"), tr("Winner"), tr("Applied Bid"), tr("Payout"), tr("Commission"), tr('Members'), 'Dividend/Member', tr("Installment")],
+        rows: finalized.map((m) => [
+          `M${m.month_number}`,
+          formatDateDDMMYYYY(m.auction_date || m.due_date),
+          m.is_reserved ? tr("Reserved") : group.bid_method === 'STANDARDIZED' ? tr("Standard") : tr("Auction"),
+          m.winner_customer_name || (m.is_reserved ? tr("Company Reserved") : tr("Pending Recipient")),
+          formatINR(m.applied_bid_paise),
+          formatINR(m.payout_paise),
+          formatINR(m.commission_paise),
+          String(m.finalized_member_count ?? group.member_count),
+          formatINR(m.individual_dividend_paise),
+          formatINR(m.installment_paise),
+        ]),
+        summaryItems: [
+          { label: tr("Finalized Months"), value: String(finalized.length) },
+          { label: tr("Total Commission"), value: formatINR(finalized.reduce((s, m) => s + m.commission_paise, 0)) },
+          { label: tr("Total Payouts"), value: formatINR(finalized.reduce((s, m) => s + m.payout_paise, 0)) },
+        ],
+        filename: `Auction-Report-${group.group_code}`,
+      }),
+    );
   };
 
 
@@ -2209,7 +2210,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
                   winnerReceivesDividend: true,
                   allowDuplicateWinners: false,
                   maxBidBps: 4500,
-                  startDate: new Date().toISOString().slice(0, 10),
+                  startDate: businessNow().date,
                 });
                 setCreateOpen(true);
               }}
