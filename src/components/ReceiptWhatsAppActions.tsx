@@ -39,6 +39,74 @@ export interface ReceiptWhatsAppActionsProps {
   onSuccess?: (message: string) => void;
 }
 
+export interface WhatsAppShareButtonProps {
+  result:
+    | { ok: true; url: string; phone?: string; message?: string }
+    | { ok: false; error: string };
+  compact?: boolean;
+  disabled?: boolean;
+  title?: string;
+  onError?: (message: string) => void;
+  onSuccess?: (message: string) => void;
+  successNotice?: string;
+}
+
+/**
+ * Reusable WhatsApp click-to-chat icon button matching the design system.
+ * Uses native synchronous <a href> navigation when valid and surfaces clear
+ * errors when the customer's mobile number is missing or invalid.
+ */
+export function WhatsAppShareButton({
+  result,
+  compact = false,
+  disabled = false,
+  title,
+  onError,
+  onSuccess,
+  successNotice,
+}: WhatsAppShareButtonProps) {
+  const label = title || tr('Share Receipt via WhatsApp');
+  const waButtonClasses = `inline-flex items-center justify-center rounded-md border border-[#16A34A]/30 bg-[#25D366]/15 text-[#15803D] hover:bg-[#25D366] hover:text-white transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+    compact ? 'w-7 h-7' : 'w-8 h-8'
+  }`;
+
+  if (result.ok && !disabled) {
+    return (
+      <a
+        href={result.url}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={() => {
+          onSuccess?.(
+            successNotice ||
+              tr('WhatsApp opened. Please manually attach the downloaded receipt and send.'),
+          );
+        }}
+        title={label}
+        aria-label={label}
+        className={waButtonClasses}
+      >
+        <WhatsAppGlyph className="w-4 h-4" />
+      </a>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      onClick={() => {
+        if (!result.ok) onError?.(result.error);
+      }}
+      title={label}
+      aria-label={label}
+      className={waButtonClasses}
+    >
+      <WhatsAppGlyph className="w-4 h-4" />
+    </button>
+  );
+}
+
 /**
  * Displays two adjacent actions for any payment receipt record:
  * [ Download Receipt PDF ] [ WhatsApp Icon ]
@@ -95,9 +163,6 @@ export function ReceiptWhatsAppActions({
   });
 
   const hasReceipt = Boolean(receiptPayload || (receiptId && receiptId > 0));
-  const waButtonClasses = `inline-flex items-center justify-center rounded-md border border-[#16A34A]/30 bg-[#25D366]/15 text-[#15803D] hover:bg-[#25D366] hover:text-white transition-colors cursor-pointer shrink-0 ${
-    compact ? 'w-7 h-7' : 'w-8 h-8'
-  }`;
 
   return (
     <div className="inline-flex items-center gap-1.5 flex-nowrap shrink-0">
@@ -121,31 +186,13 @@ export function ReceiptWhatsAppActions({
         </button>
       )}
 
-      {wa.ok ? (
-        <a
-          href={wa.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => {
-            onSuccess?.(tr('WhatsApp opened. Please manually attach the downloaded PDF receipt and send.'));
-          }}
-          title={tr('Share Receipt via WhatsApp')}
-          aria-label={tr('Share Receipt via WhatsApp')}
-          className={waButtonClasses}
-        >
-          <WhatsAppGlyph className="w-4 h-4" />
-        </a>
-      ) : (
-        <button
-          type="button"
-          onClick={() => onError?.(wa.error)}
-          title={tr('Share Receipt via WhatsApp')}
-          aria-label={tr('Share Receipt via WhatsApp')}
-          className={waButtonClasses}
-        >
-          <WhatsAppGlyph className="w-4 h-4" />
-        </button>
-      )}
+      <WhatsAppShareButton
+        result={wa}
+        compact={compact}
+        onError={onError}
+        onSuccess={onSuccess}
+        successNotice={tr('WhatsApp opened. Please manually attach the downloaded PDF receipt and send.')}
+      />
     </div>
   );
 }

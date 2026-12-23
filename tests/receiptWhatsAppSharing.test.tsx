@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildMonthlyBillWhatsAppLink,
   buildPaymentReceiptWhatsAppLink,
   validateWhatsAppPhone,
   whatsappNumber,
@@ -273,8 +274,87 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
       />,
     );
     expect(customerMonthlyHtml).toContain('Download Receipt PDF');
+    expect(customerMonthlyHtml).toContain('Download Monthly Bill');
+    expect(customerMonthlyHtml).toContain('Share Monthly Receipt via WhatsApp');
     expect(customerMonthlyHtml).toContain('<a href="https://wa.me/919876505555?text=');
     expect(customerMonthlyHtml).toContain('Share Receipt via WhatsApp');
+
+    // Monthly bill WhatsApp link targets corresponding customer for multiple customers & validates missing/invalid phones
+    const waCustA = buildMonthlyBillWhatsAppLink({
+      customerName: 'Anitha ST',
+      customerMobile: '+91 98765 01111',
+      month: '2026-11',
+      totalPaise: 1_466_000,
+      paidPaise: 966_000,
+      remainingPaise: 500_000,
+      groupNames: ['B-11', 'A-12'],
+    });
+    const waCustB = buildMonthlyBillWhatsAppLink({
+      customerName: 'Selvi R',
+      customerMobile: '9876502222',
+      month: '2026-11',
+      totalPaise: 500_000,
+      paidPaise: 0,
+      remainingPaise: 500_000,
+      groupNames: ['A-12'],
+    });
+    expect(waCustA.ok).toBe(true);
+    expect(waCustB.ok).toBe(true);
+    if (waCustA.ok && waCustB.ok) {
+      expect(waCustA.url).toMatch(/^https:\/\/wa\.me\/919876501111\?text=/);
+      expect(waCustB.url).toMatch(/^https:\/\/wa\.me\/919876502222\?text=/);
+      expect(waCustA.message).toContain('November 2026');
+      expect(waCustA.message).toContain('₹14,660');
+      expect(waCustA.message).toContain('B-11, A-12');
+    }
+
+    expect(
+      buildMonthlyBillWhatsAppLink({
+        customerName: 'No Mobile',
+        customerMobile: '',
+        month: '2026-11',
+        totalPaise: 500_000,
+        paidPaise: 0,
+        remainingPaise: 500_000,
+      }),
+    ).toMatchObject({ ok: false });
+
+    expect(
+      buildMonthlyBillWhatsAppLink({
+        customerName: 'Bad Mobile',
+        customerMobile: '12345',
+        month: '2026-11',
+        totalPaise: 500_000,
+        paidPaise: 0,
+        remainingPaise: 500_000,
+      }),
+    ).toMatchObject({ ok: false });
+
+    const monthlyMissingPhoneHtml = renderToStaticMarkup(
+      <CustomerMonthlyPayments
+        customer={{ full_name: 'No Phone Customer', customer_code: 'CUS-0099', mobile: '' }}
+        memberships={[]}
+        payments={[]}
+        canDownload
+        schedule={[
+          {
+            chit_category: 'FIXED',
+            due_id: 92,
+            membership_id: 10,
+            membership_code: 'FXM-A-0010',
+            group_name: 'A1',
+            month_number: 2,
+            due_date: '2026-11-15',
+            installment_paise: 500_000,
+            amount_paid_paise: 0,
+            balance_paise: 500_000,
+          },
+        ]}
+      />,
+    );
+    expect(monthlyMissingPhoneHtml).toContain('Download Monthly Bill');
+    expect(monthlyMissingPhoneHtml).toContain('Share Monthly Receipt via WhatsApp');
+    expect(monthlyMissingPhoneHtml).not.toContain('https://wa.me/');
   });
 });
 

@@ -1,10 +1,11 @@
 import { Download } from 'lucide-react';
 import { Button, ErrorBanner } from './ui/Primitives';
-import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
+import { ReceiptWhatsAppActions, WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
 import { type BillDetails } from '@/lib/customerBill';
 import { downloadMonthlyCustomerBillImage } from '@/lib/billImageGenerator';
 import { useState } from 'react';
 import { businessNow, formatDateDDMMYYYY, shiftYearMonth } from '@shared/businessDate';
+import { buildMonthlyBillWhatsAppLink } from '@shared/reminders';
 import { formatINR } from '@shared/money';
 import { isTamil, t } from '@/lib/language';
 import { installmentStatus, PaymentLabel, PaymentStatusFilter, type PaymentFilter } from './PaymentStatusFilter';
@@ -48,6 +49,15 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
   const [actionError, setActionError] = useState<string | null>(null);
   const { rows, paid, remaining, total } = monthlyPayments(schedule, month);
   const visible = rows.filter(d => filter === 'ALL' || filter === d.status);
+  const monthlyWa = buildMonthlyBillWhatsAppLink({
+    customerName: details.customer.full_name,
+    customerMobile: details.customer.mobile,
+    month,
+    totalPaise: total,
+    paidPaise: paid,
+    remainingPaise: remaining,
+    groupNames: rows.map((d) => d.group_name),
+  });
   return <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
     <div className="flex items-center flex-wrap gap-3 justify-between p-4">
       <label className="flex flex-wrap items-center gap-3 font-semibold">{t('Payment month')}
@@ -58,9 +68,27 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
           </option>)}
         </select>
       </label>
-      {canDownload && <Button disabled={!rows.length} icon={<Download size={17}/>} onClick={() => {
-        void downloadMonthlyCustomerBillImage(details, schedule, month);
-      }}>{t('Download Monthly Bill')}</Button>}
+      {canDownload && (
+        <div className="inline-flex items-center gap-1.5 flex-nowrap shrink-0">
+          <Button
+            disabled={!rows.length}
+            icon={<Download size={17}/>}
+            onClick={() => {
+              void downloadMonthlyCustomerBillImage(details, schedule, month);
+            }}
+          >
+            {t('Download Monthly Bill')}
+          </Button>
+          <WhatsAppShareButton
+            result={monthlyWa}
+            disabled={!rows.length}
+            title={t('Share Monthly Receipt via WhatsApp')}
+            onError={(msg) => setActionError(msg)}
+            onSuccess={() => setActionError(null)}
+            successNotice={t('WhatsApp opened. Please manually attach the downloaded monthly receipt and send.')}
+          />
+        </div>
+      )}
       <PaymentStatusFilter value={filter} onChange={setFilter}/>
     </div>
     {actionError && <div className="px-4 pb-3"><ErrorBanner message={actionError} onRetry={() => setActionError(null)} /></div>}

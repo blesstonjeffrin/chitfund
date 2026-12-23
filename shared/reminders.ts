@@ -134,6 +134,86 @@ export function buildPaymentReceiptWhatsAppLink(
   };
 }
 
+export interface MonthlyBillWhatsAppParams {
+  customerName?: string | null;
+  customerMobile?: string | null;
+  month: string; // YYYY-MM
+  totalPaise: number;
+  paidPaise: number;
+  remainingPaise: number;
+  groupNames?: string[];
+}
+
+/**
+ * Builds an official https://wa.me/ click-to-chat link for a customer's
+ * Monthly Total Receipt / Bill PNG (reusing phone validation & normalization).
+ */
+export function buildMonthlyBillWhatsAppLink(
+  params: MonthlyBillWhatsAppParams,
+): PaymentReceiptWhatsAppResult {
+  if (!params.month || !/^\d{4}-\d{2}$/.test(params.month)) {
+    return {
+      ok: false,
+      error: 'Valid billing month is required for WhatsApp sharing.',
+      phone: '',
+      message: '',
+      url: '',
+    };
+  }
+  if (!Number.isFinite(params.totalPaise) || params.totalPaise <= 0) {
+    return {
+      ok: false,
+      error: 'No monthly installment records available to share via WhatsApp.',
+      phone: '',
+      message: '',
+      url: '',
+    };
+  }
+
+  const phoneCheck = validateWhatsAppPhone(params.customerMobile);
+  if (!phoneCheck.ok) {
+    return {
+      ok: false,
+      error: phoneCheck.error,
+      phone: '',
+      message: '',
+      url: '',
+    };
+  }
+
+  const [y, m] = params.month.split('-').map(Number);
+  const monthNames = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  const monthLabel = m >= 1 && m <= 12 ? `${monthNames[m - 1]} ${y}` : params.month;
+  const uniqueGroups = Array.from(new Set((params.groupNames || []).filter(Boolean)));
+  const totalFormatted = formatINR(params.totalPaise);
+  const paidFormatted = formatINR(Math.max(0, params.paidPaise));
+  const pendingFormatted = formatINR(Math.max(0, params.remainingPaise));
+
+  const lines = [
+    `Dear ${params.customerName?.trim() || 'Customer'},`,
+    '',
+    'Greetings from Alai Amman Chit Fund!',
+    '',
+    `Your monthly receipt for ${monthLabel} (Monthly Total: ${totalFormatted}) is ready.`,
+    `Paid: ${paidFormatted} | Balance Pending: ${pendingFormatted}${uniqueGroups.length ? ` | Chits: ${uniqueGroups.join(', ')}` : ''}`,
+    '',
+    'Please find your monthly receipt attached.',
+    '',
+    'Thank you for choosing Alai Amman Chit Fund.',
+  ];
+  const message = lines.join('\n');
+
+  return {
+    ok: true,
+    phone: phoneCheck.phone,
+    message,
+    url: `https://wa.me/${phoneCheck.phone}?text=${encodeURIComponent(message)}`,
+  };
+}
+
 export interface ReminderDue {
   customer_name: string; group_name: string; month_number: number;
   balance_paise: number; due_date: string; customer_mobile: string;

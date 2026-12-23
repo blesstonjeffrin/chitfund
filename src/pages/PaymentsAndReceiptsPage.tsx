@@ -33,7 +33,8 @@ import { useAuth } from '@/context/AuthContext';
 import { formatINR } from '@shared/money';
 import { type CustomerMonthSlotSummary, type HistoryRow } from '@/lib/pdfGenerator';
 import { buildReferenceBillFromReceiptPayload, downloadBillReceiptImage } from '@/lib/billImageGenerator';
-import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
+import { ReceiptWhatsAppActions, WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
+import { buildMonthlyBillWhatsAppLink } from '@shared/reminders';
 
 import { customerDues, dueKey, type OpenDueRow, type DueOption } from '@/lib/paymentDues';
 
@@ -695,7 +696,32 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
           { key: 'month', header: tr('Month'), render: d => d.month_number },
           { key: 'status', header: tr('Status'), render: () => statusBadge('UNPAID') },
           { key: 'balance', header: tr('This month'), render: d => <CurrencyText paise={d.balance_paise}/> },
-          { key: 'bill', header: tr('Bill'), render: d => <BillButton category={d.chit_category} dueId={d.due_id}/> },
+          {
+            key: 'bill',
+            header: tr('Bill'),
+            render: (d) => (
+              <div className="inline-flex items-center gap-1.5 flex-nowrap">
+                <BillButton category={d.chit_category} dueId={d.due_id} />
+                {hasPermission('receipts.view') && (
+                  <WhatsAppShareButton
+                    compact
+                    result={buildMonthlyBillWhatsAppLink({
+                      customerName: d.customer_name,
+                      customerMobile: d.customer_mobile,
+                      month: d.due_date.slice(0, 7),
+                      totalPaise: d.installment_paise,
+                      paidPaise: d.amount_paid_paise,
+                      remainingPaise: d.balance_paise,
+                      groupNames: [d.group_name],
+                    })}
+                    title={tr('Share Monthly Receipt via WhatsApp')}
+                    onError={(msg) => setError(msg)}
+                    onSuccess={() => setError(null)}
+                  />
+                )}
+              </div>
+            ),
+          },
         ]}
         emptyTitle={tr('No unpaid bills this month')}
       /> : <DataTable
