@@ -14,9 +14,72 @@ import { paymentRouter } from './routes/paymentRoutes';
 import { reportRouter } from './routes/reportRoutes';
 import { adminRouter } from './routes/adminRoutes';
 import { kycRouter } from './routes/kycRoutes';
-import { requireAuth } from './security/auth';
+import { isProductionRuntime, requireAuth } from './security/auth';
+
+const DEFAULT_PROD_ORIGINS = ['https://chitfund-sandy.vercel.app'];
+const DEFAULT_DEV_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+];
+
+export function normalizeOrigin(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '*' || trimmed.toLowerCase() === 'null') return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (isProductionRuntime() && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function getAllowedCorsOrigins(): string[] {
+  const allowed = new Set<string>(DEFAULT_PROD_ORIGINS);
+
+  const addHostAsHttps = (host?: string) => {
+    const clean = (host || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    if (!clean) return;
+    const normalized = normalizeOrigin(`https://${clean}`);
+    if (normalized) allowed.add(normalized);
+  };
+
+  addHostAsHttps(process.env.VERCEL_URL);
+  addHostAsHttps(process.env.VERCEL_BRANCH_URL);
+  addHostAsHttps(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+
+  for (const entry of (process.env.CORS_ALLOWED_ORIGINS || '').split(',')) {
+    const normalized = normalizeOrigin(entry);
+    if (normalized) allowed.add(normalized);
+  }
+
+  if (!isProductionRuntime()) {
+    for (const devOrigin of DEFAULT_DEV_ORIGINS) {
+      allowed.add(devOrigin);
+    }
+  }
+
+  return Array.from(allowed);
+}
+
+export function isOriginAllowed(origin: string, requestHost?: string): boolean {
+  const normalized = normalizeOrigin(origin);
+  if (!normalized) return false;
+  if (getAllowedCorsOrigins().includes(normalized)) return true;
+  if (!isProductionRuntime() && requestHost) {
+    const localOrigin = normalizeOrigin(`http://${requestHost}`);
+    if (localOrigin === normalized && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(localOrigin)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', 1);
 // Older databases can still contain the previous due status and reminder titles.
 app.set('json replacer', (key: string, value: unknown) => {
@@ -29,10 +92,58 @@ app.set('json replacer', (key: string, value: unknown) => {
   return value;
 });
 
+// Security response headers across all Express-served endpoints and pages
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  const connectSrc = isProductionRuntime() ? "'self'" : "'self' ws: wss:";
+  res.setHeader(
+    'Content-Security-Policy',
+    [
+      "default-src 'self'",
+      "script-src 'self'",
+      "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+      "font-src 'self' data: https://fonts.gstatic.com",
+      "img-src 'self' data: blob:",
+      `connect-src ${connectSrc}`,
+      "worker-src 'self' blob:",
+      "frame-src 'self' blob:",
+      "object-src 'self' blob:",
+      "frame-ancestors 'self'",
+      "base-uri 'self'",
+      "form-action 'self'",
+    ].join('; '),
+  );
+  next();
+});
+
+// Reject unapproved cross-origin requests cleanly while preserving strict allowlisted CORS
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  const reqOrigin = req.headers.origin;
+  if (reqOrigin !== undefined) {
+    if (!isOriginAllowed(reqOrigin, req.get('host'))) {
+      res.status(403).json({ error: 'CORS origin not allowed.' });
+      return;
+    }
+  }
+  next();
+});
+
 app.use(
   cors({
-    origin: true,
+    origin(requestOrigin, callback) {
+      if (!requestOrigin) {
+        callback(null, true);
+        return;
+      }
+      callback(null, isOriginAllowed(requestOrigin));
+    },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   }),
 );
 app.use(express.json({ limit: '2mb' }));

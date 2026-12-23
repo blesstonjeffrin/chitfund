@@ -14,8 +14,41 @@ import {
   verifyPassword,
   type AuthenticatedRequest,
 } from '../security/auth';
+import { createPgRateLimiter } from '../security/rateLimiter';
 
 export const authRouter = Router();
+
+const setupRateLimiter = createPgRateLimiter([
+  { namespace: 'auth_setup_ip', windowSeconds: 900, maxRequests: 10 },
+]);
+
+const loginRateLimiter = createPgRateLimiter([
+  {
+    namespace: 'auth_login_id',
+    windowSeconds: 900,
+    maxRequests: 15,
+    keyParts: (req) => [typeof req.body?.identifier === 'string' ? req.body.identifier : ''],
+  },
+  { namespace: 'auth_login_ip', windowSeconds: 900, maxRequests: 40 },
+]);
+
+const passwordChangeRateLimiter = createPgRateLimiter([
+  {
+    namespace: 'auth_change_pw',
+    windowSeconds: 900,
+    maxRequests: 10,
+    keyParts: (req) => [(req as AuthenticatedRequest).user?.id],
+  },
+]);
+
+const passwordResetRateLimiter = createPgRateLimiter([
+  {
+    namespace: 'auth_reset_pw',
+    windowSeconds: 900,
+    maxRequests: 10,
+    keyParts: (req) => [(req as AuthenticatedRequest).user?.id],
+  },
+]);
 
 const setupSchema = z.object({
   superAdmin: z.object({
@@ -44,7 +77,7 @@ authRouter.get('/status', async (_req, res) => {
   res.json({ needsInitialSetup: (row?.cnt ?? 0) === 0 });
 });
 
-authRouter.post('/setup', async (req, res) => {
+authRouter.post('/setup', setupRateLimiter, async (req, res) => {
   const parsed = setupSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid setup details', issues: parsed.error.issues });
@@ -139,7 +172,7 @@ authRouter.post('/setup', async (req, res) => {
   res.status(201).json({ user: setupResult.user });
 });
 
-authRouter.post('/login', async (req, res) => {
+authRouter.post('/login', loginRateLimiter, async (req, res) => {
   const parsed = loginSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Username/email and password are required.' });
@@ -200,7 +233,7 @@ authRouter.get('/me', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json({ user: req.user });
 });
 
-authRouter.post('/change-password', requireAuth, async (req: AuthenticatedRequest, res) => {
+authRouter.post('/change-password', requireAuth, passwordChangeRateLimiter, async (req: AuthenticatedRequest, res) => {
   const schema = z.object({
     currentPassword: z.string().min(1),
     newPassword: z.string().min(8).max(128),
@@ -244,6 +277,7 @@ authRouter.post(
   '/reset-user-password',
   requireAuth,
   requirePermission('users.manage'),
+  passwordResetRateLimiter,
   async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
       userId: z.number().int().positive(),

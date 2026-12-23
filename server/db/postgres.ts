@@ -1,5 +1,7 @@
+import tls from 'node:tls';
 import { Pool, types, type PoolClient, type QueryResultRow } from 'pg';
 import { EXPECTED_SUPABASE_PROJECT_REF } from './supabaseClient';
+import { SUPABASE_ROOT_2021_CA_PEM } from './supabaseCa';
 
 if (typeof window !== 'undefined') {
   throw new Error('server/db/postgres.ts must never be imported in browser/frontend code.');
@@ -146,6 +148,25 @@ export function getPgTargetInfo(): {
   };
 }
 
+export function getPgSslOptions(parsed: URL): false | { rejectUnauthorized: true; ca: string[] } {
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = host === 'localhost' || host === '127.0.0.1';
+  if (isLocal) {
+    return false;
+  }
+
+  const caBundle: string[] = [...tls.rootCertificates, SUPABASE_ROOT_2021_CA_PEM];
+  const extraCa = process.env.PG_SSL_CA_PEM?.trim();
+  if (extraCa) {
+    caBundle.push(extraCa.replace(/\\n/g, '\n'));
+  }
+
+  return {
+    rejectUnauthorized: true,
+    ca: caBundle,
+  };
+}
+
 export function getPgPool(): Pool {
   const { rawUrl, parsed, mode } = resolveActiveDatabaseUrl();
   const activeKey = `${mode}:${rawUrl}`;
@@ -157,9 +178,6 @@ export function getPgPool(): Pool {
     initPromise = null;
   }
 
-  const host = parsed.hostname.toLowerCase();
-  const isLocal = host === 'localhost' || host === '127.0.0.1';
-
   cachedPool = new Pool({
     connectionString: rawUrl,
     max: mode === 'test' ? 6 : process.env.VERCEL ? 5 : 10,
@@ -167,7 +185,7 @@ export function getPgPool(): Pool {
     connectionTimeoutMillis: 10_000,
     statement_timeout: 30_000,
     query_timeout: 30_000,
-    ssl: isLocal ? false : { rejectUnauthorized: false },
+    ssl: getPgSslOptions(parsed),
   });
   cachedPoolKey = activeKey;
 
@@ -332,6 +350,18 @@ export async function ensurePgInitialized(): Promise<void> {
           UPDATE company_settings
           SET kyc_max_file_size_bytes = 2097152
           WHERE kyc_max_file_size_bytes > 2097152;
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END;
+
+        BEGIN
+          CREATE TABLE IF NOT EXISTS api_rate_limits (
+            rate_key TEXT PRIMARY KEY,
+            hits INTEGER NOT NULL DEFAULT 1,
+            window_start TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            reset_at TIMESTAMPTZ NOT NULL
+          );
+          ALTER TABLE api_rate_limits ENABLE ROW LEVEL SECURITY;
+          REVOKE ALL ON TABLE api_rate_limits FROM PUBLIC, anon, authenticated;
         EXCEPTION WHEN OTHERS THEN NULL;
         END;
       END $$;

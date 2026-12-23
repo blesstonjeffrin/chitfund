@@ -8,6 +8,7 @@ import {
   requirePermission,
   type AuthenticatedRequest,
 } from '../security/auth';
+import { createPgRateLimiter } from '../security/rateLimiter';
 import {
   createSignedDocumentToken,
   deletePrivateKycFile,
@@ -472,10 +473,20 @@ kycRouter.post(
   },
 );
 
+const kycFileAccessRateLimiter = createPgRateLimiter([
+  {
+    namespace: 'kyc_file_stream',
+    windowSeconds: 300,
+    maxRequests: 60,
+    keyParts: (req) => [(req as AuthenticatedRequest).user?.id],
+  },
+]);
+
 kycRouter.get(
   '/documents/:documentId/file',
   requireAuth,
   requirePermission('kyc.view'),
+  kycFileAccessRateLimiter,
   async (req: AuthenticatedRequest, res) => {
     const documentId = Number(req.params.documentId);
     const token = String(req.query.token || '');
@@ -513,7 +524,10 @@ kycRouter.get(
       res.setHeader('Content-Length', String(buffer.length));
       res.setHeader('Content-Disposition', `inline; filename="${doc.file_name}"`);
       res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+      res.setHeader('Content-Security-Policy', "frame-ancestors 'self'");
       res.send(buffer);
     } catch (err) {
       res.status(403).json({ error: err instanceof Error ? err.message : 'Unauthorized document access' });

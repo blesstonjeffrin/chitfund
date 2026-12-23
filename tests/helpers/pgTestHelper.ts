@@ -27,6 +27,7 @@ export async function resetSyntheticTestData(): Promise<void> {
   await ensurePgInitialized();
   await pgExecute(`
     TRUNCATE TABLE
+      api_rate_limits,
       enrollment_idempotency_keys,
       audit_logs,
       notifications,

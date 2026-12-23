@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { parseJsonValue, pgExecute, pgQuery, pgQueryOne, runPgTransaction, toJsonString } from '../db/postgres';
-import { formatDateDDMMYYYY } from '../../shared/businessDate';
+import { businessNow, formatDateDDMMYYYY } from '../../shared/businessDate';
 import {
   hashPassword,
   recordAuditLog,
@@ -37,7 +37,7 @@ adminRouter.post(
   requireAuth,
   requirePermission('notifications.manage'),
   async (req: AuthenticatedRequest, res) => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = businessNow().date;
     const created = await runPgTransaction(async (client) => {
       const overdueFixed = await pgQuery<{
         id: number;
@@ -99,7 +99,12 @@ adminRouter.patch(
   requireAuth,
   requirePermission('notifications.view'),
   async (req, res) => {
-    const id = Number(req.params.id);
+    const rawId = String(req.params.id ?? '').trim();
+    const id = Number(rawId);
+    if (!/^\d+$/.test(rawId) || !Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid notification ID.' });
+      return;
+    }
     await pgExecute('UPDATE notifications SET is_read = TRUE WHERE id = $1', [id]);
     res.json({ ok: true });
   },

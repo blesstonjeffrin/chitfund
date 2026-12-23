@@ -25,3 +25,5 @@ supabase/.branches/
 
 .vercel
 .env*
+
+test-results.log
