@@ -22,6 +22,16 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
 
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const isRead = method === 'GET' || method === 'HEAD';
+    throw new ApiError(
+      isRead
+        ? 'You are offline. Reconnect to continue using live account information.'
+        : 'You are offline. Financial and account changes cannot be performed while offline.',
+      0,
+    );
+  }
+
   if (previewModeActive && !import.meta.env.DEV) throw new ApiError('Sign in to continue.', 403);
 
   const devHeaders: Record<string, string> =

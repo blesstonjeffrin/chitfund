@@ -1,12 +1,15 @@
 import { t as tr } from '@/lib/language';
 import React, { useState } from 'react';
-import { LayoutDashboard, Lock, ShieldCheck, UserPlus } from 'lucide-react';
+import { CheckCircle2, Download, LayoutDashboard, Lock, ShieldCheck, Smartphone, UserPlus } from 'lucide-react';
 import { Button, Card, ErrorBanner, InputField } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
+import { usePwaInstall } from '@/lib/pwa';
 
 export function AuthPage() {
   const { needsInitialSetup, login, refreshSession, enterDevPreview } = useAuth();
+  const { canInstall, isInstalled, isIos, triggerInstall } = usePwaInstall();
+  const [installingPwa, setInstallingPwa] = useState(false);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -238,6 +241,72 @@ export function AuthPage() {
             </form>
           </Card>
         )}
+
+          {/* PWA Install section — strictly bottom of Admin Login page only */}
+          <div className="mt-5 bg-white border border-[#E2E8F0] rounded-lg px-4 py-3.5 shadow-card">
+            {isInstalled ? (
+              <div className="flex items-center justify-center gap-2 text-xs text-[#106344] font-medium">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-[#16865C]" />
+                <span>{tr('Alai Amman Chit Fund is installed on this device.')}</span>
+              </div>
+            ) : canInstall ? (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#182230] flex items-center gap-1.5">
+                    <Smartphone className="w-3.5 h-3.5 text-[#14243A] shrink-0" />
+                    <span>{tr('Install Alai Amman Chit Fund')}</span>
+                  </div>
+                  <p className="text-[11px] text-[#758195] mt-0.5">
+                    {tr('Install the app for quick and convenient access from your device.')}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={installingPwa}
+                  icon={<Download className="w-3.5 h-3.5" />}
+                  className="shrink-0 w-full sm:w-auto"
+                  onClick={async () => {
+                    setInstallingPwa(true);
+                    try {
+                      await triggerInstall();
+                    } finally {
+                      setInstallingPwa(false);
+                    }
+                  }}
+                >
+                  {tr('Install App')}
+                </Button>
+              </div>
+            ) : isIos ? (
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold text-[#182230] flex items-center gap-1.5">
+                  <Smartphone className="w-3.5 h-3.5 text-[#14243A] shrink-0" />
+                  <span>{tr('Install Alai Amman Chit Fund')}</span>
+                </div>
+                <p className="text-[11px] text-[#758195]">
+                  {tr('Install the app for quick and convenient access from your device.')}
+                </p>
+                <ol className="text-[11px] text-[#475569] list-decimal list-inside space-y-0.5 pt-0.5">
+                  <li>{tr('Open the website in Safari.')}</li>
+                  <li>{tr('Tap Share.')}</li>
+                  <li>{tr('Select Add to Home Screen.')}</li>
+                  <li>{tr('Confirm Add.')}</li>
+                </ol>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 text-[11px] text-[#758195]">
+                <Smartphone className="w-3.5 h-3.5 text-[#14243A] shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-semibold text-[#182230]">{tr('Install Alai Amman Chit Fund')}: </span>
+                  <span>
+                    {tr('Open this page in Chrome or Edge (or tap your browser menu → Add to Home screen) to install on your device.')}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
 
         </div>
       </div>
