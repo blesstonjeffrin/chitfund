@@ -5,7 +5,7 @@ import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { AppShell, type NavRoute } from '@/components/layout/AppShell';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { PwaUpdatePrompt } from '@/components/PwaUpdatePrompt';
-import { LoadingState } from '@/components/ui/Primitives';
+import { ErrorBanner, LoadingState } from '@/components/ui/Primitives';
 import { AuthPage, ChangePasswordGate } from '@/pages/AuthPage';
 import {
   buildAppPath,
@@ -21,6 +21,55 @@ const FixedChitPage = lazy(() => import('@/pages/FixedChitPage').then((m) => ({ 
 const BidChitPage = lazy(() => import('@/pages/BidChitPage').then((m) => ({ default: m.BidChitPage })));
 const UsersPage = lazy(() => import('@/pages/AdminPages').then((m) => ({ default: m.UsersPage })));
 const SettingsPage = lazy(() => import('@/pages/AdminPages').then((m) => ({ default: m.SettingsPage })));
+
+class ModuleErrorBoundary extends React.Component<
+  { resetKey: string; onReturnDashboard: () => void; children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { resetKey: string; onReturnDashboard: () => void; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : tr('An unexpected error occurred while loading this page.'),
+    };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="space-y-4">
+          <ErrorBanner
+            message={this.state.message || tr('Unable to display this module right now.')}
+            onRetry={() => this.setState({ hasError: false, message: '' })}
+          />
+          <div>
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ hasError: false, message: '' });
+                this.props.onReturnDashboard();
+              }}
+              className="px-3 py-1.5 rounded-lg bg-[#14243A] text-white text-xs font-semibold hover:bg-[#244A73] cursor-pointer"
+            >
+              {tr('Back to Dashboard')}
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function readBrowserLocation(): AppLocation {
   if (typeof window === 'undefined') {
@@ -106,52 +155,57 @@ function MainApp() {
         updateLocation({ route: 'customers', fixedSeriesParam: null, bidSchemeParam: null });
       }}
     >
-      <Suspense fallback={<LoadingState label={tr("Loading module...")} />}>
-        {appLoc.route === 'dashboard' && (
-          <DashboardPage
-            onNavigate={navigate}
-            onOpenCustomerKyc={(customerId) => {
-              setSelectedCustomerId(customerId);
-              setCustomerInitialTab('kyc');
-              updateLocation({ route: 'customers', fixedSeriesParam: null, bidSchemeParam: null });
-            }}
-            onDemoStateChange={setHasDemoData}
-          />
-        )}
-        {appLoc.route === 'customers' && (
-          <CustomersPage
-            initialCustomerId={selectedCustomerId}
-            initialTab={customerInitialTab}
-            onClearInitialCustomer={() => {
-              setSelectedCustomerId(null);
-              setCustomerInitialTab('overview');
-            }}
-            onNavigateToFixed={() => navigate('fixed-chit')}
-            onNavigateToBid={() => navigate('bid-chit')}
-          />
-        )}
-        {appLoc.route === 'fixed-chit' && (
-          <FixedChitPage
-            selectedSeriesParam={appLoc.fixedSeriesParam}
-            onSelectSeries={(seriesCode) =>
-              updateLocation({ route: 'fixed-chit', fixedSeriesParam: seriesCode, bidSchemeParam: null })
-            }
-            onBackToOverview={() => navigate('fixed-chit')}
-          />
-        )}
-        {appLoc.route === 'bid-chit' && (
-          <BidChitPage
-            defaultFocus="groups"
-            selectedSchemeParam={appLoc.bidSchemeParam}
-            onSelectScheme={(schemeId) =>
-              updateLocation({ route: 'bid-chit', fixedSeriesParam: null, bidSchemeParam: String(schemeId) })
-            }
-            onBackToOverview={() => navigate('bid-chit')}
-          />
-        )}
-        {appLoc.route === 'users' && <UsersPage />}
-        {appLoc.route === 'settings' && <SettingsPage onDemoStateChange={setHasDemoData} />}
-      </Suspense>
+      <ModuleErrorBoundary
+        resetKey={buildAppPath(appLoc)}
+        onReturnDashboard={() => navigate('dashboard')}
+      >
+        <Suspense fallback={<LoadingState label={tr("Loading module...")} />}>
+          {appLoc.route === 'dashboard' && (
+            <DashboardPage
+              onNavigate={navigate}
+              onOpenCustomerKyc={(customerId) => {
+                setSelectedCustomerId(customerId);
+                setCustomerInitialTab('kyc');
+                updateLocation({ route: 'customers', fixedSeriesParam: null, bidSchemeParam: null });
+              }}
+              onDemoStateChange={setHasDemoData}
+            />
+          )}
+          {appLoc.route === 'customers' && (
+            <CustomersPage
+              initialCustomerId={selectedCustomerId}
+              initialTab={customerInitialTab}
+              onClearInitialCustomer={() => {
+                setSelectedCustomerId(null);
+                setCustomerInitialTab('overview');
+              }}
+              onNavigateToFixed={() => navigate('fixed-chit')}
+              onNavigateToBid={() => navigate('bid-chit')}
+            />
+          )}
+          {appLoc.route === 'fixed-chit' && (
+            <FixedChitPage
+              selectedSeriesParam={appLoc.fixedSeriesParam}
+              onSelectSeries={(seriesCode) =>
+                updateLocation({ route: 'fixed-chit', fixedSeriesParam: seriesCode, bidSchemeParam: null })
+              }
+              onBackToOverview={() => navigate('fixed-chit')}
+            />
+          )}
+          {appLoc.route === 'bid-chit' && (
+            <BidChitPage
+              defaultFocus="groups"
+              selectedSchemeParam={appLoc.bidSchemeParam}
+              onSelectScheme={(schemeId) =>
+                updateLocation({ route: 'bid-chit', fixedSeriesParam: null, bidSchemeParam: String(schemeId) })
+              }
+              onBackToOverview={() => navigate('bid-chit')}
+            />
+          )}
+          {appLoc.route === 'users' && <UsersPage />}
+          {appLoc.route === 'settings' && <SettingsPage onDemoStateChange={setHasDemoData} />}
+        </Suspense>
+      </ModuleErrorBoundary>
     </AppShell>
   );
 }

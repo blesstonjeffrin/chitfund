@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BID_SCHEMES_DATA } from '../shared/bidChitData';
 import type { FixedSeriesCode } from '../shared/types';
 import {
@@ -11,12 +11,19 @@ import {
   parseBidSchemeParam,
 } from '../src/lib/routing';
 import {
+  FixedChitPage,
   FixedSeriesCards,
   FixedSeriesGroupList,
   type FixedGroupSummaryRow,
   type FixedSeriesSummaryRow,
 } from '../src/pages/FixedChitPage';
-import { BidSchemeGroups } from '../src/pages/BidChitPage';
+import { BidChitPage, BidSchemeGroups } from '../src/pages/BidChitPage';
+
+vi.mock('../src/context/AuthContext', () => ({
+  useAuth: () => ({
+    hasPermission: () => true,
+  }),
+}));
 
 const FIXED_SPECS: Array<{ code: FixedSeriesCode; label: string; chitValuePaise: number; multiplier: number }> = [
   { code: 'A', label: 'Series A (₹1 Lakh)', chitValuePaise: 10_000_000, multiplier: 1 },
@@ -258,8 +265,8 @@ describe('Bid Chit overview vs dedicated Scheme Group List views', () => {
     },
   );
 
-  it('shows empty state cleanly when a scheme has zero groups', () => {
-    const html = renderToStaticMarkup(
+  it('shows empty state cleanly when a scheme has zero groups or when no schemes exist', () => {
+    const emptyGroupsHtml = renderToStaticMarkup(
       <BidSchemeGroups
         schemes={bidSchemes}
         groups={[]}
@@ -268,17 +275,68 @@ describe('Bid Chit overview vs dedicated Scheme Group List views', () => {
         openGroup={() => {}}
       />,
     );
-    expect(html).toContain('No Bid Chit groups created');
+    expect(emptyGroupsHtml).toContain('No Bid Chit groups created');
+
+    const emptySchemesHtml = renderToStaticMarkup(
+      <BidSchemeGroups
+        schemes={[]}
+        groups={[]}
+        selectedId={null}
+        select={() => {}}
+        openGroup={() => {}}
+      />,
+    );
+    expect(emptySchemesHtml).toContain('No Bid Chit schemes configured yet.');
+  });
+
+  it('mounts BidChitPage and FixedChitPage initial loading views cleanly without throwing', () => {
+    const bidHtml = renderToStaticMarkup(<BidChitPage defaultFocus="groups" />);
+    expect(bidHtml).toContain('Loading Bid Chit schemes and groups...');
+
+    const bidSeriesHtml = renderToStaticMarkup(
+      <BidChitPage defaultFocus="groups" selectedSchemeParam="2" />,
+    );
+    expect(bidSeriesHtml).toContain('Loading Bid Chit schemes and groups...');
+
+    const bidInvalidHtml = renderToStaticMarkup(
+      <BidChitPage defaultFocus="groups" selectedSchemeParam="invalid-scheme" />,
+    );
+    expect(bidInvalidHtml).toContain('Loading Bid Chit schemes and groups...');
+
+    const fixedHtml = renderToStaticMarkup(<FixedChitPage selectedSeriesParam="A" />);
+    expect(fixedHtml).toContain('Loading Fixed Chit schedules...');
   });
 });
 
-describe('App History API, SPA rewrites, and PWA isolation invariants', () => {
+describe('App History API, Rules-of-Hooks, Error Boundary, SPA rewrites, and PWA isolation invariants', () => {
   const root = process.cwd();
 
-  it('wires History pushState and popstate listener in App.tsx with invalid route fallbacks in pages', () => {
+  it('enforces React Rules of Hooks (zero hooks after early returns) in BidChitPage and FixedChitPage', () => {
+    const hookRegex = /\b(?:useState|useEffect|useCallback|useMemo|useRef|useContext)\s*\(/;
+
+    for (const relPath of ['src/pages/BidChitPage.tsx', 'src/pages/FixedChitPage.tsx']) {
+      const src = fs.readFileSync(path.join(root, relPath), 'utf8');
+      const fnName = relPath.includes('BidChitPage') ? 'export function BidChitPage(' : 'export function FixedChitPage(';
+      const fnStart = src.indexOf(fnName);
+      expect(fnStart).toBeGreaterThan(-1);
+
+      const loadingReturnIdx = src.indexOf('if (loading) return', fnStart);
+      expect(loadingReturnIdx).toBeGreaterThan(fnStart);
+
+      const nextExportIdx = src.indexOf('\nexport ', loadingReturnIdx);
+      const afterLoadingReturn = nextExportIdx > -1 ? src.slice(loadingReturnIdx, nextExportIdx) : src.slice(loadingReturnIdx);
+
+      expect(hookRegex.test(afterLoadingReturn)).toBe(false);
+    }
+  });
+
+  it('wires History pushState, popstate listener, and ModuleErrorBoundary in App.tsx with invalid/error fallbacks', () => {
     const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
     expect(appSrc).toContain("addEventListener('popstate'");
     expect(appSrc).toContain('window.history.pushState');
+    expect(appSrc).toContain('class ModuleErrorBoundary');
+    expect(appSrc).toContain('getDerivedStateFromError');
+    expect(appSrc).toContain('Back to Dashboard');
 
     const fixedSrc = fs.readFileSync(path.join(root, 'src/pages/FixedChitPage.tsx'), 'utf8');
     expect(fixedSrc).toContain('Series not found');
@@ -287,6 +345,7 @@ describe('App History API, SPA rewrites, and PWA isolation invariants', () => {
     const bidSrc = fs.readFileSync(path.join(root, 'src/pages/BidChitPage.tsx'), 'utf8');
     expect(bidSrc).toContain('Scheme not found');
     expect(bidSrc).toContain('Back to Bid Chit');
+    expect(bidSrc).toContain('onRetry={loadAll}');
   });
 
   it('preserves Vercel SPA rewrite and Workbox NetworkOnly /api/* safeguards', () => {

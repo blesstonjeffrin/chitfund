@@ -562,6 +562,11 @@ export function BidChitPage({
     [schemes, resolvedSchemeId],
   );
 
+  const activeSchemeGroups = useMemo(
+    () => (activeSchemeObj ? groups.filter((g) => g.scheme_id === activeSchemeObj.id) : []),
+    [groups, activeSchemeObj],
+  );
+
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
@@ -2244,11 +2249,6 @@ export function BidChitPage({
     );
   }
 
-  const activeSchemeGroups = useMemo(
-    () => (activeSchemeObj ? groups.filter((g) => g.scheme_id === activeSchemeObj.id) : []),
-    [groups, activeSchemeObj],
-  );
-
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2575,9 +2575,11 @@ export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup
   select: (id: number | null) => void;
   openGroup: (id: number) => void;
 }) {
-  const selected = schemes.find(s => s.id === selectedId);
+  const safeSchemes = Array.isArray(schemes) ? schemes : [];
+  const safeGroups = Array.isArray(groups) ? groups : [];
+  const selected = safeSchemes.find(s => s.id === selectedId);
   if (selected) {
-    const matching = groups.filter(g => g.scheme_id === selected.id).sort((a, b) => a.id - b.id);
+    const matching = safeGroups.filter(g => g.scheme_id === selected.id).sort((a, b) => a.id - b.id);
     return (
       <Card title={formatINR(selected.chit_value_paise) + ' · ' + tr('Bid Chit Groups')} noPadding>
         {matching.length === 0 ? (
@@ -2604,10 +2606,18 @@ export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup
     );
   }
 
+  if (safeSchemes.length === 0) {
+    return (
+      <Card title={tr('Bid Chit')}>
+        <p className="text-sm text-slate-600">{tr('No Bid Chit schemes configured yet.')}</p>
+      </Card>
+    );
+  }
+
   return (
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-      {schemes.map(s => {
-        const count = groups.filter(g => g.scheme_id === s.id).length;
+      {safeSchemes.map(s => {
+        const count = safeGroups.filter(g => g.scheme_id === s.id).length;
         return (
           <button key={s.id} type="button"
             onClick={() => select(s.id)}
