@@ -1,6 +1,7 @@
 import { bidMemberPaymentStatus } from '@shared/bidMemberPayment';
 import { PaymentStatusFilter, type PaymentFilter, matchesPaymentStatus, PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
 import { t as tr } from '@/lib/language';
+import { parseBidSchemeParam } from '@/lib/routing';
 import { AuctionCalendar } from '@/components/AuctionCalendar';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -264,10 +265,51 @@ function bidMonthStatusBadge(status: BidMonthDisplayStatus) {
   }
 }
 
-export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'groups' | 'auctions' }) {
+export interface BidChitPageProps {
+  defaultFocus?: 'groups' | 'auctions';
+  selectedSchemeParam?: string | null;
+  onSelectScheme?: (schemeId: number) => void;
+  onBackToOverview?: () => void;
+}
+
+export function BidChitPage({
+  defaultFocus = 'groups',
+  selectedSchemeParam,
+  onSelectScheme,
+  onBackToOverview,
+}: BidChitPageProps) {
   const { hasPermission } = useAuth();
   const [tab, setTab] = useState(defaultFocus);
-  const [selectedSchemeId, setSelectedSchemeId] = useState<number | null>(null);
+  const [internalSchemeParam, setInternalSchemeParam] = useState<string | null>(null);
+  const activeSchemeParam = selectedSchemeParam !== undefined ? selectedSchemeParam : internalSchemeParam;
+  const resolvedSchemeId = useMemo(() => parseBidSchemeParam(activeSchemeParam), [activeSchemeParam]);
+
+  const selectScheme = useCallback(
+    (schemeId: number) => {
+      if (onSelectScheme) {
+        onSelectScheme(schemeId);
+      } else {
+        setInternalSchemeParam(String(schemeId));
+      }
+    },
+    [onSelectScheme],
+  );
+
+  const goToSchemeOverview = useCallback(() => {
+    setSelectedGroupId(null);
+    setSelectedMonthNumber(null);
+    setGroupDetail(null);
+    setSelectedMemberId(null);
+    setMemberDetail(null);
+    setBidMemberSearch('');
+    setBidMemberStatusFilter('ALL');
+    setTab('groups');
+    if (onBackToOverview) {
+      onBackToOverview();
+    } else {
+      setInternalSchemeParam(null);
+    }
+  }, [onBackToOverview]);
   const [schemes, setSchemes] = useState<BidSchemeRow[]>([]);
   const [stdSchedule, setStdSchedule] = useState<BidStdRow[]>([]);
   const [nextGroupName, setNextGroupName] = useState('');
@@ -502,6 +544,24 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
     setFinalizeMsg(null);
   };
 
+  useEffect(() => {
+    setSelectedGroupId(null);
+    setSelectedMonthNumber(null);
+    setGroupDetail(null);
+    setSelectedMemberId(null);
+    setMemberDetail(null);
+    setBidMemberSearch('');
+    setBidMemberStatusFilter('ALL');
+    if (activeSchemeParam !== null) {
+      setTab('groups');
+    }
+  }, [activeSchemeParam]);
+
+  const activeSchemeObj = useMemo(
+    () => (resolvedSchemeId ? schemes.find((s) => s.id === resolvedSchemeId) ?? null : null),
+    [schemes, resolvedSchemeId],
+  );
+
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
@@ -513,7 +573,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
         memberCount: Number(createForm.memberCount),
         maxBidBps: Number(createForm.maxBidBps),
       });
-      setSelectedSchemeId(created.group.scheme_id);
+      selectScheme(created.group.scheme_id);
       setTab('groups');
       setCreateOpen(false);
       resetCalculator();
@@ -1792,13 +1852,16 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
                     setGroupDetail(null);
                     setBidMemberSearch('');
                     setBidMemberStatusFilter('ALL');
+                    if (resolvedSchemeId !== group.scheme_id) {
+                      selectScheme(group.scheme_id);
+                    }
                   }}
                 >
                   {tr("Back to Bid Chit Groups")}
                 </Button>
                 <div className="text-sm font-bold text-[#14243A] flex items-center gap-2">
                   <Layers className="w-4 h-4 text-[#3676B8]" />
-                  <span>{tr("Bid Chit")} → {group.group_name}</span>
+                  <span>{tr("Bid Chit")} → {formatINR(group.chit_value_paise)} → {group.group_name}</span>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -2181,15 +2244,35 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
     );
   }
 
+  const activeSchemeGroups = useMemo(
+    () => (activeSchemeObj ? groups.filter((g) => g.scheme_id === activeSchemeObj.id) : []),
+    [groups, activeSchemeObj],
+  );
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="text-xs text-[#758195]">
-          {tab === 'groups' && selectedSchemeId !== null ? (
-            <Button size="sm" variant="secondary" icon={<ArrowLeft size={16}/>}
-              onClick={() => setSelectedSchemeId(null)}>
-              {tr('Back to chit amounts')}
-            </Button>
+        <div className="flex flex-wrap items-center gap-3 text-xs text-[#758195]">
+          {tab === 'groups' && activeSchemeParam !== null ? (
+            <>
+              <Button size="sm" variant="secondary" icon={<ArrowLeft size={16}/>}
+                onClick={goToSchemeOverview}>
+                {tr('Back to Bid Chit')}
+              </Button>
+              {activeSchemeObj && (
+                <nav aria-label={tr("Breadcrumb")} className="flex items-center gap-1.5 text-xs sm:text-sm text-[#64748B]">
+                  <button
+                    type="button"
+                    onClick={goToSchemeOverview}
+                    className="hover:text-[#1D5A9A] hover:underline cursor-pointer"
+                  >
+                    {tr('Bid Chit')}
+                  </button>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-semibold text-[#14243A]">{formatINR(activeSchemeObj.chit_value_paise)}</span>
+                </nav>
+              )}
+            </>
           ) : tab === 'groups' ? tr('Select a chit amount to view its groups.') : tr('Auctions')}
         </div>
         <div className="flex items-center gap-2">
@@ -2204,7 +2287,7 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
               onClick={() => {
                 setCreateError(null);
                 setCreateForm({
-                  schemeId: String(selectedSchemeId ?? schemes[0]?.id ?? ''),
+                  schemeId: String(activeSchemeObj?.id ?? schemes[0]?.id ?? ''),
                   memberCount: 20,
                   roundingPolicy: 'FLOOR',
                   winnerReceivesDividend: true,
@@ -2244,18 +2327,85 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
         </div>
       )}
       {tab === 'groups' ? (
-        <BidSchemeGroups
-          schemes={schemes}
-          groups={groups}
-          selectedId={selectedSchemeId}
-          select={setSelectedSchemeId}
-          openGroup={id => {
-            setSelectedGroupId(id);
-            setSelectedMonthNumber(null);
-            setBidMemberSearch('');
-            setBidMemberStatusFilter('ALL');
-          }}
-        />
+        activeSchemeParam !== null && !activeSchemeObj ? (
+          <Card title={tr("Scheme not found")}>
+            <div className="space-y-3 text-sm text-slate-600">
+              <p>
+                {tr("The requested Bid Chit scheme could not be found:")}{' '}
+                <strong className="text-[#14243A]">{activeSchemeParam}</strong>
+              </p>
+              <Button size="sm" variant="primary" onClick={goToSchemeOverview}>
+                {tr("Back to Bid Chit")}
+              </Button>
+            </div>
+          </Card>
+        ) : (
+          <div className="space-y-5">
+            {activeSchemeObj && (
+              <Card>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 mb-3 border-b border-slate-100">
+                  <div>
+                    <h2 className="text-lg sm:text-xl font-bold text-[#14243A]">
+                      {tr("Bid Chit")} / {formatINR(activeSchemeObj.chit_value_paise)}
+                    </h2>
+                    <p className="text-xs text-[#64748B] mt-0.5">
+                      {activeSchemeObj.bid_method === 'STANDARDIZED' ? tr('Standardized') : tr('Live Auction')} ·{' '}
+                      {activeSchemeObj.duration_months} {tr('Months')}
+                    </p>
+                  </div>
+                  <Badge tone={activeSchemeObj.bid_method === 'STANDARDIZED' ? 'info' : 'navy'}>
+                    {activeSchemeGroups.length} {activeSchemeGroups.length === 1 ? tr('Group') : tr('Groups')}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                  <div>
+                    <div className="text-[#758195]">{tr('Chit Value')}</div>
+                    <div className="font-bold text-sm text-[#14243A] mt-0.5">
+                      <CurrencyText paise={activeSchemeObj.chit_value_paise} />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#758195]">{tr('Base Installment')}</div>
+                    <div className="font-bold text-sm text-[#14243A] mt-0.5">
+                      <CurrencyText paise={activeSchemeObj.base_installment_paise} />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#758195]">{tr('Reserved Months')}</div>
+                    <div className="font-semibold text-sm text-[#14243A] mt-0.5">
+                      2 &amp; {activeSchemeObj.duration_months}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#758195]">{tr('Active Groups')}</div>
+                    <div className="font-bold text-sm text-[#14243A] mt-0.5">
+                      {activeSchemeGroups.filter((g) => g.status === 'ACTIVE').length} / {activeSchemeGroups.length}
+                    </div>
+                  </div>
+                </div>
+              </Card>
+            )}
+
+            <BidSchemeGroups
+              schemes={schemes}
+              groups={groups}
+              selectedId={activeSchemeObj?.id ?? null}
+              select={(id) => {
+                if (id === null) {
+                  goToSchemeOverview();
+                } else {
+                  selectScheme(id);
+                }
+              }}
+              openGroup={id => {
+                setSelectedGroupId(id);
+                setSelectedMonthNumber(null);
+                setBidMemberSearch('');
+                setBidMemberStatusFilter('ALL');
+              }}
+            />
+          </div>
+        )
       ) : (
         <div className="space-y-5">
           {!standalone && (
@@ -2414,7 +2564,9 @@ export function BidChitPage({ defaultFocus = 'groups' }: { defaultFocus?: 'group
 }
 
 type SchemeSummary = Pick<BidSchemeRow, 'id' | 'chit_value_paise' | 'bid_method' | 'duration_months' | 'base_installment_paise'>;
-type GroupSummary = Pick<BidGroupRow, 'id' | 'scheme_id' | 'group_name' | 'enrolled_members' | 'member_count' | 'status'>;
+type GroupSummary = Pick<BidGroupRow, 'id' | 'scheme_id' | 'group_name' | 'enrolled_members' | 'member_count' | 'status'> & {
+  start_date?: string;
+};
 
 export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup }: {
   schemes: SchemeSummary[];
@@ -2430,15 +2582,24 @@ export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup
       <Card title={formatINR(selected.chit_value_paise) + ' · ' + tr('Bid Chit Groups')} noPadding>
         {matching.length === 0 ? (
           <p className="p-5 text-sm text-slate-600">{tr('No Bid Chit groups created')}</p>
-        ) : matching.map(group => (
-          <button key={group.id} type="button" onClick={() => openGroup(group.id)}
-            className="w-full flex flex-wrap gap-3 items-center px-5 py-4 text-left border-b last:border-b-0 border-slate-100 cursor-pointer hover:bg-blue-50">
-            <strong className="text-blue-800 flex-1">{group.group_name}</strong>
-            <span className="text-sm text-slate-600">{tr('Members')} {group.enrolled_members} / {group.member_count}</span>
-            {statusBadge(group.status)}
-            <ChevronRight size={18} className="text-blue-700"/>
-          </button>
-        ))}
+        ) : matching.map(group => {
+          const seatsAvailable = group.status === 'ACTIVE' ? Math.max(0, group.member_count - group.enrolled_members) : null;
+          return (
+            <button key={group.id} type="button" onClick={() => openGroup(group.id)}
+              className="w-full flex flex-wrap gap-3 items-center px-5 py-4 text-left border-b last:border-b-0 border-slate-100 cursor-pointer hover:bg-blue-50">
+              <strong className="text-blue-800 flex-1 min-w-[100px]">{group.group_name}</strong>
+              <span className="text-sm text-slate-600 tabular-nums">{tr('Members')} {group.enrolled_members} / {group.member_count}</span>
+              {seatsAvailable !== null && (
+                <span className="text-xs text-slate-500 tabular-nums">{tr('Available seats')}: {seatsAvailable}</span>
+              )}
+              {group.start_date && (
+                <span className="text-xs text-slate-500">{formatDateDDMMYYYY(group.start_date)}</span>
+              )}
+              {statusBadge(group.status)}
+              <ChevronRight size={18} className="text-blue-700"/>
+            </button>
+          );
+        })}
       </Card>
     );
   }
@@ -2450,7 +2611,7 @@ export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup
         return (
           <button key={s.id} type="button"
             onClick={() => select(s.id)}
-            className="text-left rounded-xl border bg-white p-5 sm:px-6 shadow-card cursor-pointer border-slate-200 hover:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500">
+            className="group text-left rounded-xl border bg-white p-5 sm:px-6 shadow-card transition-all cursor-pointer border-slate-200 hover:border-blue-500 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <Badge tone={s.bid_method === 'STANDARDIZED' ? 'info' : 'navy'}>
                 {s.bid_method === 'STANDARDIZED' ? tr('Standardized') : tr('Live Auction')}
@@ -2468,8 +2629,12 @@ export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-slate-600">{tr('Reserved Months')}</span>
-                <span>2 & {s.duration_months}</span>
+                <span>2 &amp; {s.duration_months}</span>
               </div>
+            </div>
+            <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-[#1D5A9A]">
+              <span>{tr('View Groups')}</span>
+              <ChevronRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
             </div>
           </button>
         );

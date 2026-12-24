@@ -2,11 +2,13 @@ import { PaymentStatusFilter, type PaymentFilter } from '@/components/PaymentSta
 import { FixedCollections, defaultCollectionMonth } from '@/components/FixedCollections';
 import { FIXED_CAPACITY, fixedGroupSlots, unusedGroupName } from '@shared/fixedGroups';
 import { t as tr } from '@/lib/language';
+import { normalizeFixedSeriesParam } from '@/lib/routing';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronRight,
   Layers,
   Plus,
   RotateCcw,
@@ -38,7 +40,7 @@ import { useAuth } from '@/context/AuthContext';
 import { formatINR } from '@shared/money';
 import type { FixedSeriesCode } from '@shared/types';
 
-interface FixedSeriesRow {
+export interface FixedSeriesSummaryRow {
   series_code: FixedSeriesCode;
   name: string;
   chit_value_paise: number;
@@ -48,7 +50,7 @@ interface FixedSeriesRow {
   multiplier_from_a: number;
 }
 
-interface FixedGroupRow {
+export interface FixedGroupSummaryRow {
   id: number;
   group_code: string;
   group_name: string;
@@ -63,6 +65,15 @@ interface FixedGroupRow {
   active_members?: number;
   completed_members?: number;
   taken_months_csv: string | null;
+}
+
+type FixedSeriesRow = FixedSeriesSummaryRow;
+type FixedGroupRow = FixedGroupSummaryRow;
+
+export interface FixedChitPageProps {
+  selectedSeriesParam?: string | null;
+  onSelectSeries?: (seriesCode: FixedSeriesCode) => void;
+  onBackToOverview?: () => void;
 }
 
 export interface FixedMembershipRow {
@@ -98,9 +109,166 @@ type FixedDueRow = InstallmentDueItem & {
   is_withdrawal_month: number;
 };
 
-export function FixedChitPage() {
+export function FixedSeriesCards({
+  seriesList,
+  groups,
+  onSelectSeries,
+}: {
+  seriesList: FixedSeriesSummaryRow[];
+  groups: Pick<FixedGroupSummaryRow, 'id' | 'series_code'>[];
+  onSelectSeries: (seriesCode: FixedSeriesCode) => void;
+}) {
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      {seriesList.map((s) => {
+        const seriesGroupCount = groups.filter((g) => g.series_code === s.series_code).length;
+        return (
+          <button
+            key={s.series_code}
+            type="button"
+            onClick={() => onSelectSeries(s.series_code)}
+            className="group min-w-0 text-left bg-white rounded-xl p-5 sm:px-6 shadow-card transition-all cursor-pointer border border-[#E2E8F0] hover:border-[#3676B8] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3676B8]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Badge tone="navy"><span className="text-base font-semibold">{tr("Series")} {s.series_code}</span></Badge>
+              <span className="text-sm text-slate-600">{s.duration_months} {tr("Months")}</span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
+              <div className="text-2xl font-bold text-[#182230] tabular-nums">
+                <CurrencyText paise={s.chit_value_paise} />
+              </div>
+              <span className="text-sm font-semibold text-[#1D5A9A]">{tr("Groups")} · {seriesGroupCount}</span>
+            </div>
+            <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap gap-x-2 justify-between text-sm">
+              <span className="text-slate-600">{tr("Payout (96%)")}</span>
+              <span className="font-semibold text-[#16865C]">
+                <CurrencyText paise={s.payout_paise} />
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-x-2 justify-between text-sm mt-1.5">
+              <span className="text-slate-600">{tr("Company Cut (4%)")}</span>
+              <span className="font-medium text-[#182230]">
+                <CurrencyText paise={s.company_cut_paise} />
+              </span>
+            </div>
+            <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-[#1D5A9A]">
+              <span>{tr("View Groups")}</span>
+              <ChevronRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function FixedSeriesGroupList({
+  series,
+  groups,
+  canManage,
+  onOpenMembers,
+  onCreateGroup,
+}: {
+  series: FixedSeriesSummaryRow;
+  groups: FixedGroupSummaryRow[];
+  canManage: boolean;
+  onOpenMembers: (groupId: number, startDate?: string) => void;
+  onCreateGroup: () => void;
+}) {
+  const tableRows = groups
+    .filter((group) => group.series_code === series.series_code)
+    .sort((a, b) => Number(a.group_name.replace(/\D/g, '')) - Number(b.group_name.replace(/\D/g, '')));
+
+  return (
+    <Card title={`${tr("Series")} ${series.series_code} · ${tr("Fixed Chit Groups")}`} noPadding>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm whitespace-nowrap">
+          <thead className="bg-slate-50 text-xs text-slate-600">
+            <tr>
+              {['Group Name', 'Members', 'Available seats', 'Group start date', 'Status', 'Actions'].map((h) => (
+                <th className="px-3 py-3" key={h}>{tr(h)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {!tableRows.length && (
+              <tr>
+                <td colSpan={6} className="p-8 text-center text-slate-600">
+                  <div>{tr('No groups created in this series yet.')}</div>
+                  {canManage && (
+                    <div className="mt-3">
+                      <Button size="sm" variant="secondary" icon={<Plus className="w-3.5 h-3.5" />} onClick={onCreateGroup}>
+                        {tr("New Fixed Group")}
+                      </Button>
+                    </div>
+                  )}
+                </td>
+              </tr>
+            )}
+            {tableRows.map((group) => {
+              const used = group.member_count;
+              const full = used >= FIXED_CAPACITY;
+              return (
+                <tr key={group.id} className="hover:bg-slate-50">
+                  <td className="px-3 py-3 font-semibold text-[#14243A]">
+                    <button type="button" className="text-blue-700 hover:underline cursor-pointer" onClick={() => onOpenMembers(group.id, group.start_date)}>
+                      {group.group_name}
+                    </button>
+                  </td>
+                  <td className="px-3 tabular-nums">{used > FIXED_CAPACITY ? used : `${used} / ${FIXED_CAPACITY}`}</td>
+                  <td className="px-3">{group?.status === 'ACTIVE' ? Math.max(0, FIXED_CAPACITY - used) : '—'}</td>
+                  <td className="px-3">{group?.start_date ? formatDateDDMMYYYY(group.start_date) : '—'}</td>
+                  <td className="px-3">{group.status === 'ACTIVE' && full ? tr('Full') : statusBadge(group.status)}</td>
+                  <td className="px-3 py-2">
+                    <Button size="sm" variant="secondary" onClick={() => onOpenMembers(group.id, group.start_date)}>
+                      {tr('View Members')}
+                    </Button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </Card>
+  );
+}
+
+export function FixedChitPage({
+  selectedSeriesParam,
+  onSelectSeries,
+  onBackToOverview,
+}: FixedChitPageProps = {}) {
   const { hasPermission } = useAuth();
-  const [seriesFilter, setSeriesFilter] = useState<FixedSeriesCode | ''>('');
+  const [internalSeriesParam, setInternalSeriesParam] = useState<string | null>(null);
+  const activeSeriesParam = selectedSeriesParam !== undefined ? selectedSeriesParam : internalSeriesParam;
+  const resolvedSeriesCode = useMemo(() => normalizeFixedSeriesParam(activeSeriesParam), [activeSeriesParam]);
+
+  const selectSeries = useCallback(
+    (code: FixedSeriesCode) => {
+      if (onSelectSeries) {
+        onSelectSeries(code);
+      } else {
+        setInternalSeriesParam(code);
+      }
+    },
+    [onSelectSeries],
+  );
+
+  const goToSeriesOverview = useCallback(() => {
+    setSelectedGroupId(null);
+    setSelectedMembershipId(null);
+    setMemberDetail(null);
+    setMemberSearch('');
+    setMemberStatusFilter('ALL');
+    if (onBackToOverview) {
+      onBackToOverview();
+    } else {
+      setInternalSeriesParam(null);
+    }
+  }, [onBackToOverview]);
+
+  const pendingGroupOpenRef = useRef<{ seriesCode: FixedSeriesCode; groupId: number } | null>(null);
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
   const [collectionMonth, setCollectionMonth] = useState(1);
   const [memberSearch, setMemberSearch] = useState('');
@@ -212,6 +380,19 @@ export function FixedChitPage() {
   }, [selectedMembershipId, loadMembershipDetail]);
 
 
+  useEffect(() => {
+    const pending = pendingGroupOpenRef.current;
+    if (pending && resolvedSeriesCode === pending.seriesCode) {
+      pendingGroupOpenRef.current = null;
+      return;
+    }
+    setSelectedGroupId(null);
+    setSelectedMembershipId(null);
+    setMemberDetail(null);
+    setMemberSearch('');
+    setMemberStatusFilter('ALL');
+  }, [activeSeriesParam, resolvedSeriesCode]);
+
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     setGroupError(null);
@@ -219,7 +400,8 @@ export function FixedChitPage() {
     try {
       const target = (await api.post<{ group: FixedGroupRow }>('/api/fixed-chit/groups', groupForm)).group;
       setGroupModalOpen(false);
-      setSeriesFilter(groupForm.seriesCode);
+      pendingGroupOpenRef.current = { seriesCode: groupForm.seriesCode, groupId: target.id };
+      selectSeries(groupForm.seriesCode);
       openMembers(target.id, target.start_date);
       await loadAll();
 
@@ -342,8 +524,19 @@ export function FixedChitPage() {
 
   const names = groups.map(g => g.group_name);
   const availableNames = fixedGroupSlots(groupForm.seriesCode, names).filter(name => !names.includes(name));
-  const tableRows = groups.filter(group => group.series_code === seriesFilter)
-    .sort((a, b) => Number(a.group_name.replace(/\D/g,'')) - Number(b.group_name.replace(/\D/g,'')));
+  const activeSeriesObj = useMemo(
+    () => (resolvedSeriesCode ? seriesList.find((s) => s.series_code === resolvedSeriesCode) ?? null : null),
+    [seriesList, resolvedSeriesCode],
+  );
+  const activeSeriesGroups = useMemo(
+    () =>
+      resolvedSeriesCode
+        ? groups
+            .filter((group) => group.series_code === resolvedSeriesCode)
+            .sort((a, b) => Number(a.group_name.replace(/\D/g, '')) - Number(b.group_name.replace(/\D/g, '')))
+        : [],
+    [groups, resolvedSeriesCode],
+  );
 
   function openMembers(id: number, start = groups.find(g => g.id === id)?.start_date) {
     const sheetMonths = memberships.filter(m => m.group_id === id && m.source_month_number).map(m => m.source_month_number!);
@@ -523,9 +716,12 @@ export function FixedChitPage() {
                 setSelectedGroupId(null);
                 setMemberSearch('');
                 setMemberStatusFilter('ALL');
+                if (resolvedSeriesCode !== activeGroup.series_code) {
+                  selectSeries(activeGroup.series_code);
+                }
               }}
             >
-              {tr("Back to Fixed Groups")}
+              {tr("Back to Series")} {activeGroup.series_code}
             </Button>
             <div className="text-sm font-bold text-[#14243A] flex items-center gap-2">
               <Layers className="w-4 h-4 text-[#3676B8]" />
@@ -679,6 +875,146 @@ export function FixedChitPage() {
         renderLevel3()
       ) : activeGroup ? (
         renderLevel2()
+      ) : activeSeriesParam !== null ? (
+        !activeSeriesObj ? (
+          <div className="space-y-5">
+            <div className="flex items-center justify-between gap-3">
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<ArrowLeft className="w-3.5 h-3.5" />}
+                onClick={goToSeriesOverview}
+              >
+                {tr("Back to Fixed Chit")}
+              </Button>
+            </div>
+            <Card title={tr("Series not found")}>
+              <div className="space-y-3 text-sm text-slate-600">
+                <p>
+                  {tr("The requested Fixed Chit series could not be found:")}{' '}
+                  <strong className="text-[#14243A]">{activeSeriesParam}</strong>
+                </p>
+                <Button size="sm" variant="primary" onClick={goToSeriesOverview}>
+                  {tr("Back to Fixed Chit")}
+                </Button>
+              </div>
+            </Card>
+          </div>
+        ) : (
+          <div className="space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<ArrowLeft className="w-3.5 h-3.5" />}
+                  onClick={goToSeriesOverview}
+                >
+                  {tr("Back to Fixed Chit")}
+                </Button>
+                <nav aria-label={tr("Breadcrumb")} className="flex items-center gap-1.5 text-xs sm:text-sm text-[#64748B]">
+                  <button
+                    type="button"
+                    onClick={goToSeriesOverview}
+                    className="hover:text-[#1D5A9A] hover:underline cursor-pointer"
+                  >
+                    {tr("Fixed Chit")}
+                  </button>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-semibold text-[#14243A]">
+                    {tr("Series")} {activeSeriesObj.series_code}
+                  </span>
+                </nav>
+              </div>
+
+              {hasPermission('fixed_chit.manage') && (
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={<Plus className="w-3.5 h-3.5" />}
+                    onClick={() => openGroupForm(activeSeriesObj.series_code)}
+                  >
+                    {tr("New Fixed Group")}
+                  </Button>
+                </div>
+              )}
+            </div>
+
+            <Card>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 mb-3 border-b border-slate-100">
+                <div>
+                  <h2 className="text-lg sm:text-xl font-bold text-[#14243A]">
+                    {tr("Fixed Chit")} / {tr("Series")} {activeSeriesObj.series_code}
+                  </h2>
+                  <p className="text-xs text-[#64748B] mt-0.5">
+                    {activeSeriesObj.name} · {activeSeriesObj.duration_months} {tr("Months")}
+                  </p>
+                </div>
+                <Badge tone="navy">
+                  {activeSeriesGroups.length} {activeSeriesGroups.length === 1 ? tr("Group") : tr("Groups")}
+                </Badge>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                <div>
+                  <div className="text-[#758195]">{tr("Chit Value")}</div>
+                  <div className="font-bold text-sm text-[#14243A] mt-0.5">
+                    <CurrencyText paise={activeSeriesObj.chit_value_paise} />
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#758195]">{tr("Payout (96%)")}</div>
+                  <div className="font-bold text-sm text-[#16865C] mt-0.5">
+                    <CurrencyText paise={activeSeriesObj.payout_paise} />
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#758195]">{tr("Company Cut (4%)")}</div>
+                  <div className="font-semibold text-sm text-[#14243A] mt-0.5">
+                    <CurrencyText paise={activeSeriesObj.company_cut_paise} />
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[#758195]">{tr("Active Groups")}</div>
+                  <div className="font-bold text-sm text-[#14243A] mt-0.5">
+                    {activeSeriesGroups.filter((g) => g.status === 'ACTIVE').length} / {activeSeriesGroups.length}
+                  </div>
+                </div>
+              </div>
+            </Card>
+
+            {enrollSuccess && (
+              <div className="p-3.5 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold">{tr('Member added successfully.')}</div>
+                    <div className="mt-0.5">
+                      {enrollSuccess.customerName} ({enrollSuccess.customerCode}) · {enrollSuccess.groupName} ·{' '}
+                      {tr('Member #')}: <strong>{enrollSuccess.membershipCode}</strong> ·{' '}
+                      {tr('Withdrawal Month')}: <strong>{enrollSuccess.withdrawalMonth ? `${tr('Month')} ${enrollSuccess.withdrawalMonth}` : tr('Assigned later by Admin')}</strong>
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEnrollSuccess(null)}
+                  className="text-[#106344] hover:underline font-semibold cursor-pointer"
+                >
+                  {tr('Dismiss')}
+                </button>
+              </div>
+            )}
+
+            <FixedSeriesGroupList
+              series={activeSeriesObj}
+              groups={groups}
+              canManage={hasPermission('fixed_chit.manage')}
+              onOpenMembers={openMembers}
+              onCreateGroup={() => openGroupForm(activeSeriesObj.series_code)}
+            />
+          </div>
+        )
       ) : (
         <div className="space-y-5">
           {/* Header & Actions */}
@@ -692,7 +1028,7 @@ export function FixedChitPage() {
                   variant="secondary"
                   size="sm"
                   icon={<Plus className="w-3.5 h-3.5" />}
-                  onClick={() => openGroupForm(seriesFilter || 'A')}
+                  onClick={() => openGroupForm('A')}
                 >
                   {tr("New Fixed Group")}
                 </Button>
@@ -723,81 +1059,12 @@ export function FixedChitPage() {
             </div>
           )}
 
-          {/* Four Series Cards (clickable to filter Fixed Groups) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {seriesList.map((s) => {
-              const isSelected = seriesFilter === s.series_code;
-              return (
-                <button
-                  key={s.series_code}
-                  type="button"
-                  aria-pressed={isSelected}
-                  onClick={() => setSeriesFilter(isSelected ? '' : s.series_code)}
-                  className={`min-w-0 text-left bg-white rounded-xl p-5 sm:px-6 shadow-card transition-all cursor-pointer border ${
-                    isSelected
-                      ? 'border-[#3676B8] ring-2 ring-[#3676B8]/25'
-                      : 'border-[#E2E8F0] hover:border-[#3676B8]'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Badge tone="navy"><span className="text-base font-semibold">{tr("Series")} {s.series_code}</span></Badge>
-                    <span className="text-sm text-slate-600">{s.duration_months} {tr("Months")}</span>
-                  </div>
-                  <div className="text-2xl font-bold text-[#182230] mt-3 tabular-nums">
-                    <CurrencyText paise={s.chit_value_paise} />
-                  </div>
-                  <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap gap-x-2 justify-between text-sm">
-                    <span className="text-slate-600">{tr("Payout (96%)")}</span>
-                    <span className="font-semibold text-[#16865C]">
-                      <CurrencyText paise={s.payout_paise} />
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-x-2 justify-between text-sm mt-1.5">
-                    <span className="text-slate-600">{tr("Company Cut (4%)")}</span>
-                    <span className="font-medium text-[#182230]">
-                      <CurrencyText paise={s.company_cut_paise} />
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {seriesFilter && (
-            <Card noPadding>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm whitespace-nowrap">
-                  <thead className="bg-slate-50 text-xs text-slate-600">
-                    <tr>{['Group Name', 'Members', 'Available seats', 'Group start date', 'Status', 'Actions'].map(h =>
-                      <th className="px-3 py-3" key={h}>{tr(h)}</th>)}</tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {!tableRows.length && (
-                      <tr><td colSpan={6} className="p-6 text-center text-slate-600">{tr('No groups created in this series yet.')}</td></tr>
-                    )}
-                    {tableRows.map(group => {
-                      const used = group.member_count;
-                      const full = used >= FIXED_CAPACITY;
-                      return (
-                        <tr key={group.id} className="hover:bg-slate-50">
-                          <td className="px-3 py-3 font-semibold text-[#14243A]">
-                            <button className="text-blue-700 hover:underline" onClick={() => openMembers(group.id)}>{group.group_name}</button>
-                          </td>
-                          <td className="px-3 tabular-nums">{used > FIXED_CAPACITY ? used : used + ' / ' + FIXED_CAPACITY}</td>
-                          <td className="px-3">{group?.status === 'ACTIVE' ? Math.max(0, FIXED_CAPACITY - used) : '—'}</td>
-                          <td className="px-3">{group?.start_date ? formatDateDDMMYYYY(group.start_date) : '—'}</td>
-                          <td className="px-3">{group.status === 'ACTIVE' && full ? tr('Full') : statusBadge(group.status)}</td>
-                          <td className="px-3 py-2">
-                            <Button size="sm" variant="secondary" onClick={() => openMembers(group.id)}>{tr('View Members')}</Button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </Card>
-          )}
+          {/* Four Series Cards (navigates to dedicated Series Group List page) */}
+          <FixedSeriesCards
+            seriesList={seriesList}
+            groups={groups}
+            onSelectSeries={selectSeries}
+          />
         </div>
       )}
 
