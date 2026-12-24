@@ -8,7 +8,7 @@ import { localTablePdf } from './localPdf';
 import type { ScheduledDue, monthlyPayments } from '@/components/CustomerMonthlyPayments';
 
 export interface BillDetails {
-  customer: { full_name: string; customer_code: string; mobile: string };
+  customer: { id?: number; full_name: string; customer_code: string; mobile: string };
   contact?: { address: string; phone: string };
   memberships: {
     id: number;

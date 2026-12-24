@@ -141,6 +141,7 @@ export interface MonthlyBillWhatsAppParams {
   totalPaise: number;
   paidPaise: number;
   remainingPaise: number;
+  openingPendingPaise?: number;
   groupNames?: string[];
 }
 
@@ -192,12 +193,17 @@ export function buildMonthlyBillWhatsAppLink(
   const paidFormatted = formatINR(Math.max(0, params.paidPaise));
   const pendingFormatted = formatINR(Math.max(0, params.remainingPaise));
 
+  const carryInfo =
+    params.openingPendingPaise && params.openingPendingPaise > 0
+      ? ` (incl. Previous Pending: ${formatINR(params.openingPendingPaise)})`
+      : '';
+
   const lines = [
     `Dear ${params.customerName?.trim() || 'Customer'},`,
     '',
     'Greetings from Alai Amman Chit Fund!',
     '',
-    `Your monthly receipt for ${monthLabel} (Monthly Total: ${totalFormatted}) is ready.`,
+    `Your monthly receipt for ${monthLabel} (Total Due: ${totalFormatted}${carryInfo}) is ready.`,
     `Paid: ${paidFormatted} | Balance Pending: ${pendingFormatted}${uniqueGroups.length ? ` | Chits: ${uniqueGroups.join(', ')}` : ''}`,
     '',
     'Please find your monthly receipt attached.',

@@ -1,0 +1,294 @@
+import { businessNow, formatDateDDMMYYYY } from './businessDate';
+
+export interface CumulativeDueInput {
+  chit_category: 'FIXED' | 'BID';
+  due_id: number;
+  membership_id: number;
+  membership_code: string;
+  slot_holder_name?: string | null;
+  group_name: string;
+  group_code?: string | null;
+  month_number: number;
+  due_date: string; // YYYY-MM-DD
+  installment_paise: number;
+  amount_paid_paise: number;
+  status?: string | null;
+}
+
+export interface CumulativePaymentRecordInput {
+  id: number;
+  payment_code?: string | null;
+  chit_category: 'FIXED' | 'BID';
+  due_id: number;
+  due_year_month: string; // YYYY-MM of the allocated due
+  month_number: number;
+  group_name: string;
+  payment_date: string;
+  amount_paise: number;
+  payment_method: string;
+  payment_status: string;
+  transaction_ref?: string | null;
+  receipt_number?: string | null;
+}
+
+export interface CarriedForwardMonthBreakdown {
+  yearMonth: string; // YYYY-MM
+  monthLabel: string; // e.g. "November 2026"
+  billedPaise: number;
+  paidPaise: number;
+  pendingPaise: number;
+  dues: Array<{
+    chitCategory: 'FIXED' | 'BID';
+    dueId: number;
+    membershipCode: string;
+    groupName: string;
+    slotHolderName?: string | null;
+    monthNumber: number;
+    dueDate: string;
+    billedPaise: number;
+    paidPaise: number;
+    pendingPaise: number;
+  }>;
+}
+
+export interface CurrentMonthItemBreakdown {
+  chitCategory: 'FIXED' | 'BID';
+  dueId: number;
+  membershipId: number;
+  membershipCode: string;
+  groupName: string;
+  groupCode?: string | null;
+  slotHolderName?: string | null;
+  monthNumber: number;
+  dueDate: string;
+  billedPaise: number;
+  paidPaise: number;
+  pendingPaise: number;
+  status: 'PAID' | 'PARTIALLY_PAID' | 'UNPAID';
+}
+
+export interface CumulativeMonthlyStatementResult {
+  selectedMonth: string; // YYYY-MM
+  selectedMonthLabel: string; // e.g. "January 2027"
+  generatedDate: string; // YYYY-MM-DD (IST)
+  statementNumber: string;
+  isPaymentReceivedInSelectedMonth: boolean;
+  carriedForwardMonths: CarriedForwardMonthBreakdown[];
+  currentMonthItems: CurrentMonthItemBreakdown[];
+  paymentsIncluded: CumulativePaymentRecordInput[];
+  summary: {
+    openingPendingPaise: number;
+    previousBilledPaise: number;
+    previousPaidPaise: number;
+    currentMonthBillPaise: number;
+    currentMonthPaidPaise: number;
+    currentMonthPendingPaise: number;
+    totalAmountDuePaise: number;
+    cumulativeBilledPaise: number;
+    cumulativePaidPaise: number;
+    closingPendingPaise: number;
+  };
+}
+
+const MONTH_NAMES = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+] as const;
+
+export function formatYearMonthLabel(yearMonth: string): string {
+  const mMatch = /^(\d{4})-(0[1-9]|1[0-2])$/.exec((yearMonth || '').trim());
+  if (!mMatch) return yearMonth;
+  const year = Number(mMatch[1]);
+  const monthIdx = Number(mMatch[2]) - 1;
+  return `${MONTH_NAMES[monthIdx]} ${year}`;
+}
+
+export function buildStatementFilename(customerName: string, selectedMonth: string): string {
+  const cleanCustomer = (customerName || 'Customer')
+    .trim()
+    .replace(/[^\w\s-]/g, '')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '') || 'Customer';
+  const monthLabel = formatYearMonthLabel(selectedMonth).replace(/\s+/g, '_');
+  return `${cleanCustomer}_${monthLabel}_Statement.pdf`;
+}
+
+/**
+ * Computes deterministic, integer-paise cumulative monthly billing & carry-forward balances
+ * for a single customer and selected billing month (`YYYY-MM`).
+ *
+ * Financial rules enforced:
+ * - Only dues with `due_date.slice(0, 7) <= selectedMonth` are eligible (no future months).
+ * - Only previous months (`< selectedMonth`) with unpaid balance (`> 0`) are carried forward.
+ * - Fully paid previous months (`pendingPaise === 0`) are excluded from carried-forward pending items.
+ * - Reversals & unverified payments are reflected in `amount_paid_paise` (authoritative due settlement).
+ * - `totalAmountDuePaise = openingPendingPaise + currentMonthBillPaise`
+ * - `closingPendingPaise = totalAmountDuePaise - currentMonthPaidPaise` (= `openingPendingPaise + currentMonthPendingPaise`).
+ */
+export function computeCumulativeMonthlyStatement(params: {
+  customerCode: string;
+  selectedMonth: string;
+  dues: CumulativeDueInput[];
+  payments?: CumulativePaymentRecordInput[];
+  generatedDate?: string;
+}): CumulativeMonthlyStatementResult {
+  const { customerCode, selectedMonth, dues, payments = [] } = params;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth)) {
+    throw new Error('Selected billing month must be in YYYY-MM format.');
+  }
+
+  const generatedDate = params.generatedDate || businessNow().date;
+
+  // Deduplicate due rows by (chit_category, due_id) in case a caller merges lists.
+  const dedupedDues = new Map<string, CumulativeDueInput>();
+  for (const d of dues) {
+    const key = `${d.chit_category}:${d.due_id}`;
+    if (!dedupedDues.has(key)) {
+      dedupedDues.set(key, d);
+    }
+  }
+
+  const eligibleDues = Array.from(dedupedDues.values())
+    .filter((d) => {
+      const ym = String(d.due_date || '').slice(0, 7);
+      return /^\d{4}-\d{2}$/.test(ym) && ym <= selectedMonth;
+    })
+    .sort(
+      (a, b) =>
+        a.due_date.localeCompare(b.due_date) ||
+        a.group_name.localeCompare(b.group_name, 'en', { numeric: true }) ||
+        a.membership_id - b.membership_id ||
+        a.due_id - b.due_id,
+    );
+
+  // Bucket prior dues (< selectedMonth) by YYYY-MM
+  const priorByMonth = new Map<string, CarriedForwardMonthBreakdown>();
+  const currentMonthItems: CurrentMonthItemBreakdown[] = [];
+
+  let previousBilledPaise = 0;
+  let previousPaidPaise = 0;
+  let openingPendingPaise = 0;
+
+  let currentMonthBillPaise = 0;
+  let currentMonthPaidPaise = 0;
+  let currentMonthPendingPaise = 0;
+
+  for (const d of eligibleDues) {
+    const ym = String(d.due_date).slice(0, 7);
+    const billed = Math.max(0, Math.round(Number(d.installment_paise || 0)));
+    const paid = Math.max(0, Math.min(billed, Math.round(Number(d.amount_paid_paise || 0))));
+    const pending = Math.max(0, billed - paid);
+
+    if (ym < selectedMonth) {
+      previousBilledPaise += billed;
+      previousPaidPaise += paid;
+      openingPendingPaise += pending;
+
+      if (pending > 0) {
+        let bucket = priorByMonth.get(ym);
+        if (!bucket) {
+          bucket = {
+            yearMonth: ym,
+            monthLabel: formatYearMonthLabel(ym),
+            billedPaise: 0,
+            paidPaise: 0,
+            pendingPaise: 0,
+            dues: [],
+          };
+          priorByMonth.set(ym, bucket);
+        }
+        bucket.billedPaise += billed;
+        bucket.paidPaise += paid;
+        bucket.pendingPaise += pending;
+        bucket.dues.push({
+          chitCategory: d.chit_category,
+          dueId: d.due_id,
+          membershipCode: d.membership_code,
+          groupName: d.group_name,
+          slotHolderName: d.slot_holder_name ?? null,
+          monthNumber: d.month_number,
+          dueDate: formatDateDDMMYYYY(d.due_date),
+          billedPaise: billed,
+          paidPaise: paid,
+          pendingPaise: pending,
+        });
+      }
+    } else if (ym === selectedMonth) {
+      currentMonthBillPaise += billed;
+      currentMonthPaidPaise += paid;
+      currentMonthPendingPaise += pending;
+
+      currentMonthItems.push({
+        chitCategory: d.chit_category,
+        dueId: d.due_id,
+        membershipId: d.membership_id,
+        membershipCode: d.membership_code,
+        groupName: d.group_name,
+        groupCode: d.group_code ?? null,
+        slotHolderName: d.slot_holder_name ?? null,
+        monthNumber: d.month_number,
+        dueDate: d.due_date,
+        billedPaise: billed,
+        paidPaise: paid,
+        pendingPaise: pending,
+        status: pending <= 0 ? 'PAID' : paid > 0 ? 'PARTIALLY_PAID' : 'UNPAID',
+      });
+    }
+  }
+
+  const carriedForwardMonths = Array.from(priorByMonth.values()).sort((a, b) =>
+    a.yearMonth.localeCompare(b.yearMonth),
+  );
+
+  const totalAmountDuePaise = openingPendingPaise + currentMonthBillPaise;
+  const cumulativeBilledPaise = previousBilledPaise + currentMonthBillPaise;
+  const cumulativePaidPaise = previousPaidPaise + currentMonthPaidPaise;
+  const closingPendingPaise = Math.max(0, totalAmountDuePaise - currentMonthPaidPaise);
+
+  const eligiblePaymentKeys = new Set(
+    eligibleDues.map((d) => `${d.chit_category}:${d.due_id}`),
+  );
+  const paymentsIncluded = payments.filter(
+    (p) =>
+      p.payment_status === 'COMPLETED' &&
+      p.due_year_month <= selectedMonth &&
+      eligiblePaymentKeys.has(`${p.chit_category}:${p.due_id}`),
+  );
+
+  const safeCust = (customerCode || 'CUS').replace(/[^\w-]/g, '');
+  const statementNumber = `STMT-${safeCust}-${selectedMonth.replace('-', '')}`;
+
+  return {
+    selectedMonth,
+    selectedMonthLabel: formatYearMonthLabel(selectedMonth),
+    generatedDate,
+    statementNumber,
+    isPaymentReceivedInSelectedMonth: currentMonthPaidPaise > 0,
+    carriedForwardMonths,
+    currentMonthItems,
+    paymentsIncluded,
+    summary: {
+      openingPendingPaise,
+      previousBilledPaise,
+      previousPaidPaise,
+      currentMonthBillPaise,
+      currentMonthPaidPaise,
+      currentMonthPendingPaise,
+      totalAmountDuePaise,
+      cumulativeBilledPaise,
+      cumulativePaidPaise,
+      closingPendingPaise,
+    },
+  };
+}

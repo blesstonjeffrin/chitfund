@@ -1,5 +1,10 @@
 import { api } from './api';
-import type { CustomerMonthSlotSummary, HistoryRow, ReceiptPdfPayload } from './pdfGenerator';
+import type {
+  CustomerMonthSlotSummary,
+  HistoryRow,
+  MonthlyStatementPdfPayload,
+  ReceiptPdfPayload,
+} from './pdfGenerator';
 
 interface ReceiptDetailPayload {
   history?: HistoryRow[];
@@ -46,6 +51,15 @@ export async function getInstallmentReceipt(receiptId: number, info: {
 
 export async function getMonthlyBill(category: 'FIXED' | 'BID', dueId: number) {
   return receiptPayload(await api.get<ReceiptDetailPayload>('/api/payments/bills/' + category + '/' + dueId), {});
+}
+
+export async function getCumulativeMonthlyStatement(
+  customerId: number,
+  month: string,
+): Promise<MonthlyStatementPdfPayload> {
+  return api.get<MonthlyStatementPdfPayload>(
+    `/api/payments/customers/${customerId}/monthly-statement?month=${encodeURIComponent(month)}`,
+  );
 }
 
 export function receiptPayload(d: ReceiptDetailPayload, info: {

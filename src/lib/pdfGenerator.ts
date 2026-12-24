@@ -3,15 +3,50 @@ import { localCustomerPdf, localReceipt, localTablePdf } from './localPdf';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatDateDDMMYYYY, formatDateTimeDDMMYYYY } from '@shared/businessDate';
+import {
+  buildStatementFilename,
+  formatYearMonthLabel,
+  type CarriedForwardMonthBreakdown,
+  type CumulativeMonthlyStatementResult,
+  type CumulativePaymentRecordInput,
+  type CurrentMonthItemBreakdown,
+} from '@shared/cumulativeMonthlyStatement';
 import { formatINR } from '@shared/money';
 
 export interface HistoryRow {
   month_number: number;
+  due_date?: string;
   receipt_number?: string;
   payment_date?: string;
   payment_method?: string;
   amount_paise?: number;
   payment_status?: string;
+}
+
+export interface MonthlyStatementPdfPayload {
+  customer: {
+    id: number;
+    customer_code: string;
+    full_name: string;
+    mobile: string;
+    address?: string | null;
+  };
+  company: {
+    company_name: string;
+    address: string;
+    phone: string;
+    email?: string | null;
+    receipt_footer_note?: string | null;
+  };
+  selectedMonth: string;
+  selectedMonthLabel: string;
+  generatedDate: string;
+  statementNumber: string;
+  isPaymentReceivedInSelectedMonth: boolean;
+  carriedForwardMonths: CarriedForwardMonthBreakdown[];
+  currentMonthItems: CurrentMonthItemBreakdown[];
+  paymentsIncluded: CumulativePaymentRecordInput[];
+  summary: CumulativeMonthlyStatementResult['summary'];
 }
 export interface CustomerMonthSlotSummary {
   chit_category: 'FIXED' | 'BID';
@@ -168,16 +203,33 @@ export function createReceiptDocument(data: ReceiptPdfPayload) {
   );
 
   // Payment Breakdown Table
+  const priorUnpaid = unpaid.filter((r) => r.month_number < data.monthNumber);
+  const billRows: string[][] = [];
+  if (bill) {
+    if (priorUnpaid.length > 0) {
+      for (const prev of priorUnpaid) {
+        const label = prev.due_date
+          ? `${formatYearMonthLabel(prev.due_date.slice(0, 7))} (Month ${prev.month_number}) pending`
+          : `Month ${prev.month_number} pending`;
+        billRows.push([label, 'Unpaid (Carried Forward)', formatPdfInr(prev.amount_paise ?? 0)]);
+      }
+    } else if (totalDue > data.amountPaise) {
+      billRows.push(['Previous months', 'Unpaid (Carried Forward)', formatPdfInr(totalDue - data.amountPaise)]);
+    } else {
+      billRows.push(['Previous months', '-', formatPdfInr(0)]);
+    }
+    billRows.push([`Month ${data.monthNumber} - ${data.groupName} (Current Bill)`, 'Unpaid', formatPdfInr(data.amountPaise)]);
+    billRows.push(['Total amount due', 'Unpaid', formatPdfInr(totalDue)]);
+  }
+
   autoTable(doc, {
     startY: 224,
     margin: { left: 40, right: 40 },
     headStyles: { fillColor: [36, 74, 115], textColor: 255, fontSize: 9.5 },
     bodyStyles: { fontSize: 9.5, textColor: [24, 34, 48] },
+    columnStyles: bill ? { 0: { cellWidth: 240 }, 2: { halign: 'right', fontStyle: 'bold' } } : undefined,
     head: bill ? [['Particulars', 'Status', 'Amount Due']] : [['Particulars', 'Payment Method', 'Transaction Ref', 'Amount']],
-    body: bill ? [
-      ['Month ' + data.monthNumber + ' - ' + data.groupName, 'Unpaid', formatPdfInr(data.amountPaise)],
-      ['Previous months', totalDue > data.amountPaise ? 'Unpaid' : '-', formatPdfInr(totalDue - data.amountPaise)],
-    ] : [
+    body: bill ? billRows : [
       [
         `Chit Installment Payment - Month ${data.monthNumber} (${data.groupName})`,
         data.paymentMethod.replace('_', ' '),
@@ -225,11 +277,325 @@ export function createReceiptDocument(data: ReceiptPdfPayload) {
   doc.text('Authorized Signatory', pageWidth - 120, sigY + 14, { align: 'center' });
 
   doc.setFontSize(8.5);
-  doc.text(data.footerNote || 'Computer generated receipt.', 40, sigY + 14, {
+  const carryForwardNote =
+    "Previous unpaid monthly dues are carried forward into the current month's outstanding balance.";
+  const footerLine = data.footerNote
+    ? `${data.footerNote} ${carryForwardNote}`
+    : carryForwardNote;
+  doc.text(footerLine, 40, sigY + 14, {
     maxWidth: 320,
   });
 
   return doc;
+}
+
+function triggerPdfDownload(doc: jsPDF, filename: string): void {
+  if (typeof document !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const blob = doc.output('blob');
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.rel = 'noopener';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    return;
+  }
+  doc.save(filename);
+}
+
+/**
+ * Generates a cumulative monthly billing statement / receipt PDF with automatic
+ * carry-forward of prior unpaid monthly balances.
+ */
+export function createMonthlyStatementDocument(data: MonthlyStatementPdfPayload) {
+  const companyName = data.company?.company_name || 'Alai Amman Chit Fund';
+  const companyAddress = data.company?.address || '';
+  const contactLine = [data.company?.phone, data.company?.email].filter(Boolean).join('  |  ');
+  const carryNote = "Previous unpaid monthly dues are carried forward into the current month's outstanding balance.";
+  const titleText = data.isPaymentReceivedInSelectedMonth
+    ? 'MONTHLY STATEMENT & PAYMENT SUMMARY'
+    : 'MONTHLY BILL STATEMENT';
+
+  const breakdownRows: string[][] = [];
+  for (const prev of data.carriedForwardMonths) {
+    const groupSummary = Array.from(
+      new Set(prev.dues.map((d) => `${d.groupName} (M${d.monthNumber})`)),
+    ).join(', ');
+    const statusInfo =
+      prev.paidPaise > 0
+        ? `Partially Paid (Bill ${formatPdfInr(prev.billedPaise)} | Paid ${formatPdfInr(prev.paidPaise)})`
+        : 'Unpaid (Carried Forward)';
+    breakdownRows.push([
+      `${prev.monthLabel} pending`,
+      groupSummary || '-',
+      statusInfo,
+      formatPdfInr(prev.pendingPaise),
+    ]);
+  }
+
+  const currentGroups = Array.from(
+    new Set(data.currentMonthItems.map((i) => `${i.groupName} (M${i.monthNumber})`)),
+  ).join(', ');
+  const currentStatus =
+    data.currentMonthItems.length === 0
+      ? 'No current month bill'
+      : data.summary.currentMonthPendingPaise <= 0
+        ? 'Paid'
+        : data.summary.currentMonthPaidPaise > 0
+          ? `Partially Paid (Paid ${formatPdfInr(data.summary.currentMonthPaidPaise)})`
+          : 'Current Month Bill (Unpaid)';
+
+  breakdownRows.push([
+    `${data.selectedMonthLabel} current bill`,
+    currentGroups || '-',
+    currentStatus,
+    formatPdfInr(data.summary.currentMonthBillPaise),
+  ]);
+  breakdownRows.push([
+    'Total amount due',
+    'Opening pending + Current month bill',
+    data.summary.closingPendingPaise <= 0 ? 'Settled' : 'Cumulative Due',
+    formatPdfInr(data.summary.totalAmountDuePaise),
+  ]);
+
+  if (isTamil() || /[\u0B80-\u0BFF]/.test(JSON.stringify(data))) {
+    const filename = buildStatementFilename(data.customer.full_name, data.selectedMonth).replace(/\.pdf$/i, '');
+    return localTablePdf(
+      filename,
+      `${companyName} · ${titleText}`,
+      [
+        [companyAddress, contactLine].filter(Boolean).join('  |  '),
+        `${data.customer.full_name} (${data.customer.customer_code}) · ${data.customer.mobile}`,
+        `Billing Period: ${data.selectedMonthLabel} · Statement: ${data.statementNumber} · Date: ${formatDateDDMMYYYY(data.generatedDate)}`,
+        `Opening Pending: ${formatPdfInr(data.summary.openingPendingPaise)} | Current Bill: ${formatPdfInr(data.summary.currentMonthBillPaise)} | Total Due: ${formatPdfInr(data.summary.totalAmountDuePaise)}`,
+        `Paid (Current Month): ${formatPdfInr(data.summary.currentMonthPaidPaise)} | Remaining Pending Balance: ${formatPdfInr(data.summary.closingPendingPaise)}`,
+        carryNote,
+      ],
+      ['Description', 'Chit Groups', 'Status / Details', 'Amount'],
+      breakdownRows,
+      false,
+      false,
+    );
+  }
+
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 36;
+
+  // Header Banner
+  doc.setFillColor(20, 36, 58);
+  doc.rect(0, 0, pageWidth, 92, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text(companyName, margin, 32);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  if (companyAddress) doc.text(companyAddress, margin, 49, { maxWidth: 290 });
+  if (contactLine) doc.text(contactLine, margin, 72);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(titleText, pageWidth - margin, 30, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(`Ref: ${data.statementNumber}`, pageWidth - margin, 48, { align: 'right' });
+  doc.text(`Billing Month: ${data.selectedMonthLabel}`, pageWidth - margin, 62, { align: 'right' });
+  doc.text(`Generated: ${formatDateDDMMYYYY(data.generatedDate)}`, pageWidth - margin, 76, { align: 'right' });
+
+  // Customer Details Card (supports long names cleanly)
+  const nameLines = doc.splitTextToSize(data.customer.full_name, 255) as string[];
+  const cardHeight = Math.max(82, 54 + nameLines.length * 14);
+  doc.setDrawColor(226, 232, 240);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(margin, 108, pageWidth - margin * 2, cardHeight, 4, 4, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(117, 129, 149);
+  doc.text('BILLED TO CUSTOMER', margin + 12, 125);
+  doc.text('BILLING PERIOD DETAILS', 330, 125);
+
+  doc.setTextColor(24, 34, 48);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(nameLines, margin + 12, 142);
+
+  const afterNameY = 142 + nameLines.length * 13;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(`Customer ID: ${data.customer.customer_code}  |  Mobile: ${data.customer.mobile}`, margin + 12, afterNameY);
+
+  const allGroupNames = Array.from(
+    new Set([
+      ...data.carriedForwardMonths.flatMap((m) => m.dues.map((d) => d.groupName)),
+      ...data.currentMonthItems.map((i) => i.groupName),
+    ]),
+  ).join(', ');
+  doc.text(`Billing Month: ${data.selectedMonthLabel}`, 330, 142);
+  doc.text(`Chit Groups: ${allGroupNames || '-'}`, 330, 157, { maxWidth: pageWidth - margin - 340 });
+
+  // Monthly Billing Breakdown Table
+  const tableStartY = 108 + cardHeight + 18;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(20, 36, 58);
+  doc.text('Monthly Billing & Carried-Forward Balance Breakdown', margin, tableStartY);
+
+  autoTable(doc, {
+    startY: tableStartY + 8,
+    margin: { left: margin, right: margin, bottom: 72 },
+    headStyles: { fillColor: [36, 74, 115], textColor: 255, fontSize: 9 },
+    styles: { fontSize: 8.8, cellPadding: 5, textColor: [24, 34, 48] },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: { 3: { halign: 'right', fontStyle: 'bold' } },
+    head: [['Description', 'Chit / Installments', 'Status / Note', 'Amount']],
+    body: breakdownRows,
+    didParseCell(hookData) {
+      if (hookData.section === 'body' && hookData.row.index === breakdownRows.length - 1) {
+        hookData.cell.styles.fillColor = [238, 243, 249];
+        hookData.cell.styles.fontStyle = 'bold';
+      }
+    },
+  });
+
+  let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 18;
+  if (y + 128 > pageHeight - 72) {
+    doc.addPage();
+    y = 44;
+  }
+
+  // Payment & Balance Summary Card
+  doc.setFillColor(244, 246, 249);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(margin, y, pageWidth - margin * 2, 112, 4, 4, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(20, 36, 58);
+  doc.text('Payment & Balance Summary', margin + 14, y + 20);
+
+  const summaryRows: Array<[string, string, [number, number, number]]> = [
+    ['Opening pending balance (previous unpaid months):', formatPdfInr(data.summary.openingPendingPaise), [24, 34, 48]],
+    [`Current month bill (${data.selectedMonthLabel}):`, formatPdfInr(data.summary.currentMonthBillPaise), [24, 34, 48]],
+    ['Total amount due:', formatPdfInr(data.summary.totalAmountDuePaise), [20, 36, 58]],
+    [`Amount paid (${data.selectedMonthLabel}):`, formatPdfInr(data.summary.currentMonthPaidPaise), [22, 134, 92]],
+    ['Previous payments credited (earlier months):', formatPdfInr(data.summary.previousPaidPaise), [71, 85, 105]],
+    [
+      'Remaining pending balance:',
+      formatPdfInr(data.summary.closingPendingPaise),
+      data.summary.closingPendingPaise > 0 ? [185, 28, 28] : [22, 134, 92],
+    ],
+  ];
+
+  let sy = y + 36;
+  for (const [label, value, color] of summaryRows) {
+    const isFinal = label.startsWith('Remaining pending balance');
+    doc.setFont('helvetica', isFinal ? 'bold' : 'normal');
+    doc.setFontSize(isFinal ? 10 : 9);
+    doc.setTextColor(71, 85, 105);
+    doc.text(label, margin + 14, sy);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...color);
+    doc.text(value, pageWidth - margin - 14, sy, { align: 'right' });
+    sy += 14;
+  }
+
+  y += 130;
+
+  // Current Month Installments Table (if any)
+  if (data.currentMonthItems.length > 0) {
+    if (y + 70 > pageHeight - 72) {
+      doc.addPage();
+      y = 44;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(20, 36, 58);
+    doc.text(`${data.selectedMonthLabel} Installment Schedule`, margin, y);
+
+    autoTable(doc, {
+      startY: y + 8,
+      margin: { left: margin, right: margin, bottom: 72 },
+      headStyles: { fillColor: [36, 74, 115], textColor: 255, fontSize: 8.5 },
+      styles: { fontSize: 8.5, cellPadding: 4, textColor: [24, 34, 48] },
+      columnStyles: { 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right', fontStyle: 'bold' } },
+      head: [['Group', 'Membership', 'Chit Month', 'Bill Amount', 'Paid', 'Pending']],
+      body: data.currentMonthItems.map((item) => [
+        item.slotHolderName ? `${item.groupName} (${item.slotHolderName})` : item.groupName,
+        item.membershipCode,
+        `M${item.monthNumber} (${formatDateDDMMYYYY(item.dueDate)})`,
+        formatPdfInr(item.billedPaise),
+        formatPdfInr(item.paidPaise),
+        formatPdfInr(item.pendingPaise),
+      ]),
+    });
+
+    y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 18;
+  }
+
+  // Payments Recorded Section (only actual COMPLETED payments)
+  if (data.paymentsIncluded.length > 0) {
+    if (y + 70 > pageHeight - 72) {
+      doc.addPage();
+      y = 44;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(20, 36, 58);
+    doc.text(`Recorded Payments Applied (Up to ${data.selectedMonthLabel})`, margin, y);
+
+    autoTable(doc, {
+      startY: y + 8,
+      margin: { left: margin, right: margin, bottom: 72 },
+      headStyles: { fillColor: [36, 74, 115], textColor: 255, fontSize: 8.5 },
+      styles: { fontSize: 8.5, cellPadding: 4, textColor: [24, 34, 48] },
+      columnStyles: { 5: { halign: 'right', fontStyle: 'bold' } },
+      head: [['Date', 'Receipt / Payment #', 'Group', 'Billing Month', 'Method', 'Amount Paid']],
+      body: data.paymentsIncluded.map((p) => [
+        formatDateDDMMYYYY(p.payment_date),
+        p.receipt_number || p.payment_code || '-',
+        p.group_name,
+        formatYearMonthLabel(p.due_year_month),
+        p.payment_method.replaceAll('_', ' '),
+        formatPdfInr(p.amount_paise),
+      ]),
+    });
+  }
+
+  // Footers across all pages
+  const totalPages = doc.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i += 1) {
+    doc.setPage(i);
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, pageHeight - 54, pageWidth - margin, pageHeight - 54);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(carryNote, margin, pageHeight - 40, { maxWidth: pageWidth - margin * 2 - 120 });
+    doc.text(
+      `${data.customer.customer_code}  |  ${data.statementNumber}  |  ${data.company?.phone || ''}`,
+      margin,
+      pageHeight - 24,
+    );
+    doc.text(`Page ${i} / ${totalPages}`, pageWidth - margin, pageHeight - 24, { align: 'right' });
+  }
+
+  return doc;
+}
+
+export function downloadMonthlyStatementPdf(data: MonthlyStatementPdfPayload): void {
+  if (!data || !data.customer?.full_name?.trim() || !data.selectedMonth?.trim()) {
+    throw new Error('Monthly statement details are incomplete and cannot be downloaded.');
+  }
+  const fileName = buildStatementFilename(data.customer.full_name, data.selectedMonth);
+  const doc = createMonthlyStatementDocument(data);
+  triggerPdfDownload(doc, fileName);
 }
 
 export function downloadReportPdf(params: {

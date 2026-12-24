@@ -1,6 +1,12 @@
 import { billingContact } from '../../shared/billing';
 import { whatsappEnabled, sendReminder } from '../whatsapp';
 import { whatsappNumber, type ReminderDue } from '../../shared/reminders';
+import { businessNow } from '../../shared/businessDate';
+import {
+  computeCumulativeMonthlyStatement,
+  type CumulativeDueInput,
+  type CumulativePaymentRecordInput,
+} from '../../shared/cumulativeMonthlyStatement';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -821,8 +827,8 @@ paymentRouter.get('/receipts', requireAuth, requirePermission('receipts.view'), 
 async function statement(category: string, memberId: number, month: number) {
   const fixed = category === 'FIXED';
   const key = fixed ? 'fixed_customer_id' : 'bid_member_id';
-  const dues = await pgQuery<{ month_number: number; balance: number }>(
-    `SELECT month_number, (installment_paise - amount_paid_paise) AS balance
+  const dues = await pgQuery<{ month_number: number; due_date: string; balance: number }>(
+    `SELECT month_number, due_date::text AS due_date, (installment_paise - amount_paid_paise) AS balance
      FROM ${fixed ? 'fixed_dues' : 'member_dues'} WHERE ${key} = $1 AND month_number <= $2`,
     [memberId, month],
   );
@@ -835,13 +841,18 @@ async function statement(category: string, memberId: number, month: number) {
      ORDER BY p.month_number, p.payment_date, r.id`,
     [memberId, category, month],
   );
-  const history: { month_number: number; payment_status?: string; amount_paise?: number }[] = [];
+  const history: { month_number: number; due_date?: string; payment_status?: string; amount_paise?: number }[] = [];
   for (let n = 1; n <= month; n++) {
     const payments = rows.filter((r) => r.month_number === n);
     history.push(...payments);
     const due = dues.find((d) => d.month_number === n);
     if (due && due.balance > 0) {
-      history.push({ month_number: n, payment_status: 'UNPAID', amount_paise: due.balance });
+      history.push({
+        month_number: n,
+        due_date: due.due_date,
+        payment_status: 'UNPAID',
+        amount_paise: due.balance,
+      });
     } else if (!payments.length) {
       history.push({ month_number: n, payment_status: due ? 'PAID' : 'NOT_BILLED' });
     }
@@ -1031,6 +1042,137 @@ paymentRouter.get('/receipts/:id', requireAuth, requirePermission('receipts.view
     ...(await statement(String(receipt.chit_category), Number(receipt.membership_id), Number(receipt.month_number))),
   });
 });
+
+paymentRouter.get(
+  '/customers/:customerId/monthly-statement',
+  requireAuth,
+  requirePermission('receipts.view'),
+  async (req, res) => {
+    const rawCustomerId = String(req.params.customerId ?? '').trim();
+    const customerId = Number(rawCustomerId);
+    if (!/^\d+$/.test(rawCustomerId) || !Number.isSafeInteger(customerId) || customerId <= 0) {
+      res.status(400).json({ error: 'Invalid customer ID.' });
+      return;
+    }
+
+    const rawMonth = req.query.month !== undefined ? String(req.query.month).trim() : '';
+    const selectedMonth = rawMonth || businessNow().date.slice(0, 7);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth)) {
+      res.status(400).json({ error: 'Billing month must be in YYYY-MM format.' });
+      return;
+    }
+
+    const snapshot = await runPgTransaction(async (client) => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+
+      const customer = await pgQueryOne<{
+        id: number;
+        customer_code: string;
+        full_name: string;
+        mobile: string;
+        address: string | null;
+      }>(
+        'SELECT id, customer_code, full_name, mobile, address FROM customers WHERE id = $1',
+        [customerId],
+        client,
+      );
+      if (!customer) return null;
+
+      const rawCompany = await pgQueryOne<{
+        company_name?: string;
+        address?: string;
+        phone?: string;
+        email?: string;
+        receipt_footer_note?: string;
+      }>('SELECT company_name, address, phone, email, receipt_footer_note FROM company_settings LIMIT 1', [], client);
+
+      const dues = await pgQuery<CumulativeDueInput>(
+        `SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id, fc.membership_code,
+                fc.slot_holder_name, fg.group_name, fg.group_code, fd.month_number,
+                fd.due_date::text AS due_date, fd.installment_paise, fd.amount_paid_paise, fd.status
+         FROM fixed_dues fd
+         JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
+         JOIN fixed_groups fg ON fg.id = fc.group_id
+         WHERE fd.customer_id = $1
+           AND fc.membership_status != 'CANCELLED'
+           AND TO_CHAR(fd.due_date, 'YYYY-MM') <= $2
+         UNION ALL
+         SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id, bm.membership_code,
+                bm.slot_holder_name, bg.group_name, bg.group_code, md.month_number,
+                md.due_date::text AS due_date, md.installment_paise, md.amount_paid_paise, md.status
+         FROM member_dues md
+         JOIN bid_members bm ON bm.id = md.bid_member_id
+         JOIN bid_group bg ON bg.id = bm.bid_group_id
+         WHERE md.customer_id = $1
+           AND bm.status != 'REMOVED'
+           AND TO_CHAR(md.due_date, 'YYYY-MM') <= $2
+         ORDER BY due_date ASC, group_name ASC, membership_id ASC, due_id ASC`,
+        [customerId, selectedMonth],
+        client,
+      );
+
+      const payments = await pgQuery<CumulativePaymentRecordInput>(
+        `SELECT p.id, p.payment_code, p.chit_category,
+                COALESCE(p.fixed_due_id, p.member_due_id) AS due_id,
+                TO_CHAR(COALESCE(fd.due_date, md.due_date), 'YYYY-MM') AS due_year_month,
+                p.month_number,
+                COALESCE(fg.group_name, bg.group_name) AS group_name,
+                p.payment_date::text AS payment_date,
+                p.amount_paise,
+                p.payment_method,
+                p.payment_status,
+                p.transaction_ref,
+                r.receipt_number
+         FROM payments p
+         LEFT JOIN receipts r ON r.payment_id = p.id
+         LEFT JOIN fixed_dues fd ON fd.id = p.fixed_due_id
+         LEFT JOIN fixed_customers fc ON fc.id = p.fixed_customer_id
+         LEFT JOIN fixed_groups fg ON fg.id = fc.group_id
+         LEFT JOIN member_dues md ON md.id = p.member_due_id
+         LEFT JOIN bid_members bm ON bm.id = p.bid_member_id
+         LEFT JOIN bid_group bg ON bg.id = bm.bid_group_id
+         WHERE p.customer_id = $1
+           AND p.payment_status = 'COMPLETED'
+           AND COALESCE(p.fixed_due_id, p.member_due_id) IS NOT NULL
+           AND TO_CHAR(COALESCE(fd.due_date, md.due_date), 'YYYY-MM') <= $2
+         ORDER BY p.payment_date ASC, p.id ASC`,
+        [customerId, selectedMonth],
+        client,
+      );
+
+      const computed = computeCumulativeMonthlyStatement({
+        customerCode: customer.customer_code,
+        selectedMonth,
+        dues,
+        payments,
+        generatedDate: businessNow().date,
+      });
+
+      const company = {
+        company_name: billingContact.name,
+        address: rawCompany?.address || billingContact.address,
+        phone: rawCompany?.phone || billingContact.phone,
+        email: rawCompany?.email === 'accounts@chitflow.in' ? '' : rawCompany?.email || '',
+        receipt_footer_note:
+          rawCompany?.receipt_footer_note ||
+          'Previous unpaid monthly dues are carried forward into the current month\'s outstanding balance.',
+      };
+
+      return {
+        customer,
+        company,
+        ...computed,
+      };
+    });
+
+    if (!snapshot) {
+      res.status(404).json({ error: 'Customer not found.' });
+      return;
+    }
+
+    res.json(snapshot);
+  },
+);
 
 paymentRouter.delete(
   '/:id',
