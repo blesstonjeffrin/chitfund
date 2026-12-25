@@ -117,7 +117,7 @@ export function localCustomerPdf(data: CustomerExportPayload) {
   ];
   localTablePdf(
     `${c.customer_code}_customer_details`,
-    `${data.company?.company_name || 'ChitPro'} · ${c.full_name} (${c.customer_code})`,
+    `${data.company?.company_name || 'Alaiamman Chit Fund'} · ${c.full_name} (${c.customer_code})`,
     [
       `${t('Mobile')}: ${c.mobile} | ${t('Status')}: ${c.status} | ${t('Registered')}: ${c.registration_date}`,
       `${t('Address')}: ${[c.address, c.city, c.district, c.state, c.pin_code].filter(Boolean).join(', ')}`,

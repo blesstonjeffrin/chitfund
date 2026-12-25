@@ -16,7 +16,12 @@ it('uses the selected customer and balance in either language',()=>{
   expect(reminder({...due, customer_mobile:'0000020091'}, false).url).toBe('');
   const draft = reminder(due,false);
   expect(draft.url).toMatch(/^https:\/\/wa.me\/919876543210/);
-  expect(new URL(draft.url).searchParams.get('text')).toContain('A & B');
+  const text = new URL(draft.url).searchParams.get('text') || '';
+  expect(text.startsWith('Greetings from Alaiamman Chit Fund!')).toBe(true);
+  expect(text).toContain('A & B');
+  expect(text).toContain('Group A, Month 7');
+  expect(text).toContain('15-12-2026');
+  expect(text.match(/Greetings from Alaiamman Chit Fund!/g)).toHaveLength(1);
   expect(draft.text).toContain('1,234.50');
   expect(reminder(due,true).text).toContain('7ஆம்');
   expect(reminder({...due,balance_paise:0},false).url).toBe('');

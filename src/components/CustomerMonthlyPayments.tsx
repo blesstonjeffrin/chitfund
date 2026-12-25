@@ -49,9 +49,15 @@ export function monthlyPayments(schedule: ScheduledDue[], month: string) {
 
 export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: BillDetails & { schedule: ScheduledDue[]; canDownload: boolean }) {
   const current = businessNow().date.slice(0, 7);
-  const defaultBillMonth = shiftYearMonth(current, -1);
-  const months = [...new Set([defaultBillMonth, current, ...schedule.map(d => d.due_date.slice(0, 7))])].sort();
-  const [month, setMonth] = useState(defaultBillMonth);
+  const previousMonth = shiftYearMonth(current, -1);
+  const months = [...new Set([previousMonth, current, ...schedule.map(d => d.due_date.slice(0, 7))])].sort();
+  const [month, setMonth] = useState(current);
+
+  useEffect(() => {
+    setMonth(current);
+    setFilter('ALL');
+    setActionError(null);
+  }, [details.customer.id, details.customer.customer_code, current]);
   const [filter, setFilter] = useState<PaymentFilter>('ALL');
   const [actionError, setActionError] = useState<string | null>(null);
   const [downloadingImage, setDownloadingImage] = useState(false);
@@ -154,7 +160,7 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
             mobile: details.customer.mobile,
           },
           company: {
-            company_name: 'Alai Amman Chit Fund',
+            company_name: 'Alaiamman Chit Fund',
             address: details.contact?.address || '',
             phone: details.contact?.phone || '',
           },

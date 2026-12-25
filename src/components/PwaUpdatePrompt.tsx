@@ -40,7 +40,7 @@ export function PwaUpdatePrompt() {
       aria-live="polite"
       className="bg-[#14243A] text-white px-4 py-2 text-xs flex flex-wrap items-center justify-center gap-3 no-print"
     >
-      <span>{tr('A newer version of Alai Amman Chit Fund is ready.')}</span>
+      <span>{tr('A newer version of Alaiamman Chit Fund is ready.')}</span>
       <Button
         type="button"
         size="sm"

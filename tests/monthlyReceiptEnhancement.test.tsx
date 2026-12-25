@@ -73,7 +73,7 @@ function makeStatementPayload(overrides: Partial<MonthlyStatementPdfPayload> = {
       mobile: '+91 98765 43210',
     },
     company: {
-      company_name: 'Alai Amman Chit Fund',
+      company_name: 'Alaiamman Chit Fund',
       address: 'Varatharajapuram, Madurai',
       phone: '9566085667',
       email: 'support@alaiamman.in',
@@ -227,7 +227,7 @@ describe('Change 3: Monthly Receipt PNG Image Model & High-DPI Export', () => {
     // Deterministic across repeated downloads
     expect(model1).toEqual(model2);
     expect(model1.filename).toBe('Kaviya_November_2026_Receipt.png');
-    expect(model1.companyName).toBe('Alai Amman Chit Fund');
+    expect(model1.companyName).toBe('Alaiamman Chit Fund');
     expect(model1.customerName).toBe('Kaviya');
     expect(model1.customerCode).toBe('CUS-0042');
     expect(model1.selectedMonthLabel).toBe('November 2026');

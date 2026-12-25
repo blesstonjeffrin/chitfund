@@ -79,7 +79,7 @@ function formatMonthLabelSafe(yearMonth: string): string {
 export function buildMonthlyReceiptImageModel(
   data: MonthlyStatementPdfPayload,
 ): MonthlyReceiptImageModel {
-  const companyName = data.company?.company_name?.trim() || 'Alai Amman Chit Fund';
+  const companyName = data.company?.company_name?.trim() || 'Alaiamman Chit Fund';
   const companyAddress = data.company?.address?.trim() || '';
   const contactLine = [data.company?.phone?.trim(), data.company?.email?.trim()].filter(Boolean).join('  |  ');
   const title = data.isPaymentReceivedInSelectedMonth

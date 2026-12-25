@@ -311,7 +311,7 @@ function triggerPdfDownload(doc: jsPDF, filename: string): void {
  * carry-forward of prior unpaid monthly balances.
  */
 export function createMonthlyStatementDocument(data: MonthlyStatementPdfPayload) {
-  const companyName = data.company?.company_name || 'Alai Amman Chit Fund';
+  const companyName = data.company?.company_name || 'Alaiamman Chit Fund';
   const companyAddress = data.company?.address || '';
   const contactLine = [data.company?.phone, data.company?.email].filter(Boolean).join('  |  ');
   const carryNote = "Previous unpaid monthly dues are carried forward into the current month's outstanding balance.";
@@ -789,10 +789,10 @@ export function createCustomerDetailsDocument(data: CustomerExportPayload) {
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 36;
   const c = data.customer;
-  const companyName = data.company?.company_name || 'ChitPro Financial Services';
+  const companyName = data.company?.company_name || 'Alaiamman Chit Fund';
   const generatedStr = formatDateTimeDDMMYYYY(data.generatedAt);
 
-  // Header Banner (ChitPro branding)
+  // Header Banner (Alaiamman branding)
   doc.setFillColor(20, 36, 58); // #14243A
   doc.rect(0, 0, pageWidth, 84, 'F');
   doc.setTextColor(255, 255, 255);

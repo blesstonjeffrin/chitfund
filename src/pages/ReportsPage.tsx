@@ -145,7 +145,7 @@ export function ReportsPage() {
     void import('@/lib/pdfGenerator').then(({ downloadReportPdf }) =>
       downloadReportPdf({
         title,
-        companyName: data.company?.company_name || 'ChitFlow Financial Services',
+        companyName: data.company?.company_name || 'Alaiamman Chit Fund',
         companyAddress: data.company?.address || '',
         filterSummary: filterSummaryText || tr("All Records"),
         columns: columns.map(prettyHeader),

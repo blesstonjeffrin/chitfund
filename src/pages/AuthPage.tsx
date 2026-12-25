@@ -76,10 +76,10 @@ export function AuthPage() {
       <header className="h-16 bg-white border-b border-[#E2E8F0] px-4 lg:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
         <div className="flex items-center gap-2.5 min-w-0">
           <div className="w-9 h-9 rounded-lg bg-[#14243A] text-white flex items-center justify-center font-bold text-sm shrink-0 shadow-xs">
-            CF
+            AC
           </div>
           <div className="min-w-0">
-            <div className="text-sm font-bold text-[#182230] truncate">ChitFlow Pro</div>
+            <div className="text-sm font-bold text-[#182230] truncate">Alaiamman Chit Fund</div>
           </div>
         </div>
 
@@ -99,9 +99,9 @@ export function AuthPage() {
         <div className="w-full max-w-lg">
           <div className="text-center mb-6">
             <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-[#14243A] text-white font-bold text-lg shadow-sm mb-3">
-              CF
+              AC
             </div>
-            <h1 className="text-xl font-bold text-[#182230]">ChitFlow Pro</h1>
+            <h1 className="text-xl font-bold text-[#182230]">Alaiamman</h1>
           </div>
 
         {needsInitialSetup ? (
@@ -247,14 +247,14 @@ export function AuthPage() {
             {isInstalled ? (
               <div className="flex items-center justify-center gap-2 text-xs text-[#106344] font-medium">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-[#16865C]" />
-                <span>{tr('Alai Amman Chit Fund is installed on this device.')}</span>
+                <span>{tr('Alaiamman Chit Fund is installed on this device.')}</span>
               </div>
             ) : canInstall ? (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-[#182230] flex items-center gap-1.5">
                     <Smartphone className="w-3.5 h-3.5 text-[#14243A] shrink-0" />
-                    <span>{tr('Install Alai Amman Chit Fund')}</span>
+                    <span>{tr('Install Alaiamman Chit Fund')}</span>
                   </div>
                   <p className="text-[11px] text-[#758195] mt-0.5">
                     {tr('Install the app for quick and convenient access from your device.')}
@@ -283,7 +283,7 @@ export function AuthPage() {
               <div className="space-y-1.5">
                 <div className="text-xs font-semibold text-[#182230] flex items-center gap-1.5">
                   <Smartphone className="w-3.5 h-3.5 text-[#14243A] shrink-0" />
-                  <span>{tr('Install Alai Amman Chit Fund')}</span>
+                  <span>{tr('Install Alaiamman Chit Fund')}</span>
                 </div>
                 <p className="text-[11px] text-[#758195]">
                   {tr('Install the app for quick and convenient access from your device.')}
@@ -299,7 +299,7 @@ export function AuthPage() {
               <div className="flex items-start gap-2 text-[11px] text-[#758195]">
                 <Smartphone className="w-3.5 h-3.5 text-[#14243A] shrink-0 mt-0.5" />
                 <div>
-                  <span className="font-semibold text-[#182230]">{tr('Install Alai Amman Chit Fund')}: </span>
+                  <span className="font-semibold text-[#182230]">{tr('Install Alaiamman Chit Fund')}: </span>
                   <span>
                     {tr('Open this page in Chrome or Edge (or tap your browser menu → Add to Home screen) to install on your device.')}
                   </span>

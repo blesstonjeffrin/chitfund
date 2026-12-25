@@ -46,8 +46,8 @@ describe('Phase 6 PWA Manifest, Icons, Offline Guard & Admin Login Install Place
       icons: Array<{ src: string; sizes: string; type: string; purpose?: string }>;
     };
 
-    expect(manifest.name).toBe('Alai Amman Chit Fund');
-    expect(manifest.short_name).toBe('Alai Amman');
+    expect(manifest.name).toBe('Alaiamman Chit Fund');
+    expect(manifest.short_name).toBe('Alaiamman');
     expect(manifest.start_url).toBe('/');
     expect(manifest.scope).toBe('/');
     expect(manifest.display).toBe('standalone');
@@ -79,7 +79,7 @@ describe('Phase 6 PWA Manifest, Icons, Offline Guard & Admin Login Install Place
   it('places PWA install section strictly at the bottom of Admin Login page and excludes it from authenticated shell', () => {
     const authHtml = renderToStaticMarkup(<AuthPage />);
     const signInIndex = authHtml.indexOf('Sign in');
-    const installIndex = authHtml.indexOf('Install Alai Amman Chit Fund');
+    const installIndex = authHtml.indexOf('Install Alaiamman Chit Fund');
     expect(signInIndex).toBeGreaterThan(-1);
     expect(installIndex).toBeGreaterThan(signInIndex);
 
@@ -88,7 +88,7 @@ describe('Phase 6 PWA Manifest, Icons, Offline Guard & Admin Login Install Place
         <div>Dashboard Content</div>
       </AppShell>,
     );
-    expect(shellHtml).not.toContain('Install Alai Amman Chit Fund');
+    expect(shellHtml).not.toContain('Install Alaiamman Chit Fund');
     expect(shellHtml).not.toContain('Install App');
   });
 

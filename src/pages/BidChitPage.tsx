@@ -819,7 +819,7 @@ export function BidChitPage({
     void import('@/lib/pdfGenerator').then(({ downloadReportPdf }) =>
       downloadReportPdf({
         title: `${tr('Auction Report')} — ${group.group_name}`,
-        companyName: 'ChitFlow Financial Services Pvt. Ltd.',
+        companyName: 'Alaiamman Chit Fund',
         companyAddress: `${group.group_code} · ${group.scheme_name} · ${group.member_count} capacity`,
         filterSummary: `Rounding: ${group.rounding_policy} | Commission: 3%`,
         columns: [tr("Month"), tr("Date"), tr("Type"), tr("Winner"), tr("Applied Bid"), tr("Payout"), tr("Commission"), tr('Members'), 'Dividend/Member', tr("Installment")],

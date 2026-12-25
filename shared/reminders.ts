@@ -179,8 +179,36 @@ export function reminder(due: ReminderDue, tamil: boolean) {
   const amount = formatINR(due.balance_paise);
   const date = due.due_date.split('-').reverse().join('-');
   const text = tamil
-    ? `வணக்கம் ${name}, ${group} சீட்டின் ${month}ஆம் மாதத் தவணையில் செலுத்த வேண்டிய தொகை ${amount}. கடைசி தேதி ${date}. ஏற்கனவே செலுத்தியிருந்தால் இந்தச் செய்தியைப் புறக்கணிக்கவும். நன்றி.`
-    : `Hello ${name}, your remaining payment for ${group}, month ${month}, is ${amount}. Due date: ${date}. If you have already paid, please ignore this reminder. Thank you.`;
+    ? [
+        'அலையம்மன் சிட் பண்ட் நல்வாழ்த்துக்கள்!',
+        '',
+        `வணக்கம் ${name},`,
+        '',
+        `${group} சீட்டின் ${month}ஆம் மாதத் தவணையில் செலுத்த வேண்டிய தொகை ${amount}.`,
+        '',
+        `கடைசி தேதி: ${date}.`,
+        '',
+        'ஏற்கனவே செலுத்தியிருந்தால் இந்தச் செய்தியைப் புறக்கணிக்கவும்.',
+        '',
+        'நன்றி!',
+        '',
+        'அலையம்மன் சிட் பண்ட்',
+      ].join('\n')
+    : [
+        'Greetings from Alaiamman Chit Fund!',
+        '',
+        `Hello ${name},`,
+        '',
+        `Your remaining payment for ${group}, Month ${month}, is ${amount}.`,
+        '',
+        `Due date: ${date}.`,
+        '',
+        'If you have already made the payment, please ignore this reminder.',
+        '',
+        'Thank you!',
+        '',
+        'Alaiamman Chit Fund',
+      ].join('\n');
   const phone = whatsappNumber(due.customer_mobile);
   return { phone, text, values: [name, group, month, amount, date],
     url: phone && due.balance_paise > 0 ? 'https://wa.me/' + phone + '?text=' + encodeURIComponent(text) : '' };
@@ -213,58 +241,35 @@ export function buildInstallmentWhatsAppLink(params: InstallmentWhatsAppParams) 
   let message: string;
   if (params.status === 'PAID') {
     message = [
-      `Dear ${name},`,
+      'Greetings from Alaiamman Chit Fund!',
       '',
-      'Thank you for your payment.',
+      `Hello ${name},`,
       '',
-      `We are pleased to confirm that we have received your installment payment for ${group}, Month ${month}.`,
+      `We confirm your payment receipt for ${group}, Month ${month}.`,
       '',
       `Payment Amount: ${amount}`,
       `Payment Date: ${paymentDate}`,
       `Receipt Number: ${params.receiptNumber || 'Recorded'}`,
       '',
-      'Thank you for your continued trust and cooperation.',
+      'Thank you!',
       '',
-      'Regards,',
-      'ChitPro Administration',
-    ].join('\n');
-  } else if (params.status === 'OVERDUE') {
-    message = [
-      `Dear ${name},`,
-      '',
-      'We hope you are doing well.',
-      '',
-      `We would like to kindly remind you that your monthly installment for ${group}, Month ${month} was due on ${dueDate} and is currently unpaid.`,
-      '',
-      `Pending Installment Amount: ${amount}`,
-      '',
-      'We kindly request you to arrange the payment at your earliest convenience.',
-      '',
-      'If you have already made the payment, please ignore this reminder.',
-      '',
-      'Thank you for your cooperation.',
-      '',
-      'Regards,',
-      'ChitPro Administration',
+      'Alaiamman Chit Fund',
     ].join('\n');
   } else {
     message = [
-      `Dear ${name},`,
+      'Greetings from Alaiamman Chit Fund!',
       '',
-      'We hope you are doing well.',
+      `Hello ${name},`,
       '',
-      `This is a gentle reminder regarding your monthly installment for ${group}, Month ${month}.`,
+      `Your remaining payment for ${group}, Month ${month}, is ${amount}.`,
       '',
-      `The pending installment amount is ${amount}, and the due date is ${dueDate}.`,
-      '',
-      'We kindly request you to make the payment at your convenience.',
+      `Due date: ${dueDate}.`,
       '',
       'If you have already made the payment, please ignore this reminder.',
       '',
-      'Thank you for your cooperation.',
+      'Thank you!',
       '',
-      'Regards,',
-      'ChitPro Administration',
+      'Alaiamman Chit Fund',
     ].join('\n');
   }
 

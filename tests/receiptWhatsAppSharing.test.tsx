@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Server } from 'node:http';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { businessNow } from '@shared/businessDate';
 import {
   buildMonthlyBillWhatsAppLink,
   buildPaymentReceiptWhatsAppLink,
@@ -227,7 +228,9 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
     expect(bidHtml).toContain('Share Receipt via WhatsApp');
     expect(bidHtml).toContain('RCP-2026-00031');
 
-    // CustomerMonthlyPayments (Customer Layer -> Customer Details -> Payments tab) renders Download Receipt PDF + WhatsApp icon
+    const currentYm = businessNow().date.slice(0, 7);
+
+    // CustomerMonthlyPayments (Customer Layer -> Customer Details -> Payments tab) renders Download Receipt + WhatsApp icon for current month
     const customerMonthlyHtml = renderToStaticMarkup(
       <CustomerMonthlyPayments
         customer={{
@@ -257,11 +260,11 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
             membership_code: 'FXM-A-0009',
             group_name: 'A1',
             month_number: 2,
-            due_date: '2026-11-15',
+            due_date: `${currentYm}-15`,
             installment_paise: 500_000,
             amount_paid_paise: 500_000,
             balance_paise: 0,
-            paid_date: '2026-11-15',
+            paid_date: `${currentYm}-15`,
             receipt_id: 77,
             receipt_number: 'RCP-2026-00077',
             transaction_ref: 'CUST-TX-77',
@@ -340,7 +343,7 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
             membership_code: 'FXM-A-0010',
             group_name: 'A1',
             month_number: 2,
-            due_date: '2026-11-15',
+            due_date: `${currentYm}-15`,
             installment_paise: 500_000,
             amount_paid_paise: 0,
             balance_paise: 500_000,

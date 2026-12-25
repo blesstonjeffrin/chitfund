@@ -1,7 +1,7 @@
 {
-  "name": "Alai Amman Chit Fund",
-  "short_name": "Alai Amman",
-  "description": "Alai Amman Chit Fund Management Software",
+  "name": "Alaiamman Chit Fund",
+  "short_name": "Alaiamman",
+  "description": "Alaiamman Chit Fund Management Software",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

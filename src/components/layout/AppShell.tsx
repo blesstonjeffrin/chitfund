@@ -177,11 +177,11 @@ export function AppShell({
       <div className="h-16 px-4 border-b border-white/10 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2.5 overflow-hidden">
           <div className="w-8 h-8 rounded-lg bg-[#3676B8] flex items-center justify-center shrink-0 font-bold text-sm">
-            CF
+            AC
           </div>
           {(!collapsed || isMobile) && (
             <div className="truncate">
-              <div className="text-sm font-bold tracking-tight">ChitFlow Pro</div>
+              <div className="text-sm font-bold tracking-tight">Alaiamman</div>
             </div>
           )}
         </div>

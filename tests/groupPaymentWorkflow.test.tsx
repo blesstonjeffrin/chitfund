@@ -92,12 +92,13 @@ describe('WhatsApp Click-to-Chat message generation', () => {
 
     expect(built).not.toBeNull();
     expect(built!.url.startsWith('https://wa.me/919876543210?text=')).toBe(true);
-    expect(built!.message).toContain('Dear Arjun & Sons');
+    expect(built!.message).toContain('Greetings from Alaiamman Chit Fund!');
+    expect(built!.message).toContain('Hello Arjun & Sons,');
     expect(built!.message).toContain('Month 2');
     expect(built!.message).toContain('Series A — Batch #1? (2026)');
     expect(built!.message).toContain('Payment Date: 02-08-2026');
     expect(built!.message).toContain('Receipt Number: RCP-2026-00012');
-    expect(built!.message).toContain('ChitPro Administration');
+    expect(built!.message).toContain('Alaiamman Chit Fund');
     // URL query must encode &, ?, # safely
     const encodedPart = built!.url.split('?text=')[1];
     expect(encodedPart).not.toContain('&');
@@ -117,8 +118,10 @@ describe('WhatsApp Click-to-Chat message generation', () => {
     });
     expect(pending).not.toBeNull();
     expect(pending!.url).toContain('https://wa.me/919845011223?text=');
-    expect(pending!.message).toContain('gentle reminder');
-    expect(pending!.message).not.toContain('successfully received');
+    expect(pending!.message).toContain('Greetings from Alaiamman Chit Fund!');
+    expect(pending!.message).toContain('Hello Meenakshi,');
+    expect(pending!.message).toContain('Due date: 01-01-2027.');
+    expect(pending!.message).not.toContain('Payment Date:');
 
     const overdue = buildInstallmentWhatsAppLink({
       customerMobile: '9845011223',
@@ -130,8 +133,9 @@ describe('WhatsApp Click-to-Chat message generation', () => {
       status: 'OVERDUE',
     });
     expect(overdue).not.toBeNull();
-    expect(overdue!.message).toContain('due on 01-10-2026');
-    expect(overdue!.message).toContain('currently unpaid');
+    expect(overdue!.message).toContain('Greetings from Alaiamman Chit Fund!');
+    expect(overdue!.message).toContain('Due date: 01-10-2026.');
+    expect(overdue!.message).toContain('Alaiamman Chit Fund');
   });
 
   it('returns empty url when customer mobile number is invalid', () => {
