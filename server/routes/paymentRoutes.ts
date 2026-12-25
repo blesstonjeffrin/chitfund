@@ -3,7 +3,9 @@ import { whatsappEnabled, sendReminder } from '../whatsapp';
 import { whatsappNumber, type ReminderDue } from '../../shared/reminders';
 import { businessNow } from '../../shared/businessDate';
 import {
+  computeCombinedFifoAllocations,
   computeCumulativeMonthlyStatement,
+  type CombinedAllocatableDueInput,
   type CumulativeDueInput,
   type CumulativePaymentRecordInput,
 } from '../../shared/cumulativeMonthlyStatement';
@@ -1171,6 +1173,293 @@ paymentRouter.get(
     }
 
     res.json(snapshot);
+  },
+);
+
+paymentRouter.post(
+  '/customers/:customerId/settle-combined',
+  requireAuth,
+  requirePermission('payments.record'),
+  async (req: AuthenticatedRequest, res) => {
+    const rawCustomerId = String(req.params.customerId ?? '').trim();
+    const customerId = Number(rawCustomerId);
+    if (!/^\d+$/.test(rawCustomerId) || !Number.isSafeInteger(customerId) || customerId <= 0) {
+      res.status(400).json({ error: 'Invalid customer ID.' });
+      return;
+    }
+
+    const schema = z.object({
+      selectedMonth: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
+      amountPaise: z.number().int().positive(),
+      paymentMethod: z.enum(['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER']),
+      paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      transactionRef: z.string().max(100).optional().nullable(),
+      notes: z.string().max(500).optional().nullable(),
+      idempotencyKey: z.string().max(100).optional(),
+    });
+
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid combined settlement payload', issues: parsed.error.issues });
+      return;
+    }
+
+    const d = parsed.data;
+    const trimmedRef = d.transactionRef && d.transactionRef.trim() ? d.transactionRef.trim() : null;
+
+    try {
+      const outcome = await runPgTransaction(async (client) => {
+        const customer = await pgQueryOne<{ id: number; full_name: string }>(
+          'SELECT id, full_name FROM customers WHERE id = $1',
+          [customerId],
+          client,
+        );
+        if (!customer) {
+          throw new Error('Customer not found.');
+        }
+
+        if (d.idempotencyKey) {
+          const existingIdem = await pgQueryOne<{ id: number; payment_code: string }>(
+            'SELECT id, payment_code FROM payments WHERE idempotency_key = $1 OR idempotency_key LIKE $2 LIMIT 1',
+            [d.idempotencyKey, `${d.idempotencyKey}:%`],
+            client,
+          );
+          if (existingIdem) {
+            return {
+              conflictError: `Duplicate submission prevented (already recorded as ${existingIdem.payment_code}).`,
+            };
+          }
+        }
+
+        if (trimmedRef) {
+          const dupRef = await pgQueryOne<{ payment_code: string }>(
+            `SELECT payment_code FROM payments
+             WHERE (transaction_ref = $1 OR transaction_ref LIKE $2) AND payment_status != 'REVERSED'
+             LIMIT 1`,
+            [trimmedRef, `${trimmedRef} (#%`],
+            client,
+          );
+          if (dupRef) {
+            return {
+              conflictError: `Transaction reference "${trimmedRef}" is already linked to ${dupRef.payment_code}.`,
+            };
+          }
+        }
+
+        const fixedDues = await pgQuery<CombinedAllocatableDueInput & { pending_verify_count: number }>(
+          `SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id,
+                  fd.fixed_customer_id, NULL::integer AS bid_member_id,
+                  fc.membership_code, fc.slot_holder_name, fg.group_name, fg.group_code,
+                  fd.month_number, fd.due_date::text AS due_date,
+                  fd.installment_paise, fd.amount_paid_paise, fd.status,
+                  (SELECT COUNT(*)::int FROM payments p WHERE p.fixed_due_id = fd.id AND p.payment_status = 'PENDING_VERIFICATION') AS pending_verify_count
+           FROM fixed_dues fd
+           JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
+           JOIN fixed_groups fg ON fg.id = fc.group_id
+           WHERE fd.customer_id = $1
+             AND fc.membership_status != 'CANCELLED'
+             AND TO_CHAR(fd.due_date, 'YYYY-MM') <= $2
+             AND (fd.installment_paise - fd.amount_paid_paise) > 0
+           ORDER BY fd.due_date ASC, fd.id ASC
+           FOR UPDATE OF fd`,
+          [customerId, d.selectedMonth],
+          client,
+        );
+
+        const bidDues = await pgQuery<CombinedAllocatableDueInput & { pending_verify_count: number }>(
+          `SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id,
+                  NULL::integer AS fixed_customer_id, md.bid_member_id,
+                  bm.membership_code, bm.slot_holder_name, bg.group_name, bg.group_code,
+                  md.month_number, md.due_date::text AS due_date,
+                  md.installment_paise, md.amount_paid_paise, md.status,
+                  (SELECT COUNT(*)::int FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'PENDING_VERIFICATION') AS pending_verify_count
+           FROM member_dues md
+           JOIN bid_members bm ON bm.id = md.bid_member_id
+           JOIN bid_group bg ON bg.id = bm.bid_group_id
+           WHERE md.customer_id = $1
+             AND bm.status != 'REMOVED'
+             AND TO_CHAR(md.due_date, 'YYYY-MM') <= $2
+             AND (md.installment_paise - md.amount_paid_paise) > 0
+           ORDER BY md.due_date ASC, md.id ASC
+           FOR UPDATE OF md`,
+          [customerId, d.selectedMonth],
+          client,
+        );
+
+        const combinedDues = [...fixedDues, ...bidDues];
+        if (combinedDues.some((due) => Number(due.pending_verify_count || 0) > 0)) {
+          throw new Error(
+            'One or more pending dues have payments awaiting verification. Please verify them before recording a combined payment.',
+          );
+        }
+
+        const plan = computeCombinedFifoAllocations({
+          selectedMonth: d.selectedMonth,
+          dues: combinedDues,
+          paymentAmountPaise: d.amountPaise,
+        });
+
+        const dueMetaMap = new Map<string, CombinedAllocatableDueInput>();
+        for (const item of combinedDues) {
+          dueMetaMap.set(`${item.chit_category}:${item.due_id}`, item);
+        }
+
+        const createdPayments: Record<string, unknown>[] = [];
+        const createdReceipts: Record<string, unknown>[] = [];
+        const actorId = getActorUserId(req.user);
+
+        for (let i = 0; i < plan.allocations.length; i += 1) {
+          const alloc = plan.allocations[i];
+          const meta = dueMetaMap.get(`${alloc.chitCategory}:${alloc.dueId}`);
+          if (!meta) throw new Error('Allocated due metadata not found.');
+
+          let remainingAfterPaise = 0;
+          if (alloc.chitCategory === 'FIXED') {
+            await client.query(
+              `UPDATE fixed_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+              [alloc.newPaidPaise, alloc.newStatus, alloc.dueId],
+            );
+            const remRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) AS rem
+               FROM fixed_dues WHERE fixed_customer_id = $1`,
+              [meta.fixed_customer_id],
+              client,
+            );
+            remainingAfterPaise = remRow?.rem ?? 0;
+          } else {
+            await client.query(
+              `UPDATE member_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+              [alloc.newPaidPaise, alloc.newStatus, alloc.dueId],
+            );
+            const remRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) AS rem
+               FROM member_dues WHERE bid_member_id = $1`,
+              [meta.bid_member_id],
+              client,
+            );
+            remainingAfterPaise = remRow?.rem ?? 0;
+          }
+
+          const paymentId = await nextPgSequenceId('payments', 'id', client);
+          const paymentCode = `PAY-${String(paymentId).padStart(5, '0')}`;
+          const rowIdemKey = d.idempotencyKey
+            ? plan.allocations.length === 1
+              ? d.idempotencyKey
+              : `${d.idempotencyKey}:${i + 1}`
+            : null;
+          const rowRef = trimmedRef
+            ? plan.allocations.length === 1
+              ? trimmedRef
+              : `${trimmedRef} (#${i + 1}/${plan.allocations.length})`
+            : null;
+
+          const paymentRow = await pgQueryOne<Record<string, unknown>>(
+            `INSERT INTO payments (
+              id, payment_code, idempotency_key, customer_id, chit_category,
+              fixed_customer_id, fixed_due_id, bid_member_id, member_due_id,
+              month_number, amount_paise, payment_method, payment_status,
+              payment_date, transaction_ref, notes, recorded_by, verified_by
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'COMPLETED', $13, $14, $15, $16, $17)
+            RETURNING *`,
+            [
+              paymentId,
+              paymentCode,
+              rowIdemKey,
+              customerId,
+              alloc.chitCategory,
+              alloc.chitCategory === 'FIXED' ? meta.fixed_customer_id : null,
+              alloc.chitCategory === 'FIXED' ? alloc.dueId : null,
+              alloc.chitCategory === 'BID' ? meta.bid_member_id : null,
+              alloc.chitCategory === 'BID' ? alloc.dueId : null,
+              alloc.monthNumber,
+              alloc.allocatedPaise,
+              d.paymentMethod,
+              d.paymentDate,
+              rowRef,
+              d.notes ? d.notes.trim() : null,
+              actorId,
+              actorId,
+            ],
+            client,
+          );
+          if (paymentRow) createdPayments.push(paymentRow);
+
+          const receipt = await createReceiptForPayment(
+            {
+              paymentId,
+              customerId,
+              chitCategory: alloc.chitCategory,
+              groupName: alloc.groupName,
+              monthNumber: alloc.monthNumber,
+              amountPaise: alloc.allocatedPaise,
+              remainingOutstandingPaise: remainingAfterPaise,
+              paymentMethod: d.paymentMethod,
+              transactionRef: rowRef,
+              issuedDate: d.paymentDate,
+              issuedBy: actorId,
+            },
+            client,
+          );
+          if (receipt) createdReceipts.push(receipt as Record<string, unknown>);
+        }
+
+        const firstPaymentId = Number((createdPayments[0] as { id?: number } | undefined)?.id || 0);
+        await client.query(
+          `INSERT INTO notifications (type, title, message, severity, related_entity_type, related_entity_id)
+           VALUES ('PAYMENT_CONFIRMATION', $1, $2, 'SUCCESS', 'payments', $3)`,
+          [
+            `Combined Dues Settled (${d.selectedMonth})`,
+            `${customer.full_name} paid ₹${(d.amountPaise / 100).toLocaleString('en-IN')} across ${plan.allocations.length} installment(s).`,
+            firstPaymentId || null,
+          ],
+        );
+
+        await recordAuditLog(
+          {
+            user: req.user,
+            action: 'COMBINED_MONTHLY_PAYMENT_SETTLED',
+            entityType: 'customers',
+            entityId: customerId,
+            details: {
+              selectedMonth: d.selectedMonth,
+              totalAllocatedPaise: d.amountPaise,
+              remainingPendingPaise: Math.max(0, plan.totalPendingPaise - d.amountPaise),
+              allocations: plan.allocations.map((a) => ({
+                chitCategory: a.chitCategory,
+                dueId: a.dueId,
+                groupName: a.groupName,
+                dueYearMonth: a.dueYearMonth,
+                allocatedPaise: a.allocatedPaise,
+              })),
+            },
+            ipAddress: req.ip,
+          },
+          client,
+        );
+
+        return {
+          payments: createdPayments,
+          receipts: createdReceipts,
+          allocations: plan.allocations,
+          totalAllocatedPaise: d.amountPaise,
+          remainingPendingPaise: Math.max(0, plan.totalPendingPaise - d.amountPaise),
+        };
+      });
+
+      if ('conflictError' in outcome && outcome.conflictError) {
+        res.status(409).json({ error: outcome.conflictError });
+        return;
+      }
+
+      res.status(201).json(outcome);
+    } catch (err) {
+      const code = (err as { code?: string }).code;
+      if (code === '23505') {
+        res.status(409).json({ error: 'Duplicate payment or transaction reference prevented.' });
+        return;
+      }
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to settle combined dues.' });
+    }
   },
 );
 

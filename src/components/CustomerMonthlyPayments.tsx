@@ -1,14 +1,16 @@
-import { Download, Image as ImageIcon } from 'lucide-react';
-import { Button, ErrorBanner } from './ui/Primitives';
+import { CheckCircle2, ChevronDown, ChevronUp, Download, Image as ImageIcon, Wallet } from 'lucide-react';
+import { Button, ErrorBanner, InputField, Modal, SelectField } from './ui/Primitives';
 import { ReceiptWhatsAppActions, WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
 import { type BillDetails } from '@/lib/customerBill';
 import { downloadMonthlyCustomerBillImage } from '@/lib/billImageGenerator';
 import { downloadMonthlyStatementImage } from '@/lib/monthlyReceiptImage';
 import { getCumulativeMonthlyStatement } from '@/lib/installmentReceipt';
+import { api } from '@/lib/api';
 import type { MonthlyStatementPdfPayload } from '@/lib/pdfGenerator';
 import { useEffect, useMemo, useState } from 'react';
 import { businessNow, formatDateDDMMYYYY, shiftYearMonth } from '@shared/businessDate';
 import {
+  computeCombinedFifoAllocations,
   computeCumulativeMonthlyStatement,
   type CumulativePaymentRecordInput,
 } from '@shared/cumulativeMonthlyStatement';
@@ -47,21 +49,47 @@ export function monthlyPayments(schedule: ScheduledDue[], month: string) {
   };
 }
 
-export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: BillDetails & { schedule: ScheduledDue[]; canDownload: boolean }) {
+export function CustomerMonthlyPayments({
+  schedule,
+  canDownload,
+  canRecordPayment = false,
+  onPaymentRecorded,
+  ...details
+}: BillDetails & {
+  schedule: ScheduledDue[];
+  canDownload: boolean;
+  canRecordPayment?: boolean;
+  onPaymentRecorded?: () => void;
+}) {
   const current = businessNow().date.slice(0, 7);
   const previousMonth = shiftYearMonth(current, -1);
   const months = [...new Set([previousMonth, current, ...schedule.map(d => d.due_date.slice(0, 7))])].sort();
   const [month, setMonth] = useState(current);
+  const [filter, setFilter] = useState<PaymentFilter>('ALL');
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [downloadingImage, setDownloadingImage] = useState(false);
+  const [showPriorDetails, setShowPriorDetails] = useState(false);
+  const [remoteStatement, setRemoteStatement] = useState<MonthlyStatementPdfPayload | null>(null);
+
+  // Combined monthly + carried-forward settlement modal state
+  const [settleOpen, setSettleOpen] = useState(false);
+  const [settleAmountRupees, setSettleAmountRupees] = useState('');
+  const [settleMethod, setSettleMethod] = useState<'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CHEQUE' | 'OTHER'>('UPI');
+  const [settleDate, setSettleDate] = useState(() => businessNow().date);
+  const [settleRef, setSettleRef] = useState('');
+  const [settleNotes, setSettleNotes] = useState('');
+  const [settleIdemKey, setSettleIdemKey] = useState('');
+  const [settleSaving, setSettleSaving] = useState(false);
+  const [settleError, setSettleError] = useState<string | null>(null);
 
   useEffect(() => {
     setMonth(current);
     setFilter('ALL');
     setActionError(null);
+    setActionSuccess(null);
+    setShowPriorDetails(false);
   }, [details.customer.id, details.customer.customer_code, current]);
-  const [filter, setFilter] = useState<PaymentFilter>('ALL');
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [downloadingImage, setDownloadingImage] = useState(false);
-  const [remoteStatement, setRemoteStatement] = useState<MonthlyStatementPdfPayload | null>(null);
 
   const { rows } = monthlyPayments(schedule, month);
   const visible = rows.filter(d => filter === 'ALL' || filter === d.status);
@@ -124,6 +152,92 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
   const activeStatement =
     remoteStatement && remoteStatement.selectedMonth === month ? remoteStatement : localStatement;
   const { summary, carriedForwardMonths } = activeStatement;
+
+  const parsedSettlePaise = useMemo(() => {
+    const num = Number(settleAmountRupees);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    return Math.round(num * 100);
+  }, [settleAmountRupees]);
+
+  const settlePreview = useMemo(() => {
+    if (!settleOpen || parsedSettlePaise <= 0 || parsedSettlePaise > summary.closingPendingPaise) {
+      return null;
+    }
+    try {
+      return computeCombinedFifoAllocations({
+        selectedMonth: month,
+        dues: schedule,
+        paymentAmountPaise: parsedSettlePaise,
+      });
+    } catch {
+      return null;
+    }
+  }, [settleOpen, parsedSettlePaise, summary.closingPendingPaise, month, schedule]);
+
+  const openSettleModal = () => {
+    setSettleError(null);
+    setSettleAmountRupees(String(summary.closingPendingPaise / 100));
+    setSettleMethod('UPI');
+    setSettleDate(businessNow().date);
+    setSettleRef('');
+    setSettleNotes('');
+    setSettleIdemKey(`CMB-${details.customer.id || 0}-${month}-${Date.now()}`);
+    setSettleOpen(true);
+  };
+
+  const handleSettleCombined = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const custId = details.customer.id;
+    if (!custId || custId <= 0 || settleSaving) return;
+
+    if (parsedSettlePaise <= 0) {
+      setSettleError(t('Enter a valid positive payment amount.'));
+      return;
+    }
+    if (parsedSettlePaise > summary.closingPendingPaise) {
+      setSettleError(t('Payment amount cannot exceed combined pending balance.'));
+      return;
+    }
+
+    setSettleSaving(true);
+    setSettleError(null);
+    try {
+      const res = await api.post<{
+        totalAllocatedPaise: number;
+        remainingPendingPaise: number;
+        receipts: Array<{ receipt_number?: string }>;
+        allocations: Array<{ dueYearMonth: string; allocatedPaise: number }>;
+      }>(`/api/payments/customers/${custId}/settle-combined`, {
+        selectedMonth: month,
+        amountPaise: parsedSettlePaise,
+        paymentMethod: settleMethod,
+        paymentDate: settleDate,
+        transactionRef: settleRef.trim() || null,
+        notes: settleNotes.trim() || null,
+        idempotencyKey: settleIdemKey,
+      });
+
+      setSettleOpen(false);
+      const receiptNums = (res.receipts || [])
+        .map((r) => r.receipt_number)
+        .filter(Boolean)
+        .join(', ');
+      setActionSuccess(
+        `${t('Payment recorded')}: ${formatINR(res.totalAllocatedPaise)} · ${t('Remaining pending')}: ${formatINR(res.remainingPendingPaise)}${receiptNums ? ` · ${receiptNums}` : ''}`,
+      );
+      try {
+        const refreshed = await getCumulativeMonthlyStatement(custId, month);
+        setRemoteStatement(refreshed);
+      } catch {
+        // Reload triggered via onPaymentRecorded
+      }
+      onPaymentRecorded?.();
+    } catch (err) {
+      setSettleError(err instanceof Error ? err.message : t('Failed to record combined payment.'));
+    } finally {
+      setSettleSaving(false);
+    }
+  };
 
   const hasStatementData = rows.length > 0 || carriedForwardMonths.length > 0;
   const waTotalPaise =
@@ -229,11 +343,36 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
           </div>
         </div>
       )}
-      <div className="w-full lg:w-auto min-w-0">
+      <div className="w-full lg:w-auto flex flex-wrap items-center gap-2 min-w-0">
+        {canRecordPayment && summary.closingPendingPaise > 0 && Boolean(details.customer.id && details.customer.id > 0) && (
+          <Button
+            variant="primary"
+            icon={<Wallet size={16} />}
+            onClick={openSettleModal}
+            className="max-w-full"
+          >
+            {t('Pay / Clear Dues')}
+          </Button>
+        )}
         <PaymentStatusFilter value={filter} onChange={setFilter}/>
       </div>
     </div>
     {actionError && <div className="px-4 pb-3"><ErrorBanner message={actionError} onRetry={() => setActionError(null)} /></div>}
+    {actionSuccess && (
+      <div className="mx-4 mb-3 p-3 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span className="font-medium">{actionSuccess}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setActionSuccess(null)}
+          className="font-semibold hover:underline cursor-pointer"
+        >
+          {t('Dismiss')}
+        </button>
+      </div>
+    )}
     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 bg-slate-50 border-y border-slate-200 p-4 text-sm">
       <div>
         <span className="text-slate-600 text-xs">{t('Previous Pending')}</span>
@@ -259,21 +398,54 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
       </div>
     </div>
     {carriedForwardMonths.length > 0 && (
-      <div className="px-4 py-2.5 bg-amber-50/70 border-b border-amber-200/70 text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-semibold">{t('Previous unpaid dues carried forward')}:</span>
-          {carriedForwardMonths.map((prev) => (
-            <span
-              key={prev.yearMonth}
-              className="inline-flex items-center gap-1 rounded bg-white border border-amber-300/70 px-2 py-0.5 text-[11px] font-medium text-amber-900 tabular-nums"
+      <div className="px-4 py-2.5 bg-amber-50/70 border-b border-amber-200/70 text-xs text-amber-950 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold">{t('Previous unpaid dues carried forward')}:</span>
+            {carriedForwardMonths.map((prev) => (
+              <span
+                key={prev.yearMonth}
+                className="inline-flex items-center gap-1 rounded bg-white border border-amber-300/70 px-2 py-0.5 text-[11px] font-medium text-amber-900 tabular-nums"
+              >
+                {prev.monthLabel}: {formatINR(prev.pendingPaise)}
+              </span>
+            ))}
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowPriorDetails((prev) => !prev)}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-900 hover:underline cursor-pointer"
             >
-              {prev.monthLabel}: {formatINR(prev.pendingPaise)}
+              <span>{t(showPriorDetails ? 'Hide breakdown' : 'View breakdown')}</span>
+              {showPriorDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+            <span className="text-[11px] text-amber-800">
+              {t('Included in Total Amount Due')}
             </span>
-          ))}
+          </div>
         </div>
-        <span className="text-[11px] text-amber-800">
-          {t('Included in Total Amount Due')}
-        </span>
+        {showPriorDetails && (
+          <div className="bg-white/90 border border-amber-200 rounded-lg divide-y divide-amber-100">
+            {carriedForwardMonths.flatMap((prev) =>
+              prev.dues.map((due) => (
+                <div
+                  key={`${due.chitCategory}-${due.dueId}`}
+                  className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                >
+                  <div>
+                    <strong className="text-[#14243A]">{due.groupName}</strong> · {due.membershipCode} ·{' '}
+                    <span>{prev.monthLabel} (M{due.monthNumber} · {due.dueDate})</span>
+                  </div>
+                  <div className="tabular-nums text-amber-900">
+                    {t('Bill')}: {formatINR(due.billedPaise)} · {t('Paid')}: {formatINR(due.paidPaise)} ·{' '}
+                    <strong className="text-[#B91C1C]">{t('Pending')}: {formatINR(due.pendingPaise)}</strong>
+                  </div>
+                </div>
+              )),
+            )}
+          </div>
+        )}
       </div>
     )}
     {visible.map(d => <div key={d.chit_category + d.due_id} className="flex flex-wrap items-center gap-3 justify-between border-b border-slate-100 p-4 text-sm">
@@ -309,5 +481,130 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
       </div>
     </div>)}
     {!visible.length && <p className="p-4 text-slate-600">{t(rows.length ? 'No payment records match your filters.' : 'No installments this month')}</p>}
+
+    <Modal
+      open={settleOpen}
+      onClose={() => !settleSaving && setSettleOpen(false)}
+      title={t('Clear Monthly & Previous Pending Dues')}
+      subtitle={`${details.customer.full_name} (${details.customer.customer_code}) · ${activeStatement.selectedMonthLabel}`}
+      size="md"
+    >
+      <form onSubmit={handleSettleCombined} className="space-y-4">
+        {settleError && <ErrorBanner message={settleError} onRetry={() => setSettleError(null)} />}
+
+        <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs space-y-1.5">
+          <div className="flex justify-between">
+            <span className="text-[#64748B]">{t('Previous Pending Balance')}:</span>
+            <span className="font-semibold text-amber-700 tabular-nums">{formatINR(summary.openingPendingPaise)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-[#64748B]">{t('Current Month Pending')}:</span>
+            <span className="font-semibold text-[#14243A] tabular-nums">{formatINR(summary.currentMonthPendingPaise)}</span>
+          </div>
+          <div className="pt-1.5 border-t border-slate-200 flex justify-between text-sm">
+            <span className="font-bold text-[#14243A]">{t('Combined Total Payable')}:</span>
+            <span className="font-bold text-[#B91C1C] tabular-nums">{formatINR(summary.closingPendingPaise)}</span>
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <InputField
+            label={t('Payment Amount (₹)')}
+            type="number"
+            min="1"
+            max={String(summary.closingPendingPaise / 100)}
+            step="0.01"
+            required
+            value={settleAmountRupees}
+            onChange={(e) => setSettleAmountRupees(e.target.value)}
+          />
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setSettleAmountRupees(String(summary.closingPendingPaise / 100))}
+              className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold cursor-pointer"
+            >
+              {t('Full Combined')} ({formatINR(summary.closingPendingPaise)})
+            </button>
+            {summary.openingPendingPaise > 0 && (
+              <button
+                type="button"
+                onClick={() => setSettleAmountRupees(String(summary.openingPendingPaise / 100))}
+                className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-[11px] font-semibold text-amber-900 cursor-pointer"
+              >
+                {t('Previous Pending Only')} ({formatINR(summary.openingPendingPaise)})
+              </button>
+            )}
+          </div>
+        </div>
+
+        {settlePreview && settlePreview.allocations.length > 0 && (
+          <div className="p-3 rounded-lg bg-blue-50/70 border border-blue-200 text-xs space-y-1.5">
+            <div className="font-semibold text-[#14243A]">
+              {t('Allocation order (oldest pending month first)')}:
+            </div>
+            <div className="max-h-36 overflow-y-auto space-y-1">
+              {settlePreview.allocations.map((a) => (
+                <div key={`${a.chitCategory}-${a.dueId}`} className="flex justify-between gap-2 text-[11px]">
+                  <span>
+                    {a.groupName} · {a.dueYearMonth} (M{a.monthNumber})
+                  </span>
+                  <span className="font-semibold tabular-nums">
+                    {formatINR(a.allocatedPaise)}{' '}
+                    <span className="text-[#64748B]">
+                      ({a.newStatus === 'PAID' ? t('Cleared') : `${t('Rem')}: ${formatINR(a.remainingDuePaise)}`})
+                    </span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <SelectField
+            label={t('Payment Method')}
+            value={settleMethod}
+            onChange={(e) => setSettleMethod(e.target.value as typeof settleMethod)}
+          >
+            <option value="UPI">UPI</option>
+            <option value="CASH">{t('Cash')}</option>
+            <option value="BANK_TRANSFER">{t('Bank Transfer')}</option>
+            <option value="CHEQUE">{t('Cheque')}</option>
+            <option value="OTHER">{t('Other')}</option>
+          </SelectField>
+          <InputField
+            label={t('Payment Date')}
+            type="date"
+            required
+            max={businessNow().date}
+            value={settleDate}
+            onChange={(e) => setSettleDate(e.target.value)}
+          />
+        </div>
+
+        <InputField
+          label={t('Transaction / Receipt Reference (Optional)')}
+          value={settleRef}
+          onChange={(e) => setSettleRef(e.target.value)}
+          placeholder={t('e.g. UPI Ref / Cheque No')}
+        />
+        <InputField
+          label={t('Notes (Optional)')}
+          value={settleNotes}
+          onChange={(e) => setSettleNotes(e.target.value)}
+          placeholder={t('Optional remarks')}
+        />
+
+        <div className="flex flex-wrap justify-end gap-2 pt-2">
+          <Button type="button" variant="secondary" disabled={settleSaving} onClick={() => setSettleOpen(false)}>
+            {t('Cancel')}
+          </Button>
+          <Button type="submit" variant="primary" loading={settleSaving} icon={<Wallet className="w-4 h-4" />}>
+            {t('Confirm Payment')}
+          </Button>
+        </div>
+      </form>
+    </Modal>
   </section>;
 }

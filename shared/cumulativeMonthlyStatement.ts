@@ -303,3 +303,110 @@ export function computeCumulativeMonthlyStatement(params: {
     },
   };
 }
+
+export interface CombinedAllocatableDueInput extends CumulativeDueInput {
+  fixed_customer_id?: number | null;
+  bid_member_id?: number | null;
+}
+
+export interface CombinedFifoAllocation {
+  chitCategory: 'FIXED' | 'BID';
+  dueId: number;
+  membershipId: number;
+  membershipCode: string;
+  groupName: string;
+  monthNumber: number;
+  dueDate: string;
+  dueYearMonth: string;
+  openBalancePaise: number;
+  allocatedPaise: number;
+  newPaidPaise: number;
+  remainingDuePaise: number;
+  newStatus: 'PAID' | 'PARTIALLY_PAID';
+}
+
+/**
+ * Deterministically allocates a lump-sum payment across eligible unpaid dues up to
+ * `selectedMonth` (`<= selectedMonth`) in strict chronological FIFO order (oldest month first).
+ * Never double-counts previously settled balances or exceeds open due balances.
+ */
+export function computeCombinedFifoAllocations(params: {
+  selectedMonth: string;
+  dues: CombinedAllocatableDueInput[];
+  paymentAmountPaise: number;
+}): {
+  totalPendingPaise: number;
+  allocations: CombinedFifoAllocation[];
+  remainingUnallocatedPaise: number;
+} {
+  const { selectedMonth, dues, paymentAmountPaise } = params;
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(selectedMonth)) {
+    throw new Error('Selected billing month must be in YYYY-MM format.');
+  }
+  if (!Number.isSafeInteger(paymentAmountPaise) || paymentAmountPaise <= 0) {
+    throw new Error('Payment amount must be a positive integer in paise.');
+  }
+
+  const deduped = new Map<string, CombinedAllocatableDueInput>();
+  for (const d of dues) {
+    const key = `${d.chit_category}:${d.due_id}`;
+    if (!deduped.has(key)) deduped.set(key, d);
+  }
+
+  const pendingDues = Array.from(deduped.values())
+    .map((d) => {
+      const billed = Math.max(0, Math.round(Number(d.installment_paise || 0)));
+      const paid = Math.max(0, Math.min(billed, Math.round(Number(d.amount_paid_paise || 0))));
+      const open = Math.max(0, billed - paid);
+      return { raw: d, billed, paid, open, ym: String(d.due_date || '').slice(0, 7) };
+    })
+    .filter((entry) => /^\d{4}-\d{2}$/.test(entry.ym) && entry.ym <= selectedMonth && entry.open > 0)
+    .sort(
+      (a, b) =>
+        a.raw.due_date.localeCompare(b.raw.due_date) ||
+        a.raw.group_name.localeCompare(b.raw.group_name, 'en', { numeric: true }) ||
+        a.raw.membership_id - b.raw.membership_id ||
+        a.raw.due_id - b.raw.due_id,
+    );
+
+  const totalPendingPaise = pendingDues.reduce((sum, entry) => sum + entry.open, 0);
+  if (totalPendingPaise <= 0) {
+    throw new Error('No pending dues remain for the selected billing month.');
+  }
+  if (paymentAmountPaise > totalPendingPaise) {
+    throw new Error(
+      `Payment amount (₹${(paymentAmountPaise / 100).toLocaleString('en-IN')}) exceeds combined outstanding balance (₹${(totalPendingPaise / 100).toLocaleString('en-IN')}).`,
+    );
+  }
+
+  let rem = paymentAmountPaise;
+  const allocations: CombinedFifoAllocation[] = [];
+  for (const entry of pendingDues) {
+    if (rem <= 0) break;
+    const alloc = Math.min(entry.open, rem);
+    const newPaid = entry.paid + alloc;
+    const remDue = Math.max(0, entry.billed - newPaid);
+    allocations.push({
+      chitCategory: entry.raw.chit_category,
+      dueId: entry.raw.due_id,
+      membershipId: entry.raw.membership_id,
+      membershipCode: entry.raw.membership_code,
+      groupName: entry.raw.group_name,
+      monthNumber: entry.raw.month_number,
+      dueDate: entry.raw.due_date,
+      dueYearMonth: entry.ym,
+      openBalancePaise: entry.open,
+      allocatedPaise: alloc,
+      newPaidPaise: newPaid,
+      remainingDuePaise: remDue,
+      newStatus: remDue <= 0 ? 'PAID' : 'PARTIALLY_PAID',
+    });
+    rem -= alloc;
+  }
+
+  return {
+    totalPendingPaise,
+    allocations,
+    remainingUnallocatedPaise: rem,
+  };
+}
