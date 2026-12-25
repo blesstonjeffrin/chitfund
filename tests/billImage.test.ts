@@ -1,11 +1,13 @@
+import React from 'react';
 import { describe, expect, it } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildReferenceBillFromMonthlySchedule,
   buildReferenceBillFromReceiptPayload,
   isSlotCollectedOrTaken,
 } from '../src/lib/billImageGenerator';
 import type { BillDetails } from '../src/lib/customerBill';
-import type { ScheduledDue } from '../src/components/CustomerMonthlyPayments';
+import { CustomerMonthlyPayments, type ScheduledDue } from '../src/components/CustomerMonthlyPayments';
 
 describe('Reference Bill Image Model & Color Coding', () => {
   it('marks collected/taken slots red and uncollected slots white matching the reference bill layout', () => {
@@ -317,5 +319,171 @@ describe('Reference Bill Image Model & Color Coding', () => {
     expect(partialModel.rows[0].isCollected).toBe(true); // RED row since taken
     expect(partialModel.rows[0].statusText).toBe('PARTIAL');
     expect(partialModel.metaLineRight).toContain('Pending: ₹3,000');
+  });
+
+  it('includes all eligible previous unpaid and partially paid bills in Download Monthly Bill across Fixed & Bid Chits', () => {
+    const details: BillDetails = {
+      customer: { full_name: 'Kaviya R', customer_code: 'CUS-0042', mobile: '9876543210' },
+      contact: { address: 'Madurai', phone: '9566085667' },
+      memberships: [
+        {
+          id: 1,
+          category: 'FIXED',
+          group_name: 'A-12',
+          membership_code: 'FXM-A-0001',
+          duration_months: 20,
+          joined_date: '2026-08-01',
+          group_start_date: '2026-08-01',
+          chit_value_paise: 100_000 * 100,
+          withdrawal_month: null,
+          payout_status: 'PENDING',
+        },
+        {
+          id: 2,
+          category: 'BID',
+          group_name: 'BID1',
+          membership_code: 'BDM-0002',
+          duration_months: 20,
+          joined_date: '2026-09-01',
+          group_start_date: '2026-09-01',
+          chit_value_paise: 300_000 * 100,
+          withdrawal_month: 5,
+          payout_status: 'PAID',
+          has_won: 1,
+        },
+      ],
+      payments: [],
+    };
+
+    const schedule: ScheduledDue[] = [
+      // Settled August Fixed bill -> must be excluded from December bill
+      {
+        chit_category: 'FIXED',
+        due_id: 1,
+        membership_id: 1,
+        membership_code: 'FXM-A-0001',
+        group_name: 'A-12',
+        month_number: 1,
+        due_date: '2026-08-15',
+        installment_paise: 400_000,
+        amount_paid_paise: 400_000,
+        balance_paise: 0,
+      },
+      // Unpaid September Fixed bill -> ₹3,000 pending (Red)
+      {
+        chit_category: 'FIXED',
+        due_id: 2,
+        membership_id: 1,
+        membership_code: 'FXM-A-0001',
+        group_name: 'A-12',
+        month_number: 2,
+        due_date: '2026-09-15',
+        installment_paise: 300_000,
+        amount_paid_paise: 0,
+        balance_paise: 300_000,
+      },
+      // Partially paid October Bid bill -> billed ₹3,000, paid ₹1,500 -> ₹1,500 pending (Red, PARTIAL)
+      {
+        chit_category: 'BID',
+        due_id: 3,
+        membership_id: 2,
+        membership_code: 'BDM-0002',
+        group_name: 'BID1',
+        month_number: 2,
+        due_date: '2026-10-15',
+        installment_paise: 300_000,
+        amount_paid_paise: 150_000,
+        balance_paise: 150_000,
+      },
+      // Unpaid November Fixed bill -> ₹3,000 pending (Red)
+      {
+        chit_category: 'FIXED',
+        due_id: 4,
+        membership_id: 1,
+        membership_code: 'FXM-A-0001',
+        group_name: 'A-12',
+        month_number: 4,
+        due_date: '2026-11-15',
+        installment_paise: 300_000,
+        amount_paid_paise: 0,
+        balance_paise: 300_000,
+      },
+      // Unpaid December Fixed current bill -> ₹6,000 pending (Red)
+      {
+        chit_category: 'FIXED',
+        due_id: 5,
+        membership_id: 1,
+        membership_code: 'FXM-A-0001',
+        group_name: 'A-12',
+        month_number: 5,
+        due_date: '2026-12-15',
+        installment_paise: 600_000,
+        amount_paid_paise: 0,
+        balance_paise: 600_000,
+      },
+      // Future January 2027 bill -> must be excluded from December bill
+      {
+        chit_category: 'FIXED',
+        due_id: 6,
+        membership_id: 1,
+        membership_code: 'FXM-A-0001',
+        group_name: 'A-12',
+        month_number: 6,
+        due_date: '2027-01-15',
+        installment_paise: 999_900,
+        amount_paid_paise: 0,
+        balance_paise: 999_900,
+      },
+    ];
+
+    const model = buildReferenceBillFromMonthlySchedule(details, schedule, '2026-12');
+    // 4 rows: Sep (A-12), Oct (BID1 partial), Nov (A-12), Dec (A-12); Aug settled & Jan future excluded
+    expect(model.rows).toHaveLength(4);
+    expect(model.totalPaise).toBe((3_000 + 1_500 + 3_000 + 6_000) * 100);
+    expect(model.rows.map((r) => [r.slNo, r.startMonthLabel, r.groupName, r.statusText, r.amountPaise, r.highlightRed])).toEqual([
+      [1, 'Sep-2026', 'A-12', 'UNPAID', 300_000, true],
+      [2, 'Oct-2026', 'BID1', 'PARTIAL', 150_000, true],
+      [3, 'Nov-2026', 'A-12', 'UNPAID', 300_000, true],
+      [4, 'Aug-2026', 'A-12', 'UNPAID', 600_000, true],
+    ]);
+    // Preserves Chit Taken Month meaning independently from payment status
+    expect(model.rows[1].bidMonth).toBe('M2');
+    expect(model.rows[1].chitLabel).toBe('3-LAKH');
+
+    // Scenario: selected month is PAID while previous month is UNPAID -> PAID row stays white, UNPAID stays red
+    const mixedSchedule: ScheduledDue[] = [
+      schedule[1], // Sep unpaid ₹3,000
+      {
+        chit_category: 'FIXED',
+        due_id: 99,
+        membership_id: 1,
+        membership_code: 'FXM-A-0001',
+        group_name: 'A-12',
+        month_number: 5,
+        due_date: '2026-12-15',
+        installment_paise: 600_000,
+        amount_paid_paise: 600_000,
+        balance_paise: 0,
+      },
+    ];
+    const mixedModel = buildReferenceBillFromMonthlySchedule(details, mixedSchedule, '2026-12');
+    expect(mixedModel.rows).toHaveLength(2);
+    expect(mixedModel.rows[0]).toMatchObject({ statusText: 'UNPAID', amountPaise: 300_000, highlightRed: true });
+    expect(mixedModel.rows[1]).toMatchObject({ statusText: 'PAID', amountPaise: 0, highlightRed: false });
+    expect(mixedModel.totalPaise).toBe(300_000);
+
+    // Scenario: Customer with no current-month installment but previous pending dues can still download monthly bill
+    const prevOnlyHtml = renderToStaticMarkup(
+      React.createElement(CustomerMonthlyPayments, {
+        customer: { id: 42, full_name: 'Kaviya R', customer_code: 'CUS-0042', mobile: '9876543210' },
+        memberships: details.memberships,
+        payments: [],
+        canDownload: true,
+        schedule: [schedule[1]],
+      }),
+    );
+    const btnMatch = prevOnlyHtml.match(/<button[^>]*>[\s\S]*?Download Monthly Bill<\/button>/);
+    expect(btnMatch).not.toBeNull();
+    expect(btnMatch![0]).not.toContain('disabled=""');
   });
 });

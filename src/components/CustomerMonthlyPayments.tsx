@@ -12,6 +12,7 @@ import { businessNow, formatDateDDMMYYYY, shiftYearMonth } from '@shared/busines
 import {
   computeCombinedFifoAllocations,
   computeCumulativeMonthlyStatement,
+  type CumulativeMonthlyStatementResult,
   type CumulativePaymentRecordInput,
 } from '@shared/cumulativeMonthlyStatement';
 import { buildMonthlyBillWhatsAppLink } from '@shared/reminders';
@@ -69,6 +70,7 @@ export function CustomerMonthlyPayments({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [downloadingImage, setDownloadingImage] = useState(false);
+  const [downloadingBill, setDownloadingBill] = useState(false);
   const [showPriorDetails, setShowPriorDetails] = useState(false);
   const [remoteStatement, setRemoteStatement] = useState<MonthlyStatementPdfPayload | null>(null);
 
@@ -291,6 +293,28 @@ export function CustomerMonthlyPayments({
     }
   };
 
+  const handleDownloadMonthlyBill = async () => {
+    if (downloadingBill) return;
+    setDownloadingBill(true);
+    setActionError(null);
+    try {
+      let statementPayload: Pick<
+        CumulativeMonthlyStatementResult,
+        'carriedForwardMonths' | 'currentMonthItems' | 'summary'
+      > = activeStatement;
+      if (details.customer.id && details.customer.id > 0) {
+        statementPayload = await getCumulativeMonthlyStatement(details.customer.id, month);
+      }
+      await downloadMonthlyCustomerBillImage(details, schedule, month, statementPayload);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : t('Failed to generate monthly bill image.'),
+      );
+    } finally {
+      setDownloadingBill(false);
+    }
+  };
+
   return <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
     <div className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3 w-full lg:w-auto min-w-0">
@@ -323,12 +347,11 @@ export function CustomerMonthlyPayments({
           <div className="inline-flex flex-wrap items-center gap-2 max-w-full">
             <Button
               variant="secondary"
-              disabled={!rows.length}
+              disabled={!hasStatementData || downloadingBill}
+              loading={downloadingBill}
               icon={<Download size={16}/>}
               className="max-w-full"
-              onClick={() => {
-                void downloadMonthlyCustomerBillImage(details, schedule, month);
-              }}
+              onClick={() => void handleDownloadMonthlyBill()}
             >
               {t('Download Monthly Bill')}
             </Button>

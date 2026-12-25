@@ -1,4 +1,8 @@
 import { formatDateDDMMYYYY, shiftYearMonth } from '@shared/businessDate';
+import {
+  computeCumulativeMonthlyStatement,
+  type CumulativeMonthlyStatementResult,
+} from '@shared/cumulativeMonthlyStatement';
 import { formatIndianInteger } from '@shared/money';
 import type { BillDetails } from './customerBill';
 import type { ReceiptPdfPayload } from './pdfGenerator';
@@ -16,6 +20,7 @@ export interface ReferenceBillRow {
   statusText: string;
   amountPaise: number;
   isCollected: boolean;
+  highlightRed?: boolean;
 }
 
 export interface ReferenceBillModel {
@@ -26,6 +31,8 @@ export interface ReferenceBillModel {
   totalPaise: number;
   metaLineLeft: string;
   metaLineRight: string;
+  legendRedLabel?: string;
+  legendWhiteLabel?: string;
 }
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
@@ -195,42 +202,120 @@ export function buildReferenceBillFromMonthlySchedule(
   details: BillDetails,
   schedule: ScheduledDue[],
   month: string,
+  statementOverride?: Pick<
+    CumulativeMonthlyStatementResult,
+    'carriedForwardMonths' | 'currentMonthItems' | 'summary'
+  > | null,
 ): ReferenceBillModel {
   const banner = formatBannerMonthYear(month);
   const companyName = 'ALAIAMMAN CHIT FUND';
 
-  const monthRows = schedule
-    .filter((d) => d.due_date.slice(0, 7) === month)
-    .sort((a, b) => a.group_name.localeCompare(b.group_name, 'en', { numeric: true }) || a.membership_id - b.membership_id);
+  const statement =
+    statementOverride ??
+    computeCumulativeMonthlyStatement({
+      customerCode: details.customer.customer_code,
+      selectedMonth: month,
+      dues: schedule,
+    });
 
-  const rows: ReferenceBillRow[] = monthRows.map((d, idx) => {
-    const m = details.memberships.find((mem) => mem.category === d.chit_category && mem.id === d.membership_id);
+  const scheduleByKey = new Map<string, ScheduledDue>();
+  for (const s of schedule) {
+    scheduleByKey.set(`${s.chit_category}:${s.due_id}`, s);
+  }
+
+  const rows: ReferenceBillRow[] = [];
+
+  // 1. All eligible previous unpaid and partially paid monthly dues (chronological FIFO order)
+  for (const prevMonth of statement.carriedForwardMonths) {
+    const sortedPrevDues = [...prevMonth.dues].sort(
+      (a, b) =>
+        a.groupName.localeCompare(b.groupName, 'en', { numeric: true }) ||
+        a.dueId - b.dueId,
+    );
+    for (const prevDue of sortedPrevDues) {
+      if (prevDue.pendingPaise <= 0) continue;
+      const schedMatch = scheduleByKey.get(`${prevDue.chitCategory}:${prevDue.dueId}`);
+      const m = details.memberships.find(
+        (mem) =>
+          mem.category === prevDue.chitCategory &&
+          ((schedMatch && mem.id === schedMatch.membership_id) ||
+            mem.membership_code === prevDue.membershipCode),
+      );
+      const collected = isSlotCollectedOrTaken({
+        chitCategory: prevDue.chitCategory,
+        monthNumber: prevDue.monthNumber,
+        withdrawalMonth: m?.withdrawal_month ?? m?.won_month ?? null,
+        payoutStatus: m?.payout_status ?? null,
+        hasWon: m?.has_won ?? null,
+      });
+      const takenVal = collected ? (m?.withdrawal_month ?? m?.won_month ?? null) : null;
+      const isPartial = prevDue.paidPaise > 0;
+
+      rows.push({
+        slNo: rows.length + 1,
+        customerName: (
+          prevDue.slotHolderName ||
+          schedMatch?.slot_holder_name ||
+          m?.slot_holder_name ||
+          details.customer.full_name
+        ).toUpperCase(),
+        groupName: prevDue.groupName,
+        startMonthLabel: formatShortMonthYear(prevMonth.yearMonth),
+        chitLabel: formatChitLakhLabel(m?.chit_value_paise, prevDue.groupName),
+        chitMonth: prevDue.monthNumber,
+        bidMonth: prevDue.chitCategory === 'BID' ? `M${prevDue.monthNumber}` : '',
+        chitTakenMonth: takenVal ? String(takenVal) : '',
+        statusText: isPartial ? 'PARTIAL' : 'UNPAID',
+        amountPaise: prevDue.pendingPaise,
+        isCollected: collected,
+        highlightRed: true,
+      });
+    }
+  }
+
+  // 2. Selected billing month items (preserves natural group order & exact payment status)
+  const sortedCurrentItems = [...statement.currentMonthItems].sort(
+    (a, b) =>
+      a.groupName.localeCompare(b.groupName, 'en', { numeric: true }) ||
+      a.membershipId - b.membershipId ||
+      a.dueId - b.dueId,
+  );
+  for (const curItem of sortedCurrentItems) {
+    const m = details.memberships.find(
+      (mem) =>
+        mem.category === curItem.chitCategory &&
+        (mem.id === curItem.membershipId || mem.membership_code === curItem.membershipCode),
+    );
     const collected = isSlotCollectedOrTaken({
-      chitCategory: d.chit_category,
-      monthNumber: d.month_number,
+      chitCategory: curItem.chitCategory,
+      monthNumber: curItem.monthNumber,
       withdrawalMonth: m?.withdrawal_month ?? m?.won_month ?? null,
       payoutStatus: m?.payout_status ?? null,
       hasWon: m?.has_won ?? null,
     });
     const takenVal = collected ? (m?.withdrawal_month ?? m?.won_month ?? null) : null;
-    return {
-      slNo: idx + 1,
-      customerName: (d.slot_holder_name || m?.slot_holder_name || details.customer.full_name).toUpperCase(),
-      groupName: d.group_name,
-      startMonthLabel: formatShortMonthYear(m?.group_start_date || m?.joined_date),
-      chitLabel: formatChitLakhLabel(m?.chit_value_paise, d.group_name),
-      chitMonth: d.month_number,
-      bidMonth: d.chit_category === 'BID' ? `M${d.month_number}` : '',
+    const isPaid = curItem.pendingPaise <= 0;
+    const isPartial = !isPaid && curItem.paidPaise > 0;
+
+    rows.push({
+      slNo: rows.length + 1,
+      customerName: (curItem.slotHolderName || m?.slot_holder_name || details.customer.full_name).toUpperCase(),
+      groupName: curItem.groupName,
+      startMonthLabel: formatShortMonthYear(m?.group_start_date || m?.joined_date || curItem.dueDate),
+      chitLabel: formatChitLakhLabel(m?.chit_value_paise, curItem.groupName),
+      chitMonth: curItem.monthNumber,
+      bidMonth: curItem.chitCategory === 'BID' ? `M${curItem.monthNumber}` : '',
       chitTakenMonth: takenVal ? String(takenVal) : '',
-      statusText: d.balance_paise <= 0 ? 'PAID' : d.amount_paid_paise > 0 ? 'PARTIAL' : '',
-      amountPaise: d.installment_paise,
+      statusText: isPaid ? 'PAID' : isPartial ? 'PARTIAL' : 'UNPAID',
+      amountPaise: curItem.pendingPaise,
       isCollected: collected,
-    };
-  });
+      highlightRed: !isPaid,
+    });
+  }
 
   const totalPaise = rows.reduce((sum, r) => sum + r.amountPaise, 0);
-  const paidPaise = monthRows.reduce((sum, d) => sum + d.amount_paid_paise, 0);
-  const pendingPaise = monthRows.reduce((sum, d) => sum + Math.max(0, d.balance_paise), 0);
+  const prevPendingPaise = statement.summary.openingPendingPaise;
+  const paidPaise = statement.summary.currentMonthPaidPaise;
 
   return {
     companyBanner: `${companyName} - ${banner.year}`,
@@ -239,7 +324,9 @@ export function buildReferenceBillFromMonthlySchedule(
     rows,
     totalPaise,
     metaLineLeft: `${details.customer.customer_code} · ${details.customer.mobile || ''}${details.contact?.phone ? ` · Ph: ${details.contact.phone}` : ''}`,
-    metaLineRight: `Paid: ₹${formatWholeAmount(paidPaise)} · Pending: ₹${formatWholeAmount(pendingPaise)} · Date: ${formatDateDDMMYYYY(month + '-01')}`,
+    metaLineRight: `${prevPendingPaise > 0 ? `Prev Pending: ₹${formatWholeAmount(prevPendingPaise)} · ` : ''}Paid: ₹${formatWholeAmount(paidPaise)} · Total Payable: ₹${formatWholeAmount(totalPaise)} · Date: ${formatDateDDMMYYYY(month + '-01')}`,
+    legendRedLabel: 'Red = Unpaid / Partial Balance',
+    legendWhiteLabel: 'White = Paid',
   };
 }
 
@@ -339,10 +426,11 @@ export function renderReferenceBillToCanvas(model: ReferenceBillModel): HTMLCanv
 
   y += headerHeight;
 
-  // 3. Data Rows (Red = Taken/Collected, White = Not Collected)
+  // 3. Data Rows (Red = Unpaid/Partial for Monthly Bill or Taken/Collected for Receipt; White = Paid/Uncollected)
   for (const r of model.rows) {
-    const bg = r.isCollected ? '#FF0000' : '#FFFFFF';
-    const fg = r.isCollected ? '#FFFF00' : '#000000';
+    const isRed = r.highlightRed !== undefined ? r.highlightRed : r.isCollected;
+    const bg = isRed ? '#FF0000' : '#FFFFFF';
+    const fg = isRed ? '#FFFF00' : '#000000';
     const cells = [
       String(r.slNo),
       r.customerName,
@@ -368,7 +456,7 @@ export function renderReferenceBillToCanvas(model: ReferenceBillModel): HTMLCanv
       ctx.fillStyle = fg;
       const isName = c === 1;
       const isAmt = c === 9;
-      ctx.font = r.isCollected || isAmt || c === 5 ? 'bold 13px Calibri, Arial, sans-serif' : '600 13px Calibri, Arial, sans-serif';
+      ctx.font = isRed || isAmt || c === 5 ? 'bold 13px Calibri, Arial, sans-serif' : '600 13px Calibri, Arial, sans-serif';
       if (isName) {
         ctx.textAlign = 'left';
         ctx.fillText(cells[c], x + 8, y + rowHeight / 2, w - 14);
@@ -424,13 +512,13 @@ export function renderReferenceBillToCanvas(model: ReferenceBillModel): HTMLCanv
   ctx.fillStyle = '#182230';
   ctx.font = '600 11px Calibri, Arial, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText('Red = Chit Collected / Taken', padX + 18, y + 10);
+  ctx.fillText(model.legendRedLabel || 'Red = Chit Collected / Taken', padX + 18, y + 10);
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(padX + 178, y + 4, 12, 12);
-  ctx.strokeRect(padX + 178, y + 4, 12, 12);
+  ctx.fillRect(padX + 206, y + 4, 12, 12);
+  ctx.strokeRect(padX + 206, y + 4, 12, 12);
   ctx.fillStyle = '#182230';
-  ctx.fillText('White = Not Collected Yet', padX + 196, y + 10);
+  ctx.fillText(model.legendWhiteLabel || 'White = Not Collected Yet', padX + 224, y + 10);
 
   ctx.fillStyle = '#475569';
   ctx.font = '500 11px Calibri, Arial, sans-serif';
@@ -482,8 +570,12 @@ export async function downloadMonthlyCustomerBillImage(
   details: BillDetails,
   schedule: ScheduledDue[],
   month: string,
+  statementOverride?: Pick<
+    CumulativeMonthlyStatementResult,
+    'carriedForwardMonths' | 'currentMonthItems' | 'summary'
+  > | null,
 ): Promise<void> {
-  const model = buildReferenceBillFromMonthlySchedule(details, schedule, month);
+  const model = buildReferenceBillFromMonthlySchedule(details, schedule, month, statementOverride);
   const canvas = renderReferenceBillToCanvas(model);
   const blob = await canvasToPngBlob(canvas);
   triggerBlobDownload(blob, `Bill-${details.customer.customer_code}-${month}.png`);
