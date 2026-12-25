@@ -194,13 +194,20 @@ export function DashboardPage({
     metrics.activeChitGroups === 0 &&
     metrics.totalCollectionPaise === 0;
 
-  const summaryCards = [
+  const summaryCards: Array<{
+    label: string;
+    value: React.ReactNode;
+    sub?: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accent: string;
+    route?: NavRoute;
+  }> = [
     {
       label: tr("Total Customers"),
       value: String(metrics.totalCustomers),
       icon: Users,
       accent: 'text-[#244A73] bg-[#244A73]/10',
-      route: 'customers' as NavRoute,
+      route: 'customers',
     },
     {
       label: tr("Active Chit Groups"),
@@ -208,35 +215,34 @@ export function DashboardPage({
       sub: `${metrics.activeFixedGroups} ${tr('Fixed Chit')} · ${metrics.activeBidGroups} ${tr('Bid Chit')}`,
       icon: Layers,
       accent: 'text-[#3676B8] bg-[#3676B8]/10',
-      route: 'fixed-chit' as NavRoute,
     },
     {
       label: tr("Total collected"),
       value: <CurrencyText paise={metrics.totalCollectionPaise} />,
       icon: IndianRupee,
       accent: 'text-[#16865C] bg-[#16865C]/10',
-      route: 'fixed-chit' as NavRoute,
+      route: 'fixed-chit',
     },
     {
       label: tr("Unpaid balance"),
       value: <CurrencyText paise={metrics.totalOutstandingPaise} />,
       icon: Clock,
       accent: 'text-[#D99A28] bg-[#D99A28]/12',
-      route: 'fixed-chit' as NavRoute,
+      route: 'fixed-chit',
     },
     {
       label: tr("Total Payouts"),
       value: <CurrencyText paise={metrics.totalPayoutsPaise} />,
       icon: Wallet,
       accent: 'text-[#14243A] bg-[#14243A]/10',
-      route: 'bid-chit' as NavRoute,
+      route: 'bid-chit',
     },
     {
       label: tr("Pending Payments"),
       value: String(metrics.pendingPaymentsCount),
       icon: CreditCard,
       accent: 'text-[#D94B4B] bg-[#D94B4B]/10',
-      route: 'fixed-chit' as NavRoute,
+      route: 'fixed-chit',
     },
   ];
 
@@ -258,29 +264,7 @@ export function DashboardPage({
       )}
 
       {/* 6 Summary KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-        {summaryCards.map((card) => {
-          const Icon = card.icon;
-          return (
-            <button type="button"
-              key={card.label}
-              onClick={() => onNavigate(card.route)}
-              className="text-left bg-white border border-[#E2E8F0] rounded-lg p-4 shadow-card hover:shadow-card-hover transition-all cursor-pointer flex items-start justify-between gap-3"
-            >
-              <div>
-                <p className="text-sm font-medium text-[#475569]">{card.label}</p>
-                <div className="text-xl font-bold text-[#182230] mt-1.5 tabular-nums">
-                  {card.value}
-                </div>
-                {card.sub && <p className="text-[11px] text-[#758195] mt-1">{card.sub}</p>}
-              </div>
-              <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${card.accent}`}>
-                <Icon className="w-5 h-5" />
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      <DashboardSummaryCardGrid cards={summaryCards} onNavigate={onNavigate} />
 
       {/* KYC & Document Verification Summary Cards */}
       {data.kyc && (
@@ -637,6 +621,67 @@ export function DashboardPage({
           )}
         </Card>
       </div>
+    </div>
+  );
+}
+
+export interface DashboardSummaryCardItem {
+  label: string;
+  value: React.ReactNode;
+  sub?: string;
+  icon: React.ComponentType<{ className?: string }>;
+  accent: string;
+  route?: NavRoute;
+}
+
+export function DashboardSummaryCardGrid({
+  cards,
+  onNavigate,
+}: {
+  cards: DashboardSummaryCardItem[];
+  onNavigate: (route: NavRoute) => void;
+}) {
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+      {cards.map((card) => {
+        const Icon = card.icon;
+        const inner = (
+          <>
+            <div>
+              <p className="text-sm font-medium text-[#475569]">{card.label}</p>
+              <div className="text-xl font-bold text-[#182230] mt-1.5 tabular-nums">
+                {card.value}
+              </div>
+              {card.sub && <p className="text-[11px] text-[#758195] mt-1">{card.sub}</p>}
+            </div>
+            <div className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${card.accent}`}>
+              <Icon className="w-5 h-5" />
+            </div>
+          </>
+        );
+
+        if (!card.route) {
+          return (
+            <div
+              key={card.label}
+              className="text-left bg-white border border-[#E2E8F0] rounded-lg p-4 shadow-card flex items-start justify-between gap-3"
+            >
+              {inner}
+            </div>
+          );
+        }
+
+        return (
+          <button
+            type="button"
+            key={card.label}
+            onClick={() => onNavigate(card.route!)}
+            className="text-left bg-white border border-[#E2E8F0] rounded-lg p-4 shadow-card hover:shadow-card-hover transition-all cursor-pointer flex items-start justify-between gap-3"
+          >
+            {inner}
+          </button>
+        );
+      })}
     </div>
   );
 }
