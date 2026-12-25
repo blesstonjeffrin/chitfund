@@ -44,7 +44,7 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
     expect(validateWhatsAppPhone('0000020091')).toMatchObject({ ok: false, reason: 'DEMO' });
   });
 
-  it('constructs valid wa.me links with formatted INR amount, DD-MM-YYYY date, and greeting message', () => {
+  it('constructs valid direct wa.me chat links without text query parameter or default message', () => {
     const res = buildPaymentReceiptWhatsAppLink({
       customerName: 'Karthik Rajan',
       customerMobile: '+91 98765 43210',
@@ -59,17 +59,12 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.phone).toBe('919876543210');
-    expect(res.url.startsWith('https://wa.me/919876543210?text=')).toBe(true);
+    expect(res.url).toBe('https://wa.me/919876543210');
+    expect(res.message).toBe('');
 
     const parsedUrl = new URL(res.url);
-    const decodedText = parsedUrl.searchParams.get('text') || '';
-    expect(decodedText).toContain('Greetings from Alai Amman Chit Fund!');
-    expect(decodedText).toContain('Your payment receipt for ₹16,541, dated 22-12-2026, is ready.');
-    expect(decodedText).toContain('Receipt No: RCP-2026-00042');
-    expect(decodedText).toContain('Chit Group: BID1 (Month 3)');
-    expect(decodedText).toContain('Ref: UTR123456789');
-    expect(decodedText).toContain('Please find your payment receipt attached.');
-    expect(decodedText).toContain('Thank you for choosing Alai Amman Chit Fund.');
+    expect(parsedUrl.search).toBe('');
+    expect(parsedUrl.searchParams.has('text')).toBe(false);
 
     // Rejects missing / invalid phones and missing payment amounts gracefully
     expect(
@@ -171,12 +166,13 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
     expect(actionsHtml).toContain('Download Receipt PDF');
     expect(actionsHtml).toContain('title="Download Payment Receipt"');
     expect(actionsHtml).toContain('title="Share Receipt via WhatsApp"');
-    expect(actionsHtml).toContain('<a href="https://wa.me/919876501234?text=');
+    expect(actionsHtml).toContain('<a href="https://wa.me/919876501234"');
+    expect(actionsHtml).not.toContain('?text=');
     expect(actionsHtml).toContain('target="_blank"');
     expect(actionsHtml).toContain('rel="noopener noreferrer"');
     expect(actionsHtml).not.toContain('Popup blocked');
     expect(actionsHtml).toContain('<svg');
-    expect(actionsHtml).toContain('flex-nowrap');
+    expect(actionsHtml).toContain('flex-wrap');
 
     // Missing phone renders safe fallback button instead of broken wa.me link
     const missingPhoneHtml = renderToStaticMarkup(
@@ -275,8 +271,9 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
     );
     expect(customerMonthlyHtml).toContain('Download Receipt PDF');
     expect(customerMonthlyHtml).toContain('Download Monthly Bill');
-    expect(customerMonthlyHtml).toContain('Share Monthly Receipt via WhatsApp');
-    expect(customerMonthlyHtml).toContain('<a href="https://wa.me/919876505555?text=');
+    expect(customerMonthlyHtml).toContain('Open Customer Chat in WhatsApp');
+    expect(customerMonthlyHtml).toContain('<a href="https://wa.me/919876505555"');
+    expect(customerMonthlyHtml).not.toContain('?text=');
     expect(customerMonthlyHtml).toContain('Share Receipt via WhatsApp');
 
     // Monthly bill WhatsApp link targets corresponding customer for multiple customers & validates missing/invalid phones
@@ -301,11 +298,10 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
     expect(waCustA.ok).toBe(true);
     expect(waCustB.ok).toBe(true);
     if (waCustA.ok && waCustB.ok) {
-      expect(waCustA.url).toMatch(/^https:\/\/wa\.me\/919876501111\?text=/);
-      expect(waCustB.url).toMatch(/^https:\/\/wa\.me\/919876502222\?text=/);
-      expect(waCustA.message).toContain('November 2026');
-      expect(waCustA.message).toContain('₹14,660');
-      expect(waCustA.message).toContain('B-11, A-12');
+      expect(waCustA.url).toBe('https://wa.me/919876501111');
+      expect(waCustB.url).toBe('https://wa.me/919876502222');
+      expect(waCustA.message).toBe('');
+      expect(waCustB.message).toBe('');
     }
 
     expect(
@@ -353,7 +349,7 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
       />,
     );
     expect(monthlyMissingPhoneHtml).toContain('Download Monthly Bill');
-    expect(monthlyMissingPhoneHtml).toContain('Share Monthly Receipt via WhatsApp');
+    expect(monthlyMissingPhoneHtml).toContain('Open Customer Chat in WhatsApp');
     expect(monthlyMissingPhoneHtml).not.toContain('https://wa.me/');
   });
 });
@@ -501,9 +497,8 @@ describe('End-to-End Fixed Chit & Bid Chit Receipt PDF + WhatsApp API Integratio
     });
     expect(fxWa.ok).toBe(true);
     if (fxWa.ok) {
-      expect(fxWa.url).toMatch(/^https:\/\/wa\.me\/919876512345\?text=/);
-      expect(fxWa.message).toContain('₹5,000');
-      expect(fxWa.message).toContain('15-09-2026');
+      expect(fxWa.url).toBe('https://wa.me/919876512345');
+      expect(fxWa.message).toBe('');
     }
 
     // 2. Bid Chit payment + receipt + WhatsApp link verification
@@ -571,8 +566,8 @@ describe('End-to-End Fixed Chit & Bid Chit Receipt PDF + WhatsApp API Integratio
     });
     expect(bdWa.ok).toBe(true);
     if (bdWa.ok) {
-      expect(bdWa.url).toMatch(/^https:\/\/wa\.me\/919876512345\?text=/);
-      expect(bdWa.message).toContain('16-10-2026');
+      expect(bdWa.url).toBe('https://wa.me/919876512345');
+      expect(bdWa.message).toBe('');
     }
 
     // 3. Customer profile includes receipt_id on both payments and installmentSchedule

@@ -65,8 +65,9 @@ export type PaymentReceiptWhatsAppResult =
   | { ok: false; error: string; phone: ''; message: ''; url: '' };
 
 /**
- * Builds an official https://wa.me/ click-to-chat link with prefilled payment receipt
- * greeting for manual PDF sharing (never auto-sends or claims automatic attachment).
+ * Builds an official https://wa.me/ click-to-chat link opening the customer's
+ * direct WhatsApp conversation with an empty message composer (no text query parameter,
+ * no default message, never auto-sends).
  */
 export function buildPaymentReceiptWhatsAppLink(
   params: PaymentReceiptWhatsAppParams,
@@ -102,35 +103,11 @@ export function buildPaymentReceiptWhatsAppLink(
     };
   }
 
-  const amount = formatINR(params.amountPaise);
-  const formattedDate = formatDateDDMMYYYY(rawDate);
-  const detailParts = [
-    params.receiptNumber ? `Receipt No: ${params.receiptNumber}` : '',
-    params.groupName
-      ? `Chit Group: ${params.groupName}${params.monthNumber ? ` (Month ${params.monthNumber})` : ''}`
-      : '',
-    params.transactionRef ? `Ref: ${params.transactionRef}` : '',
-  ].filter(Boolean);
-
-  const lines = [
-    'Dear Customer,',
-    '',
-    'Greetings from Alai Amman Chit Fund!',
-    '',
-    `Your payment receipt for ${amount}, dated ${formattedDate}, is ready.`,
-    ...(detailParts.length > 0 ? ['', detailParts.join(' | ')] : []),
-    '',
-    'Please find your payment receipt attached.',
-    '',
-    'Thank you for choosing Alai Amman Chit Fund.',
-  ];
-  const message = lines.join('\n');
-
   return {
     ok: true,
     phone: phoneCheck.phone,
-    message,
-    url: `https://wa.me/${phoneCheck.phone}?text=${encodeURIComponent(message)}`,
+    message: '',
+    url: `https://wa.me/${phoneCheck.phone}`,
   };
 }
 
@@ -146,8 +123,9 @@ export interface MonthlyBillWhatsAppParams {
 }
 
 /**
- * Builds an official https://wa.me/ click-to-chat link for a customer's
- * Monthly Total Receipt / Bill PNG (reusing phone validation & normalization).
+ * Builds an official https://wa.me/ click-to-chat link opening the customer's
+ * direct WhatsApp conversation with an empty message composer (reuses phone
+ * validation & country-code normalization, no text parameter).
  */
 export function buildMonthlyBillWhatsAppLink(
   params: MonthlyBillWhatsAppParams,
@@ -182,41 +160,11 @@ export function buildMonthlyBillWhatsAppLink(
     };
   }
 
-  const [y, m] = params.month.split('-').map(Number);
-  const monthNames = [
-    'January', 'February', 'March', 'April', 'May', 'June',
-    'July', 'August', 'September', 'October', 'November', 'December',
-  ];
-  const monthLabel = m >= 1 && m <= 12 ? `${monthNames[m - 1]} ${y}` : params.month;
-  const uniqueGroups = Array.from(new Set((params.groupNames || []).filter(Boolean)));
-  const totalFormatted = formatINR(params.totalPaise);
-  const paidFormatted = formatINR(Math.max(0, params.paidPaise));
-  const pendingFormatted = formatINR(Math.max(0, params.remainingPaise));
-
-  const carryInfo =
-    params.openingPendingPaise && params.openingPendingPaise > 0
-      ? ` (incl. Previous Pending: ${formatINR(params.openingPendingPaise)})`
-      : '';
-
-  const lines = [
-    `Dear ${params.customerName?.trim() || 'Customer'},`,
-    '',
-    'Greetings from Alai Amman Chit Fund!',
-    '',
-    `Your monthly receipt for ${monthLabel} (Total Due: ${totalFormatted}${carryInfo}) is ready.`,
-    `Paid: ${paidFormatted} | Balance Pending: ${pendingFormatted}${uniqueGroups.length ? ` | Chits: ${uniqueGroups.join(', ')}` : ''}`,
-    '',
-    'Please find your monthly receipt attached.',
-    '',
-    'Thank you for choosing Alai Amman Chit Fund.',
-  ];
-  const message = lines.join('\n');
-
   return {
     ok: true,
     phone: phoneCheck.phone,
-    message,
-    url: `https://wa.me/${phoneCheck.phone}?text=${encodeURIComponent(message)}`,
+    message: '',
+    url: `https://wa.me/${phoneCheck.phone}`,
   };
 }
 

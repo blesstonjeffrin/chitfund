@@ -1,8 +1,9 @@
-import { Download, FileText } from 'lucide-react';
+import { Download, Image as ImageIcon } from 'lucide-react';
 import { Button, ErrorBanner } from './ui/Primitives';
 import { ReceiptWhatsAppActions, WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
 import { type BillDetails } from '@/lib/customerBill';
 import { downloadMonthlyCustomerBillImage } from '@/lib/billImageGenerator';
+import { downloadMonthlyStatementImage } from '@/lib/monthlyReceiptImage';
 import { getCumulativeMonthlyStatement } from '@/lib/installmentReceipt';
 import type { MonthlyStatementPdfPayload } from '@/lib/pdfGenerator';
 import { useEffect, useMemo, useState } from 'react';
@@ -53,7 +54,7 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
   const [month, setMonth] = useState(defaultBillMonth);
   const [filter, setFilter] = useState<PaymentFilter>('ALL');
   const [actionError, setActionError] = useState<string | null>(null);
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [downloadingImage, setDownloadingImage] = useState(false);
   const [remoteStatement, setRemoteStatement] = useState<MonthlyStatementPdfPayload | null>(null);
 
   const { rows } = monthlyPayments(schedule, month);
@@ -136,9 +137,9 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
     groupNames: waGroups,
   });
 
-  const handleDownloadStatementPdf = async () => {
-    if (downloadingPdf) return;
-    setDownloadingPdf(true);
+  const handleDownloadStatementImage = async () => {
+    if (downloadingImage) return;
+    setDownloadingImage(true);
     setActionError(null);
     try {
       let payload: MonthlyStatementPdfPayload;
@@ -160,60 +161,71 @@ export function CustomerMonthlyPayments({ schedule, canDownload, ...details }: B
           ...localStatement,
         };
       }
-      const { downloadMonthlyStatementPdf } = await import('@/lib/pdfGenerator');
-      downloadMonthlyStatementPdf(payload);
+      await downloadMonthlyStatementImage(payload);
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : t('Failed to generate cumulative monthly receipt PDF.'),
+        err instanceof Error ? err.message : t('Failed to generate cumulative monthly receipt image.'),
       );
     } finally {
-      setDownloadingPdf(false);
+      setDownloadingImage(false);
     }
   };
 
   return <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-    <div className="flex items-center flex-wrap gap-3 justify-between p-4">
-      <label className="flex flex-wrap items-center gap-3 font-semibold">{t('Payment month')}
-        <select className="bg-blue-50 text-blue-900 rounded-lg p-2 border border-blue-200"
-          value={month} onChange={e => { setMonth(e.target.value); setFilter('ALL'); setActionError(null); }}>
-          {months.map(m => <option key={m} value={m}>
-            {new Date(m + '-01T12:00:00').toLocaleDateString(isTamil() ? 'ta-IN' : 'en-IN', { month: 'long', year: 'numeric' })}
-          </option>)}
-        </select>
-      </label>
+    <div className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 w-full lg:w-auto min-w-0">
+        <label className="flex flex-wrap items-center gap-2 sm:gap-3 font-semibold min-w-0 max-w-full">
+          <span>{t('Payment month')}</span>
+          <select className="bg-blue-50 text-blue-900 rounded-lg px-2.5 py-2 min-h-11 sm:min-h-10 border border-blue-200 max-w-full"
+            value={month} onChange={e => { setMonth(e.target.value); setFilter('ALL'); setActionError(null); }}>
+            {months.map(m => <option key={m} value={m}>
+              {new Date(m + '-01T12:00:00').toLocaleDateString(isTamil() ? 'ta-IN' : 'en-IN', { month: 'long', year: 'numeric' })}
+            </option>)}
+          </select>
+        </label>
+      </div>
       {canDownload && (
-        <div className="inline-flex flex-wrap items-center gap-1.5 shrink-0">
+        <div
+          data-testid="monthly-receipt-actions"
+          className="flex flex-wrap items-center gap-2 w-full lg:w-auto min-w-0"
+        >
           <Button
             variant="primary"
-            disabled={!hasStatementData || downloadingPdf}
-            loading={downloadingPdf}
-            icon={<FileText size={16} />}
-            title={t('Download Cumulative Monthly Receipt PDF')}
-            onClick={() => void handleDownloadStatementPdf()}
+            disabled={!hasStatementData || downloadingImage}
+            loading={downloadingImage}
+            icon={<ImageIcon size={16} />}
+            title={t('Download Cumulative Monthly Receipt Image (PNG)')}
+            className="max-w-full"
+            onClick={() => void handleDownloadStatementImage()}
           >
             {t('Download Receipt')}
           </Button>
-          <Button
-            variant="secondary"
-            disabled={!rows.length}
-            icon={<Download size={16}/>}
-            onClick={() => {
-              void downloadMonthlyCustomerBillImage(details, schedule, month);
-            }}
-          >
-            {t('Download Monthly Bill')}
-          </Button>
-          <WhatsAppShareButton
-            result={monthlyWa}
-            disabled={!hasStatementData}
-            title={t('Share Monthly Receipt via WhatsApp')}
-            onError={(msg) => setActionError(msg)}
-            onSuccess={() => setActionError(null)}
-            successNotice={t('WhatsApp opened. Please manually attach the downloaded monthly receipt and send.')}
-          />
+          <div className="inline-flex flex-wrap items-center gap-2 max-w-full">
+            <Button
+              variant="secondary"
+              disabled={!rows.length}
+              icon={<Download size={16}/>}
+              className="max-w-full"
+              onClick={() => {
+                void downloadMonthlyCustomerBillImage(details, schedule, month);
+              }}
+            >
+              {t('Download Monthly Bill')}
+            </Button>
+            <WhatsAppShareButton
+              result={monthlyWa}
+              disabled={!hasStatementData}
+              title={t('Open Customer Chat in WhatsApp')}
+              onError={(msg) => setActionError(msg)}
+              onSuccess={() => setActionError(null)}
+              successNotice={t('WhatsApp chat opened. Please attach the downloaded receipt image manually if needed.')}
+            />
+          </div>
         </div>
       )}
-      <PaymentStatusFilter value={filter} onChange={setFilter}/>
+      <div className="w-full lg:w-auto min-w-0">
+        <PaymentStatusFilter value={filter} onChange={setFilter}/>
+      </div>
     </div>
     {actionError && <div className="px-4 pb-3"><ErrorBanner message={actionError} onRetry={() => setActionError(null)} /></div>}
     <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 bg-slate-50 border-y border-slate-200 p-4 text-sm">

@@ -124,6 +124,17 @@ export function buildStatementFilename(customerName: string, selectedMonth: stri
   return `${cleanCustomer}_${monthLabel}_Statement.pdf`;
 }
 
+export function buildStatementImageFilename(customerName: string, selectedMonth: string): string {
+  const cleanCustomer = (customerName || 'Customer')
+    .trim()
+    .replace(/[^\w\s-]/g, '')
+    .replace(/\s+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '') || 'Customer';
+  const monthLabel = formatYearMonthLabel(selectedMonth).replace(/\s+/g, '_');
+  return `${cleanCustomer}_${monthLabel}_Receipt.png`;
+}
+
 /**
  * Computes deterministic, integer-paise cumulative monthly billing & carry-forward balances
  * for a single customer and selected billing month (`YYYY-MM`).

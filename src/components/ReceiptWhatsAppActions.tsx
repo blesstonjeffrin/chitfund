@@ -66,8 +66,10 @@ export function WhatsAppShareButton({
   successNotice,
 }: WhatsAppShareButtonProps) {
   const label = title || tr('Share Receipt via WhatsApp');
-  const waButtonClasses = `inline-flex items-center justify-center rounded-md border border-[#16A34A]/30 bg-[#25D366]/15 text-[#15803D] hover:bg-[#25D366] hover:text-white transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
-    compact ? 'w-7 h-7' : 'w-8 h-8'
+  const waButtonClasses = `inline-flex items-center justify-center align-middle border border-[#16A34A]/30 bg-[#25D366]/15 text-[#15803D] hover:bg-[#25D366] hover:text-white transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
+    compact
+      ? 'w-9 h-9 sm:w-8 sm:h-8 min-w-9 min-h-9 sm:min-w-8 sm:min-h-8 rounded-md'
+      : 'w-11 h-11 sm:w-10 sm:h-10 min-w-11 min-h-11 sm:min-w-10 sm:min-h-10 rounded-lg'
   }`;
 
   if (result.ok && !disabled) {
@@ -79,14 +81,14 @@ export function WhatsAppShareButton({
         onClick={() => {
           onSuccess?.(
             successNotice ||
-              tr('WhatsApp opened. Please manually attach the downloaded receipt and send.'),
+              tr('WhatsApp chat opened. Please attach the downloaded receipt manually if needed.'),
           );
         }}
         title={label}
         aria-label={label}
         className={waButtonClasses}
       >
-        <WhatsAppGlyph className="w-4 h-4" />
+        <WhatsAppGlyph className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
       </a>
     );
   }
@@ -102,7 +104,7 @@ export function WhatsAppShareButton({
       aria-label={label}
       className={waButtonClasses}
     >
-      <WhatsAppGlyph className="w-4 h-4" />
+      <WhatsAppGlyph className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
     </button>
   );
 }
@@ -166,7 +168,7 @@ export function ReceiptWhatsAppActions({
   const hasReceipt = Boolean(receiptPayload || (receiptId && receiptId > 0));
 
   return (
-    <div className="inline-flex items-center gap-1.5 flex-nowrap shrink-0">
+    <div className="inline-flex flex-wrap items-center gap-1.5 max-w-full">
       {hasReceipt && (
         <button
           type="button"
@@ -175,7 +177,7 @@ export function ReceiptWhatsAppActions({
           title={tr('Download Payment Receipt')}
           aria-label={tr('Download Payment Receipt')}
           className={`inline-flex items-center justify-center gap-1.5 rounded-md border border-[#CBD5E1] bg-white text-[#14243A] hover:bg-[#F1F5F9] hover:border-[#94A3B8] font-semibold transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed whitespace-nowrap ${
-            compact ? 'px-2 py-1 text-[11px] min-h-7' : 'px-2.5 py-1.5 text-xs min-h-8'
+            compact ? 'px-2.5 py-1.5 text-[11px] min-h-9 sm:min-h-8' : 'px-3 py-2 text-xs min-h-11 sm:min-h-10'
           }`}
         >
           {downloading ? (
@@ -192,7 +194,7 @@ export function ReceiptWhatsAppActions({
         compact={compact}
         onError={onError}
         onSuccess={onSuccess}
-        successNotice={tr('WhatsApp opened. Please manually attach the downloaded PDF receipt and send.')}
+        successNotice={tr('WhatsApp chat opened. Please attach the downloaded receipt manually if needed.')}
       />
     </div>
   );
