@@ -1090,21 +1090,29 @@ paymentRouter.get(
 
       const dues = await pgQuery<CumulativeDueInput>(
         `SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id, fc.membership_code,
-                fc.slot_holder_name, fg.group_name, fg.group_code, fd.month_number,
-                fd.due_date::text AS due_date, fd.installment_paise, fd.amount_paid_paise, fd.status
+                fc.slot_holder_name, fg.group_name, fg.group_code,
+                fg.start_date::text AS group_start_date, fs.chit_value_paise, fs.duration_months,
+                fc.withdrawal_month, fc.payout_status, NULL::boolean AS has_won,
+                fd.month_number, fd.due_date::text AS due_date, fd.installment_paise, fd.amount_paid_paise, fd.status
          FROM fixed_dues fd
          JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
          JOIN fixed_groups fg ON fg.id = fc.group_id
+         JOIN fixed_series fs ON fs.series_code = fc.series_code
          WHERE fd.customer_id = $1
            AND fc.membership_status != 'CANCELLED'
            AND TO_CHAR(fd.due_date, 'YYYY-MM') <= $2
          UNION ALL
          SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id, bm.membership_code,
-                bm.slot_holder_name, bg.group_name, bg.group_code, md.month_number,
-                md.due_date::text AS due_date, md.installment_paise, md.amount_paid_paise, md.status
+                bm.slot_holder_name, bg.group_name, bg.group_code,
+                bg.start_date::text AS group_start_date, bs.chit_value_paise, bs.duration_months,
+                bm.won_month AS withdrawal_month,
+                CASE WHEN bm.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status,
+                bm.has_won,
+                md.month_number, md.due_date::text AS due_date, md.installment_paise, md.amount_paid_paise, md.status
          FROM member_dues md
          JOIN bid_members bm ON bm.id = md.bid_member_id
          JOIN bid_group bg ON bg.id = bm.bid_group_id
+         JOIN bid_scheme bs ON bs.id = bg.scheme_id
          WHERE md.customer_id = $1
            AND bm.status != 'REMOVED'
            AND TO_CHAR(md.due_date, 'YYYY-MM') <= $2

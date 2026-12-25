@@ -1,10 +1,15 @@
-import { formatDateDDMMYYYY, shiftYearMonth } from '@shared/businessDate';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { businessNow, formatDateDDMMYYYY, shiftYearMonth } from '@shared/businessDate';
 import {
+  buildMonthlyBillImageFilename,
+  buildStatementFilename,
   computeCumulativeMonthlyStatement,
   type CumulativeMonthlyStatementResult,
 } from '@shared/cumulativeMonthlyStatement';
 import { formatIndianInteger } from '@shared/money';
 import type { BillDetails } from './customerBill';
+import { isTamil } from './language';
 import type { ReceiptPdfPayload } from './pdfGenerator';
 import type { ScheduledDue } from '@/components/CustomerMonthlyPayments';
 
@@ -33,6 +38,15 @@ export interface ReferenceBillModel {
   metaLineRight: string;
   legendRedLabel?: string;
   legendWhiteLabel?: string;
+  customerSummaryLine?: string;
+  financialSummaryLine?: string;
+  pendingBreakdownItems?: string[];
+  previousPendingPaise?: number;
+  currentMonthBillPaise?: number;
+  currentMonthPaidPaise?: number;
+  currentMonthPendingPaise?: number;
+  filenamePng?: string;
+  filenamePdf?: string;
 }
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
@@ -97,8 +111,46 @@ function formatWholeAmount(paise: number): string {
 }
 
 /**
- * Determines whether a member slot has already collected / taken their chit amount
- * (Red row = already taken/collected, White row = haven't collected yet).
+ * Exclusive Chit Taken Month color rule:
+ * - If Chit Taken Month is empty/null/<=0 -> WHITE for all months.
+ * - If Chit Month < Chit Taken Month -> WHITE.
+ * - If Chit Month >= Chit Taken Month -> RED.
+ * Payment status never alters this color.
+ */
+export function getChitMonthColor(
+  chitMonth: number,
+  chitTakenMonth: number | null | undefined,
+): 'RED' | 'WHITE' {
+  if (
+    chitTakenMonth === null ||
+    chitTakenMonth === undefined ||
+    !Number.isFinite(chitTakenMonth) ||
+    chitTakenMonth <= 0
+  ) {
+    return 'WHITE';
+  }
+  return chitMonth >= chitTakenMonth ? 'RED' : 'WHITE';
+}
+
+export function resolveEffectiveChitTakenMonth(params: {
+  chitCategory: 'FIXED' | 'BID';
+  withdrawalMonth?: number | null;
+  hasWon?: number | boolean | null;
+}): number | null {
+  if (params.chitCategory === 'BID' && (params.hasWon === false || params.hasWon === 0)) {
+    return null;
+  }
+  const taken = params.withdrawalMonth;
+  if (taken === null || taken === undefined || !Number.isFinite(taken) || taken <= 0) {
+    return null;
+  }
+  return Math.trunc(taken);
+}
+
+/**
+ * Determines whether a member slot has taken/collected their chit as of `monthNumber`
+ * (RED = Chit Taken Month reached or passed, WHITE = Not Taken Yet).
+ * Never depends on payment status (PAID / UNPAID / PARTIAL).
  */
 export function isSlotCollectedOrTaken(params: {
   chitCategory: 'FIXED' | 'BID';
@@ -107,19 +159,8 @@ export function isSlotCollectedOrTaken(params: {
   payoutStatus?: string | null;
   hasWon?: number | boolean | null;
 }): boolean {
-  if (params.chitCategory === 'FIXED') {
-    if (String(params.payoutStatus || '').toUpperCase() === 'PAID') return true;
-    if (params.withdrawalMonth != null && params.withdrawalMonth >= 2 && params.monthNumber >= params.withdrawalMonth) {
-      return true;
-    }
-    return false;
-  }
-  if (Boolean(params.hasWon) || String(params.payoutStatus || '').toUpperCase() === 'PAID') {
-    if (params.withdrawalMonth == null || params.monthNumber >= params.withdrawalMonth) {
-      return true;
-    }
-  }
-  return false;
+  const effectiveTaken = resolveEffectiveChitTakenMonth(params);
+  return getChitMonthColor(params.monthNumber, effectiveTaken) === 'RED';
 }
 
 export function buildReferenceBillFromReceiptPayload(data: ReceiptPdfPayload): ReferenceBillModel {
@@ -205,7 +246,7 @@ export function buildReferenceBillFromMonthlySchedule(
   statementOverride?: Pick<
     CumulativeMonthlyStatementResult,
     'carriedForwardMonths' | 'currentMonthItems' | 'summary'
-  > | null,
+  > & { generatedDate?: string } | null,
 ): ReferenceBillModel {
   const banner = formatBannerMonthYear(month);
   const companyName = 'ALAIAMMAN CHIT FUND';
@@ -225,7 +266,8 @@ export function buildReferenceBillFromMonthlySchedule(
 
   const rows: ReferenceBillRow[] = [];
 
-  // 1. All eligible previous unpaid and partially paid monthly dues (chronological FIFO order)
+  // 1. All eligible previous unpaid and partially paid monthly dues (chronological FIFO order).
+  // MONTH column ALWAYS preserves original chit group starting month (never overwritten with billing month).
   for (const prevMonth of statement.carriedForwardMonths) {
     const sortedPrevDues = [...prevMonth.dues].sort(
       (a, b) =>
@@ -239,17 +281,21 @@ export function buildReferenceBillFromMonthlySchedule(
         (mem) =>
           mem.category === prevDue.chitCategory &&
           ((schedMatch && mem.id === schedMatch.membership_id) ||
+            (prevDue.membershipId != null && mem.id === prevDue.membershipId) ||
             mem.membership_code === prevDue.membershipCode),
       );
-      const collected = isSlotCollectedOrTaken({
+      const effectiveTaken = resolveEffectiveChitTakenMonth({
         chitCategory: prevDue.chitCategory,
-        monthNumber: prevDue.monthNumber,
-        withdrawalMonth: m?.withdrawal_month ?? m?.won_month ?? null,
-        payoutStatus: m?.payout_status ?? null,
-        hasWon: m?.has_won ?? null,
+        withdrawalMonth:
+          prevDue.chitCategory === 'BID'
+            ? (m?.won_month ?? m?.withdrawal_month ?? prevDue.withdrawalMonth ?? null)
+            : (m?.withdrawal_month ?? prevDue.withdrawalMonth ?? null),
+        hasWon: m?.has_won ?? prevDue.hasWon ?? null,
       });
-      const takenVal = collected ? (m?.withdrawal_month ?? m?.won_month ?? null) : null;
+      const collected = getChitMonthColor(prevDue.monthNumber, effectiveTaken) === 'RED';
       const isPartial = prevDue.paidPaise > 0;
+      const originalGroupStart =
+        m?.group_start_date || prevDue.groupStartDate || m?.joined_date || '';
 
       rows.push({
         slNo: rows.length + 1,
@@ -260,15 +306,17 @@ export function buildReferenceBillFromMonthlySchedule(
           details.customer.full_name
         ).toUpperCase(),
         groupName: prevDue.groupName,
-        startMonthLabel: formatShortMonthYear(prevMonth.yearMonth),
-        chitLabel: formatChitLakhLabel(m?.chit_value_paise, prevDue.groupName),
+        startMonthLabel: formatShortMonthYear(originalGroupStart),
+        chitLabel: formatChitLakhLabel(
+          m?.chit_value_paise ?? prevDue.chitValuePaise ?? null,
+          prevDue.groupName,
+        ),
         chitMonth: prevDue.monthNumber,
         bidMonth: prevDue.chitCategory === 'BID' ? `M${prevDue.monthNumber}` : '',
-        chitTakenMonth: takenVal ? String(takenVal) : '',
+        chitTakenMonth: collected && effectiveTaken ? String(effectiveTaken) : '',
         statusText: isPartial ? 'PARTIAL' : 'UNPAID',
         amountPaise: prevDue.pendingPaise,
         isCollected: collected,
-        highlightRed: true,
       });
     }
   }
@@ -286,36 +334,57 @@ export function buildReferenceBillFromMonthlySchedule(
         mem.category === curItem.chitCategory &&
         (mem.id === curItem.membershipId || mem.membership_code === curItem.membershipCode),
     );
-    const collected = isSlotCollectedOrTaken({
+    const effectiveTaken = resolveEffectiveChitTakenMonth({
       chitCategory: curItem.chitCategory,
-      monthNumber: curItem.monthNumber,
-      withdrawalMonth: m?.withdrawal_month ?? m?.won_month ?? null,
-      payoutStatus: m?.payout_status ?? null,
-      hasWon: m?.has_won ?? null,
+      withdrawalMonth:
+        curItem.chitCategory === 'BID'
+          ? (m?.won_month ?? m?.withdrawal_month ?? curItem.withdrawalMonth ?? null)
+          : (m?.withdrawal_month ?? curItem.withdrawalMonth ?? null),
+      hasWon: m?.has_won ?? curItem.hasWon ?? null,
     });
-    const takenVal = collected ? (m?.withdrawal_month ?? m?.won_month ?? null) : null;
+    const collected = getChitMonthColor(curItem.monthNumber, effectiveTaken) === 'RED';
     const isPaid = curItem.pendingPaise <= 0;
     const isPartial = !isPaid && curItem.paidPaise > 0;
+    const originalGroupStart =
+      m?.group_start_date || curItem.groupStartDate || m?.joined_date || '';
 
     rows.push({
       slNo: rows.length + 1,
       customerName: (curItem.slotHolderName || m?.slot_holder_name || details.customer.full_name).toUpperCase(),
       groupName: curItem.groupName,
-      startMonthLabel: formatShortMonthYear(m?.group_start_date || m?.joined_date || curItem.dueDate),
-      chitLabel: formatChitLakhLabel(m?.chit_value_paise, curItem.groupName),
+      startMonthLabel: formatShortMonthYear(originalGroupStart),
+      chitLabel: formatChitLakhLabel(
+        m?.chit_value_paise ?? curItem.chitValuePaise ?? null,
+        curItem.groupName,
+      ),
       chitMonth: curItem.monthNumber,
       bidMonth: curItem.chitCategory === 'BID' ? `M${curItem.monthNumber}` : '',
-      chitTakenMonth: takenVal ? String(takenVal) : '',
+      chitTakenMonth: collected && effectiveTaken ? String(effectiveTaken) : '',
       statusText: isPaid ? 'PAID' : isPartial ? 'PARTIAL' : 'UNPAID',
       amountPaise: curItem.pendingPaise,
       isCollected: collected,
-      highlightRed: !isPaid,
     });
   }
 
   const totalPaise = rows.reduce((sum, r) => sum + r.amountPaise, 0);
   const prevPendingPaise = statement.summary.openingPendingPaise;
+  const currBillPaise = statement.summary.currentMonthBillPaise;
   const paidPaise = statement.summary.currentMonthPaidPaise;
+  const currPendingPaise = statement.summary.currentMonthPendingPaise;
+  const reportingDateIso = statementOverride?.generatedDate || businessNow().date;
+
+  const pendingBreakdownItems = statement.carriedForwardMonths
+    .map((prev) => {
+      const dueParts = prev.dues
+        .filter((d) => d.pendingPaise > 0)
+        .map((d) => `${d.groupName} (M${d.monthNumber}): ₹${formatWholeAmount(d.pendingPaise)}`);
+      if (dueParts.length === 0) return '';
+      return `${formatShortMonthYear(`${prev.yearMonth}-01`)} [${dueParts.join(', ')}]`;
+    })
+    .filter(Boolean);
+
+  const customerSummaryLine = `Customer: ${details.customer.full_name} (${details.customer.customer_code}) · Mobile: ${details.customer.mobile || '-'}${details.contact?.phone ? ` · Ph: ${details.contact.phone}` : ''} · Reporting Date: ${formatDateDDMMYYYY(reportingDateIso)}`;
+  const financialSummaryLine = `Previous Pending: ₹${formatWholeAmount(prevPendingPaise)} · Current Month Pending: ₹${formatWholeAmount(currPendingPaise)} (Bill: ₹${formatWholeAmount(currBillPaise)}, Paid: ₹${formatWholeAmount(paidPaise)}) · Total Payable: ₹${formatWholeAmount(totalPaise)}`;
 
   return {
     companyBanner: `${companyName} - ${banner.year}`,
@@ -324,14 +393,41 @@ export function buildReferenceBillFromMonthlySchedule(
     rows,
     totalPaise,
     metaLineLeft: `${details.customer.customer_code} · ${details.customer.mobile || ''}${details.contact?.phone ? ` · Ph: ${details.contact.phone}` : ''}`,
-    metaLineRight: `${prevPendingPaise > 0 ? `Prev Pending: ₹${formatWholeAmount(prevPendingPaise)} · ` : ''}Paid: ₹${formatWholeAmount(paidPaise)} · Total Payable: ₹${formatWholeAmount(totalPaise)} · Date: ${formatDateDDMMYYYY(month + '-01')}`,
-    legendRedLabel: 'Red = Unpaid / Partial Balance',
-    legendWhiteLabel: 'White = Paid',
+    metaLineRight: `${prevPendingPaise > 0 ? `Prev Pending: ₹${formatWholeAmount(prevPendingPaise)} · ` : ''}Paid: ₹${formatWholeAmount(paidPaise)} · Total Payable: ₹${formatWholeAmount(totalPaise)} · Date: ${formatDateDDMMYYYY(reportingDateIso)}`,
+    legendRedLabel: 'RED = Chit Taken / Collected',
+    legendWhiteLabel: 'WHITE = Chit Not Taken / Not Collected Yet',
+    customerSummaryLine,
+    financialSummaryLine,
+    pendingBreakdownItems,
+    previousPendingPaise: prevPendingPaise,
+    currentMonthBillPaise: currBillPaise,
+    currentMonthPaidPaise: paidPaise,
+    currentMonthPendingPaise: currPendingPaise,
+    filenamePng: buildMonthlyBillImageFilename(details.customer.full_name, month),
+    filenamePdf: buildStatementFilename(details.customer.full_name, month),
   };
 }
 
+function wrapTextLines(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const words = String(text || '').split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const lines: string[] = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i += 1) {
+    const candidate = `${current} ${words[i]}`;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      lines.push(current);
+      current = words[i];
+    }
+  }
+  lines.push(current);
+  return lines;
+}
+
 /**
- * Draws the Excel-style reference chit bill onto a crisp 2x resolution HTML5 canvas and exports a PNG Blob.
+ * Draws the Excel-style reference chit bill/statement onto a crisp 2x resolution HTML5 canvas.
  */
 export function renderReferenceBillToCanvas(model: ReferenceBillModel): HTMLCanvasElement {
   const scale = 2;
@@ -343,13 +439,56 @@ export function renderReferenceBillToCanvas(model: ReferenceBillModel): HTMLCanv
   const headerHeight = 44;
   const rowHeight = 32;
   const totalHeight = 34;
-  const legendHeight = 36;
+  const legendHeight = 30;
+
+  const hasStructuredFooter = Boolean(model.customerSummaryLine || model.financialSummaryLine);
+  const pendingBreakdownText =
+    model.pendingBreakdownItems && model.pendingBreakdownItems.length > 0
+      ? `Previous Pending Breakdown: ${model.pendingBreakdownItems.join(' | ')}`
+      : '';
+
+  const canvas = document.createElement('canvas');
+  const measureCtx = canvas.getContext('2d');
+  if (!measureCtx) {
+    throw new Error('Unable to initialize canvas for receipt image generation.');
+  }
+
+  let footerCustomerLines: string[] = [];
+  let footerFinanceLines: string[] = [];
+  let footerBreakdownLines: string[] = [];
+  let footerBoxHeight = 0;
+
+  if (hasStructuredFooter) {
+    const innerMaxW = tableWidth - 20;
+    measureCtx.font = '600 12px Calibri, Arial, sans-serif';
+    if (model.customerSummaryLine) {
+      footerCustomerLines = wrapTextLines(measureCtx, model.customerSummaryLine, innerMaxW);
+    }
+    measureCtx.font = 'bold 12px Calibri, Arial, sans-serif';
+    if (model.financialSummaryLine) {
+      footerFinanceLines = wrapTextLines(measureCtx, model.financialSummaryLine, innerMaxW);
+    }
+    measureCtx.font = '500 11.5px Calibri, Arial, sans-serif';
+    if (pendingBreakdownText) {
+      footerBreakdownLines = wrapTextLines(measureCtx, pendingBreakdownText, innerMaxW);
+    }
+    const lineCount =
+      footerCustomerLines.length + footerFinanceLines.length + footerBreakdownLines.length;
+    footerBoxHeight = 16 + lineCount * 17 + 8;
+  }
 
   const canvasWidth = tableWidth + padX * 2;
   const rowCount = Math.max(1, model.rows.length);
-  const canvasHeight = padTop + bannerHeight + headerHeight + rowCount * rowHeight + totalHeight + legendHeight + 12;
+  const canvasHeight =
+    padTop +
+    bannerHeight +
+    headerHeight +
+    rowCount * rowHeight +
+    totalHeight +
+    (hasStructuredFooter ? footerBoxHeight + 10 : 0) +
+    legendHeight +
+    14;
 
-  const canvas = document.createElement('canvas');
   canvas.width = canvasWidth * scale;
   canvas.height = canvasHeight * scale;
   const ctx = canvas.getContext('2d');
@@ -426,50 +565,63 @@ export function renderReferenceBillToCanvas(model: ReferenceBillModel): HTMLCanv
 
   y += headerHeight;
 
-  // 3. Data Rows (Red = Unpaid/Partial for Monthly Bill or Taken/Collected for Receipt; White = Paid/Uncollected)
-  for (const r of model.rows) {
-    const isRed = r.highlightRed !== undefined ? r.highlightRed : r.isCollected;
-    const bg = isRed ? '#FF0000' : '#FFFFFF';
-    const fg = isRed ? '#FFFF00' : '#000000';
-    const cells = [
-      String(r.slNo),
-      r.customerName,
-      r.groupName,
-      r.startMonthLabel,
-      r.chitLabel,
-      String(r.chitMonth),
-      r.bidMonth,
-      r.chitTakenMonth,
-      r.statusText,
-      formatWholeAmount(r.amountPaise),
-    ];
-
-    x = padX;
-    for (let c = 0; c < cells.length; c += 1) {
-      const w = colWidths[c];
-      ctx.fillStyle = bg;
-      ctx.fillRect(x, y, w, rowHeight);
-      ctx.strokeStyle = '#000000';
-      ctx.lineWidth = 0.9;
-      ctx.strokeRect(x, y, w, rowHeight);
-
-      ctx.fillStyle = fg;
-      const isName = c === 1;
-      const isAmt = c === 9;
-      ctx.font = isRed || isAmt || c === 5 ? 'bold 13px Calibri, Arial, sans-serif' : '600 13px Calibri, Arial, sans-serif';
-      if (isName) {
-        ctx.textAlign = 'left';
-        ctx.fillText(cells[c], x + 8, y + rowHeight / 2, w - 14);
-      } else if (isAmt) {
-        ctx.textAlign = 'right';
-        ctx.fillText(cells[c], x + w - 10, y + rowHeight / 2);
-      } else {
-        ctx.textAlign = 'center';
-        ctx.fillText(cells[c], x + w / 2, y + rowHeight / 2, w - 8);
-      }
-      x += w;
-    }
+  // 3. Data Rows (Red = Chit Taken Month <= Chit Month; White = Not Taken Yet)
+  if (model.rows.length === 0) {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(padX, y, tableWidth, rowHeight);
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = 0.9;
+    ctx.strokeRect(padX, y, tableWidth, rowHeight);
+    ctx.fillStyle = '#475569';
+    ctx.font = '600 13px Calibri, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('No dues recorded for the selected reporting month.', padX + tableWidth / 2, y + rowHeight / 2);
     y += rowHeight;
+  } else {
+    for (const r of model.rows) {
+      const isRed = r.highlightRed !== undefined ? r.highlightRed : r.isCollected;
+      const bg = isRed ? '#FF0000' : '#FFFFFF';
+      const fg = isRed ? '#FFFF00' : '#000000';
+      const cells = [
+        String(r.slNo),
+        r.customerName,
+        r.groupName,
+        r.startMonthLabel,
+        r.chitLabel,
+        String(r.chitMonth),
+        r.bidMonth,
+        r.chitTakenMonth,
+        r.statusText,
+        formatWholeAmount(r.amountPaise),
+      ];
+
+      x = padX;
+      for (let c = 0; c < cells.length; c += 1) {
+        const w = colWidths[c];
+        ctx.fillStyle = bg;
+        ctx.fillRect(x, y, w, rowHeight);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 0.9;
+        ctx.strokeRect(x, y, w, rowHeight);
+
+        ctx.fillStyle = fg;
+        const isName = c === 1;
+        const isAmt = c === 9;
+        ctx.font = isRed || isAmt || c === 5 ? 'bold 13px Calibri, Arial, sans-serif' : '600 13px Calibri, Arial, sans-serif';
+        if (isName) {
+          ctx.textAlign = 'left';
+          ctx.fillText(cells[c], x + 8, y + rowHeight / 2, w - 14);
+        } else if (isAmt) {
+          ctx.textAlign = 'right';
+          ctx.fillText(cells[c], x + w - 10, y + rowHeight / 2);
+        } else {
+          ctx.textAlign = 'center';
+          ctx.fillText(cells[c], x + w / 2, y + rowHeight / 2, w - 8);
+        }
+        x += w;
+      }
+      y += rowHeight;
+    }
   }
 
   // 4. Footer Total Row (Green CHIT AMOUNT - MMM-YYYY | Green Total)
@@ -502,7 +654,42 @@ export function renderReferenceBillToCanvas(model: ReferenceBillModel): HTMLCanv
 
   y += totalHeight + 8;
 
-  // 5. Compact Legend & Receipt Info Strip
+  // 5. Structured Customer Payment Details & Pending Breakdown Box (for monthly statement)
+  if (hasStructuredFooter) {
+    ctx.fillStyle = '#F8FAFC';
+    ctx.fillRect(padX, y, tableWidth, footerBoxHeight);
+    ctx.strokeStyle = '#94A3B8';
+    ctx.lineWidth = 0.9;
+    ctx.strokeRect(padX, y, tableWidth, footerBoxHeight);
+
+    let lineY = y + 14;
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = '#1E293B';
+    ctx.font = '600 12px Calibri, Arial, sans-serif';
+    for (const ln of footerCustomerLines) {
+      ctx.fillText(ln, padX + 10, lineY);
+      lineY += 17;
+    }
+
+    ctx.fillStyle = '#0F172A';
+    ctx.font = 'bold 12px Calibri, Arial, sans-serif';
+    for (const ln of footerFinanceLines) {
+      ctx.fillText(ln, padX + 10, lineY);
+      lineY += 17;
+    }
+
+    ctx.fillStyle = '#B91C1C';
+    ctx.font = '600 11.5px Calibri, Arial, sans-serif';
+    for (const ln of footerBreakdownLines) {
+      ctx.fillText(ln, padX + 10, lineY);
+      lineY += 17;
+    }
+
+    y += footerBoxHeight + 8;
+  }
+
+  // 6. Colour Legend & Compact Receipt Info Strip
   ctx.fillStyle = '#FF0000';
   ctx.fillRect(padX, y + 4, 12, 12);
   ctx.strokeStyle = '#000000';
@@ -510,22 +697,322 @@ export function renderReferenceBillToCanvas(model: ReferenceBillModel): HTMLCanv
   ctx.strokeRect(padX, y + 4, 12, 12);
 
   ctx.fillStyle = '#182230';
-  ctx.font = '600 11px Calibri, Arial, sans-serif';
+  ctx.font = 'bold 11.5px Calibri, Arial, sans-serif';
   ctx.textAlign = 'left';
-  ctx.fillText(model.legendRedLabel || 'Red = Chit Collected / Taken', padX + 18, y + 10);
+  ctx.fillText(model.legendRedLabel || 'RED = Chit Taken / Collected', padX + 18, y + 10);
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(padX + 206, y + 4, 12, 12);
-  ctx.strokeRect(padX + 206, y + 4, 12, 12);
+  ctx.fillRect(padX + 235, y + 4, 12, 12);
+  ctx.strokeRect(padX + 235, y + 4, 12, 12);
   ctx.fillStyle = '#182230';
-  ctx.fillText(model.legendWhiteLabel || 'White = Not Collected Yet', padX + 224, y + 10);
+  ctx.fillText(model.legendWhiteLabel || 'WHITE = Chit Not Taken / Not Collected Yet', padX + 253, y + 10);
 
-  ctx.fillStyle = '#475569';
-  ctx.font = '500 11px Calibri, Arial, sans-serif';
-  ctx.textAlign = 'right';
-  ctx.fillText(`${model.metaLineLeft}  |  ${model.metaLineRight}`, padX + tableWidth, y + 10);
+  if (!hasStructuredFooter) {
+    ctx.fillStyle = '#475569';
+    ctx.font = '500 11px Calibri, Arial, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${model.metaLineLeft}  |  ${model.metaLineRight}`, padX + tableWidth, y + 10);
+  }
 
   return canvas;
+}
+
+function pdfCurrencyText(text: string): string {
+  return String(text || '').replace(/₹/g, 'INR ');
+}
+
+/**
+ * Generates an exact spreadsheet-style multi-page landscape A4 PDF matching
+ * the ReferenceBillModel layout, Chit Taken Red/White row colors, and totals.
+ */
+export function createReferenceBillPdfDocument(model: ReferenceBillModel): jsPDF {
+  if (typeof document !== 'undefined' && (isTamil() || /[\u0B80-\u0BFF]/.test(JSON.stringify(model)))) {
+    const canvas = renderReferenceBillToCanvas(model);
+    try {
+      const imgData = canvas.toDataURL('image/png', 1);
+      const orientation = canvas.width >= canvas.height ? 'landscape' : 'portrait';
+      const doc = new jsPDF({ orientation, unit: 'pt', format: 'a4' });
+      const pageW = doc.internal.pageSize.getWidth();
+      const pageH = doc.internal.pageSize.getHeight();
+      const margin = 16;
+      const drawW = pageW - margin * 2;
+      const scaledTotalH = (canvas.height * drawW) / canvas.width;
+      const usablePageH = pageH - margin * 2;
+      let yOffset = 0;
+      let page = 0;
+      while (yOffset < scaledTotalH - 0.5) {
+        if (page > 0) doc.addPage();
+        doc.addImage(imgData, 'PNG', margin, margin - yOffset, drawW, scaledTotalH);
+        yOffset += usablePageH;
+        page += 1;
+      }
+      return doc;
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  }
+
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 24;
+  const usableWidth = pageWidth - marginX * 2; // 793.89pt
+
+  // Proportional column widths matching the 1110px PNG table layout
+  const baseCols = [64, 240, 92, 98, 92, 92, 92, 128, 90, 122];
+  const scaleFactor = usableWidth / baseCols.reduce((a, b) => a + b, 0);
+  const colWidths = baseCols.map((w) => Number((w * scaleFactor).toFixed(2)));
+  const leftBannerW = colWidths.slice(0, 8).reduce((a, b) => a + b, 0);
+  const rightBannerW = usableWidth - leftBannerW;
+  const bannerTop = 18;
+  const bannerHeight = 28;
+  const tableStartY = bannerTop + bannerHeight;
+
+  const drawBanner = () => {
+    doc.setFillColor(146, 208, 80); // #92D050 Green
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(1);
+    doc.rect(marginX, bannerTop, leftBannerW, bannerHeight, 'FD');
+
+    doc.setFillColor(255, 255, 0); // #FFFF00 Yellow
+    doc.rect(marginX + leftBannerW, bannerTop, rightBannerW, bannerHeight, 'FD');
+
+    doc.setTextColor(0, 0, 0);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text(model.companyBanner, marginX + leftBannerW / 2, bannerTop + bannerHeight / 2 + 4, {
+      align: 'center',
+    });
+
+    doc.setFontSize(10);
+    doc.text(model.monthBanner, marginX + leftBannerW + rightBannerW / 2, bannerTop + bannerHeight / 2 + 3.5, {
+      align: 'center',
+    });
+  };
+
+  drawBanner();
+
+  const headers = [[
+    'SL NO',
+    'CUSTOMER NAME',
+    'GROUP',
+    'MONTH',
+    'CHIT',
+    'CHIT\nMONTH',
+    'BID\nMONTH',
+    'CHIT TAKEN\nMONTH',
+    'STATUS',
+    'CHIT\nAMOUNT',
+  ]];
+
+  const dataRowCount = model.rows.length;
+  const bodyRows: Array<Array<string | { content: string; colSpan?: number }>> =
+    dataRowCount > 0
+      ? model.rows.map((r) => [
+          String(r.slNo),
+          r.customerName,
+          r.groupName,
+          r.startMonthLabel,
+          r.chitLabel,
+          String(r.chitMonth),
+          r.bidMonth,
+          r.chitTakenMonth,
+          r.statusText,
+          formatWholeAmount(r.amountPaise),
+        ])
+      : [
+          [
+            { content: 'No dues recorded for the selected reporting month.', colSpan: 10 },
+          ],
+        ];
+
+  // Append green Total row aligned identically to the 10-column grid
+  const totalRowIndex = dataRowCount > 0 ? dataRowCount : 1;
+  bodyRows.push([
+    { content: '', colSpan: 7 },
+    { content: model.footerLabel, colSpan: 2 },
+    { content: formatWholeAmount(model.totalPaise) },
+  ]);
+
+  autoTable(doc, {
+    startY: tableStartY,
+    margin: { top: tableStartY, left: marginX, right: marginX, bottom: 32 },
+    head: headers,
+    body: bodyRows,
+    showHead: 'everyPage',
+    rowPageBreak: 'avoid',
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8,
+      cellPadding: 4,
+      lineColor: [0, 0, 0],
+      lineWidth: 0.6,
+      textColor: [0, 0, 0],
+      valign: 'middle',
+    },
+    headStyles: {
+      fillColor: [220, 238, 248], // #DCEEF8 Ice Blue
+      textColor: [0, 0, 0],
+      fontStyle: 'bold',
+      fontSize: 7.5,
+      halign: 'center',
+      lineColor: [0, 0, 0],
+      lineWidth: 0.8,
+    },
+    columnStyles: {
+      0: { cellWidth: colWidths[0], halign: 'center' },
+      1: { cellWidth: colWidths[1], halign: 'left' },
+      2: { cellWidth: colWidths[2], halign: 'center' },
+      3: { cellWidth: colWidths[3], halign: 'center' },
+      4: { cellWidth: colWidths[4], halign: 'center' },
+      5: { cellWidth: colWidths[5], halign: 'center', fontStyle: 'bold' },
+      6: { cellWidth: colWidths[6], halign: 'center' },
+      7: { cellWidth: colWidths[7], halign: 'center' },
+      8: { cellWidth: colWidths[8], halign: 'center' },
+      9: { cellWidth: colWidths[9], halign: 'right', fontStyle: 'bold' },
+    },
+    didDrawPage: () => {
+      drawBanner();
+    },
+    didParseCell(hookData) {
+      if (hookData.section !== 'body') return;
+      if (dataRowCount === 0 && hookData.row.index === 0) {
+        hookData.cell.styles.fillColor = [255, 255, 255];
+        hookData.cell.styles.textColor = [71, 85, 105];
+        hookData.cell.styles.halign = 'center';
+        return;
+      }
+      if (hookData.row.index === totalRowIndex) {
+        if (hookData.column.index < 7) {
+          hookData.cell.styles.fillColor = [255, 255, 255];
+          hookData.cell.styles.lineColor = [203, 213, 225];
+          hookData.cell.styles.lineWidth = 0.4;
+        } else {
+          hookData.cell.styles.fillColor = [146, 208, 80]; // #92D050 Green Total
+          hookData.cell.styles.textColor = [0, 0, 0];
+          hookData.cell.styles.fontStyle = 'bold';
+          hookData.cell.styles.fontSize = 8.5;
+          hookData.cell.styles.lineColor = [0, 0, 0];
+          hookData.cell.styles.lineWidth = 0.9;
+          hookData.cell.styles.halign = hookData.column.index === 9 ? 'right' : 'center';
+        }
+        return;
+      }
+
+      const rowModel = model.rows[hookData.row.index];
+      if (!rowModel) return;
+      const isRed =
+        rowModel.highlightRed !== undefined ? rowModel.highlightRed : rowModel.isCollected;
+      if (isRed) {
+        hookData.cell.styles.fillColor = [255, 0, 0]; // #FF0000 Red
+        hookData.cell.styles.textColor = [255, 255, 0]; // #FFFF00 Yellow text
+        hookData.cell.styles.fontStyle = 'bold';
+      } else {
+        hookData.cell.styles.fillColor = [255, 255, 255]; // #FFFFFF White
+        hookData.cell.styles.textColor = [0, 0, 0];
+      }
+    },
+  });
+
+  // Footer Customer Details, 3-Metric Financial Summary, Pending Breakdown & Legend
+  let curY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? 120) + 10;
+
+  const custLines = model.customerSummaryLine
+    ? (doc.splitTextToSize(pdfCurrencyText(model.customerSummaryLine), usableWidth - 16) as string[])
+    : [];
+  const finLines = model.financialSummaryLine
+    ? (doc.splitTextToSize(pdfCurrencyText(model.financialSummaryLine), usableWidth - 16) as string[])
+    : [];
+  const breakdownText =
+    model.pendingBreakdownItems && model.pendingBreakdownItems.length > 0
+      ? pdfCurrencyText(`Previous Pending Breakdown: ${model.pendingBreakdownItems.join(' | ')}`)
+      : '';
+  const breakdownLines = breakdownText
+    ? (doc.splitTextToSize(breakdownText, usableWidth - 16) as string[])
+    : [];
+
+  const infoBoxHeight =
+    custLines.length + finLines.length + breakdownLines.length > 0
+      ? 14 + (custLines.length + finLines.length + breakdownLines.length) * 12 + 4
+      : 0;
+  const neededBottomHeight = infoBoxHeight + 34;
+
+  if (curY + neededBottomHeight > pageHeight - 24) {
+    doc.addPage();
+    drawBanner();
+    curY = tableStartY + 10;
+  }
+
+  if (infoBoxHeight > 0) {
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.7);
+    doc.rect(marginX, curY, usableWidth, infoBoxHeight, 'FD');
+
+    let textY = curY + 13;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(30, 41, 59);
+    for (const ln of custLines) {
+      doc.text(ln, marginX + 8, textY);
+      textY += 12;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    for (const ln of finLines) {
+      doc.text(ln, marginX + 8, textY);
+      textY += 12;
+    }
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(185, 28, 28);
+    for (const ln of breakdownLines) {
+      doc.text(ln, marginX + 8, textY);
+      textY += 12;
+    }
+
+    curY += infoBoxHeight + 10;
+  }
+
+  // Red / White Chit Taken Colour Legend
+  doc.setFillColor(255, 0, 0);
+  doc.setDrawColor(0, 0, 0);
+  doc.setLineWidth(0.6);
+  doc.rect(marginX, curY, 10, 10, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(24, 34, 48);
+  doc.text(model.legendRedLabel || 'RED = Chit Taken / Collected', marginX + 15, curY + 8);
+
+  doc.setFillColor(255, 255, 255);
+  doc.rect(marginX + 190, curY, 10, 10, 'FD');
+  doc.setTextColor(24, 34, 48);
+  doc.text(
+    model.legendWhiteLabel || 'WHITE = Chit Not Taken / Not Collected Yet',
+    marginX + 205,
+    curY + 8,
+  );
+
+  // Page numbering footer on all pages
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p += 1) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Page ${p} / ${totalPages}`,
+      pageWidth - marginX,
+      pageHeight - 14,
+      { align: 'right' },
+    );
+  }
+
+  return doc;
 }
 
 export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -573,10 +1060,34 @@ export async function downloadMonthlyCustomerBillImage(
   statementOverride?: Pick<
     CumulativeMonthlyStatementResult,
     'carriedForwardMonths' | 'currentMonthItems' | 'summary'
-  > | null,
+  > & { generatedDate?: string } | null,
 ): Promise<void> {
   const model = buildReferenceBillFromMonthlySchedule(details, schedule, month, statementOverride);
   const canvas = renderReferenceBillToCanvas(model);
-  const blob = await canvasToPngBlob(canvas);
-  triggerBlobDownload(blob, `Bill-${details.customer.customer_code}-${month}.png`);
+  try {
+    const blob = await canvasToPngBlob(canvas);
+    triggerBlobDownload(
+      blob,
+      model.filenamePng || `Bill-${details.customer.customer_code}-${month}.png`,
+    );
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
+export async function downloadMonthlyCustomerBillPdf(
+  details: BillDetails,
+  schedule: ScheduledDue[],
+  month: string,
+  statementOverride?: Pick<
+    CumulativeMonthlyStatementResult,
+    'carriedForwardMonths' | 'currentMonthItems' | 'summary'
+  > & { generatedDate?: string } | null,
+): Promise<void> {
+  const model = buildReferenceBillFromMonthlySchedule(details, schedule, month, statementOverride);
+  const doc = createReferenceBillPdfDocument(model);
+  const filename = model.filenamePdf || buildStatementFilename(details.customer.full_name, month);
+  const blob = doc.output('blob');
+  triggerBlobDownload(blob, filename);
 }

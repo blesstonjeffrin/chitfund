@@ -1,8 +1,11 @@
-import { CheckCircle2, ChevronDown, ChevronUp, Download, Image as ImageIcon, Wallet } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronUp, Download, FileText, Image as ImageIcon, Wallet } from 'lucide-react';
 import { Button, ErrorBanner, InputField, Modal, SelectField } from './ui/Primitives';
 import { ReceiptWhatsAppActions, WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
 import { type BillDetails } from '@/lib/customerBill';
-import { downloadMonthlyCustomerBillImage } from '@/lib/billImageGenerator';
+import {
+  downloadMonthlyCustomerBillImage,
+  downloadMonthlyCustomerBillPdf,
+} from '@/lib/billImageGenerator';
 import { downloadMonthlyStatementImage } from '@/lib/monthlyReceiptImage';
 import { getCumulativeMonthlyStatement } from '@/lib/installmentReceipt';
 import { api } from '@/lib/api';
@@ -71,6 +74,7 @@ export function CustomerMonthlyPayments({
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [downloadingImage, setDownloadingImage] = useState(false);
   const [downloadingBill, setDownloadingBill] = useState(false);
+  const [downloadingBillPdf, setDownloadingBillPdf] = useState(false);
   const [showPriorDetails, setShowPriorDetails] = useState(false);
   const [remoteStatement, setRemoteStatement] = useState<MonthlyStatementPdfPayload | null>(null);
 
@@ -293,18 +297,23 @@ export function CustomerMonthlyPayments({
     }
   };
 
+  const resolveStatementOverride = async () => {
+    let statementPayload: Pick<
+      CumulativeMonthlyStatementResult,
+      'carriedForwardMonths' | 'currentMonthItems' | 'summary'
+    > & { generatedDate?: string } = activeStatement;
+    if (details.customer.id && details.customer.id > 0) {
+      statementPayload = await getCumulativeMonthlyStatement(details.customer.id, month);
+    }
+    return statementPayload;
+  };
+
   const handleDownloadMonthlyBill = async () => {
     if (downloadingBill) return;
     setDownloadingBill(true);
     setActionError(null);
     try {
-      let statementPayload: Pick<
-        CumulativeMonthlyStatementResult,
-        'carriedForwardMonths' | 'currentMonthItems' | 'summary'
-      > = activeStatement;
-      if (details.customer.id && details.customer.id > 0) {
-        statementPayload = await getCumulativeMonthlyStatement(details.customer.id, month);
-      }
+      const statementPayload = await resolveStatementOverride();
       await downloadMonthlyCustomerBillImage(details, schedule, month, statementPayload);
     } catch (err) {
       setActionError(
@@ -312,6 +321,22 @@ export function CustomerMonthlyPayments({
       );
     } finally {
       setDownloadingBill(false);
+    }
+  };
+
+  const handleDownloadMonthlyBillPdf = async () => {
+    if (downloadingBillPdf) return;
+    setDownloadingBillPdf(true);
+    setActionError(null);
+    try {
+      const statementPayload = await resolveStatementOverride();
+      await downloadMonthlyCustomerBillPdf(details, schedule, month, statementPayload);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : t('Failed to generate monthly statement PDF.'),
+      );
+    } finally {
+      setDownloadingBillPdf(false);
     }
   };
 
@@ -350,10 +375,22 @@ export function CustomerMonthlyPayments({
               disabled={!hasStatementData || downloadingBill}
               loading={downloadingBill}
               icon={<Download size={16}/>}
+              title={t('Download Monthly Statement PNG Image')}
               className="max-w-full"
               onClick={() => void handleDownloadMonthlyBill()}
             >
               {t('Download Monthly Bill')}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={!hasStatementData || downloadingBillPdf}
+              loading={downloadingBillPdf}
+              icon={<FileText size={16}/>}
+              title={t('Download Monthly Statement PDF')}
+              className="max-w-full"
+              onClick={() => void handleDownloadMonthlyBillPdf()}
+            >
+              {t('Download Statement PDF')}
             </Button>
             <WhatsAppShareButton
               result={monthlyWa}

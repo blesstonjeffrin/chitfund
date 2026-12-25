@@ -8,6 +8,12 @@ export interface CumulativeDueInput {
   slot_holder_name?: string | null;
   group_name: string;
   group_code?: string | null;
+  group_start_date?: string | null;
+  chit_value_paise?: number | null;
+  duration_months?: number | null;
+  withdrawal_month?: number | null;
+  payout_status?: string | null;
+  has_won?: number | boolean | null;
   month_number: number;
   due_date: string; // YYYY-MM-DD
   installment_paise: number;
@@ -40,8 +46,15 @@ export interface CarriedForwardMonthBreakdown {
   dues: Array<{
     chitCategory: 'FIXED' | 'BID';
     dueId: number;
+    membershipId?: number;
     membershipCode: string;
     groupName: string;
+    groupStartDate?: string | null;
+    chitValuePaise?: number | null;
+    durationMonths?: number | null;
+    withdrawalMonth?: number | null;
+    payoutStatus?: string | null;
+    hasWon?: number | boolean | null;
     slotHolderName?: string | null;
     monthNumber: number;
     dueDate: string;
@@ -58,6 +71,12 @@ export interface CurrentMonthItemBreakdown {
   membershipCode: string;
   groupName: string;
   groupCode?: string | null;
+  groupStartDate?: string | null;
+  chitValuePaise?: number | null;
+  durationMonths?: number | null;
+  withdrawalMonth?: number | null;
+  payoutStatus?: string | null;
+  hasWon?: number | boolean | null;
   slotHolderName?: string | null;
   monthNumber: number;
   dueDate: string;
@@ -113,26 +132,28 @@ export function formatYearMonthLabel(yearMonth: string): string {
   return `${MONTH_NAMES[monthIdx]} ${year}`;
 }
 
-export function buildStatementFilename(customerName: string, selectedMonth: string): string {
-  const cleanCustomer = (customerName || 'Customer')
-    .trim()
-    .replace(/[^\w\s-]/g, '')
-    .replace(/\s+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_|_$/g, '') || 'Customer';
+function sanitizeStatementFilenamePrefix(customerName: string, selectedMonth: string): string {
+  const cleanCustomer =
+    (customerName || 'Customer')
+      .trim()
+      .replace(/[^\w\s-]/g, '')
+      .replace(/\s+/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_|_$/g, '') || 'Customer';
   const monthLabel = formatYearMonthLabel(selectedMonth).replace(/\s+/g, '_');
-  return `${cleanCustomer}_${monthLabel}_Statement.pdf`;
+  return `${cleanCustomer}_${monthLabel}`;
+}
+
+export function buildStatementFilename(customerName: string, selectedMonth: string): string {
+  return `${sanitizeStatementFilenamePrefix(customerName, selectedMonth)}_Statement.pdf`;
+}
+
+export function buildMonthlyBillImageFilename(customerName: string, selectedMonth: string): string {
+  return `${sanitizeStatementFilenamePrefix(customerName, selectedMonth)}_Statement.png`;
 }
 
 export function buildStatementImageFilename(customerName: string, selectedMonth: string): string {
-  const cleanCustomer = (customerName || 'Customer')
-    .trim()
-    .replace(/[^\w\s-]/g, '')
-    .replace(/\s+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_|_$/g, '') || 'Customer';
-  const monthLabel = formatYearMonthLabel(selectedMonth).replace(/\s+/g, '_');
-  return `${cleanCustomer}_${monthLabel}_Receipt.png`;
+  return `${sanitizeStatementFilenamePrefix(customerName, selectedMonth)}_Receipt.png`;
 }
 
 /**
@@ -225,8 +246,15 @@ export function computeCumulativeMonthlyStatement(params: {
         bucket.dues.push({
           chitCategory: d.chit_category,
           dueId: d.due_id,
+          ...(d.membership_id !== undefined ? { membershipId: d.membership_id } : {}),
           membershipCode: d.membership_code,
           groupName: d.group_name,
+          ...(d.group_start_date !== undefined ? { groupStartDate: d.group_start_date } : {}),
+          ...(d.chit_value_paise !== undefined ? { chitValuePaise: d.chit_value_paise } : {}),
+          ...(d.duration_months !== undefined ? { durationMonths: d.duration_months } : {}),
+          ...(d.withdrawal_month !== undefined ? { withdrawalMonth: d.withdrawal_month } : {}),
+          ...(d.payout_status !== undefined ? { payoutStatus: d.payout_status } : {}),
+          ...(d.has_won !== undefined ? { hasWon: d.has_won } : {}),
           slotHolderName: d.slot_holder_name ?? null,
           monthNumber: d.month_number,
           dueDate: formatDateDDMMYYYY(d.due_date),
@@ -247,6 +275,12 @@ export function computeCumulativeMonthlyStatement(params: {
         membershipCode: d.membership_code,
         groupName: d.group_name,
         groupCode: d.group_code ?? null,
+        ...(d.group_start_date !== undefined ? { groupStartDate: d.group_start_date } : {}),
+        ...(d.chit_value_paise !== undefined ? { chitValuePaise: d.chit_value_paise } : {}),
+        ...(d.duration_months !== undefined ? { durationMonths: d.duration_months } : {}),
+        ...(d.withdrawal_month !== undefined ? { withdrawalMonth: d.withdrawal_month } : {}),
+        ...(d.payout_status !== undefined ? { payoutStatus: d.payout_status } : {}),
+        ...(d.has_won !== undefined ? { hasWon: d.has_won } : {}),
         slotHolderName: d.slot_holder_name ?? null,
         monthNumber: d.month_number,
         dueDate: d.due_date,

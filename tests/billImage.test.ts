@@ -1,10 +1,15 @@
 import React from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildReferenceBillFromMonthlySchedule,
   buildReferenceBillFromReceiptPayload,
+  createReferenceBillPdfDocument,
+  downloadMonthlyCustomerBillImage,
+  downloadMonthlyCustomerBillPdf,
+  getChitMonthColor,
   isSlotCollectedOrTaken,
+  renderReferenceBillToCanvas,
 } from '../src/lib/billImageGenerator';
 import type { BillDetails } from '../src/lib/customerBill';
 import { CustomerMonthlyPayments, type ScheduledDue } from '../src/components/CustomerMonthlyPayments';
@@ -437,22 +442,41 @@ describe('Reference Bill Image Model & Color Coding', () => {
     ];
 
     const model = buildReferenceBillFromMonthlySchedule(details, schedule, '2026-12');
-    // 4 rows: Sep (A-12), Oct (BID1 partial), Nov (A-12), Dec (A-12); Aug settled & Jan future excluded
+    // 4 rows: Sep (A-12 M2), Oct (BID1 M2 partial), Nov (A-12 M4), Dec (A-12 M5); Aug settled & Jan future excluded
     expect(model.rows).toHaveLength(4);
     expect(model.totalPaise).toBe((3_000 + 1_500 + 3_000 + 6_000) * 100);
-    expect(model.rows.map((r) => [r.slNo, r.startMonthLabel, r.groupName, r.statusText, r.amountPaise, r.highlightRed])).toEqual([
-      [1, 'Sep-2026', 'A-12', 'UNPAID', 300_000, true],
-      [2, 'Oct-2026', 'BID1', 'PARTIAL', 150_000, true],
-      [3, 'Nov-2026', 'A-12', 'UNPAID', 300_000, true],
-      [4, 'Aug-2026', 'A-12', 'UNPAID', 600_000, true],
+    // MONTH column preserves original group starting month (Aug-2026 / Sep-2026) and row colors depend ONLY on Chit Taken Month
+    expect(model.rows.map((r) => [r.slNo, r.startMonthLabel, r.groupName, r.chitMonth, r.statusText, r.amountPaise, r.isCollected])).toEqual([
+      [1, 'Aug-2026', 'A-12', 2, 'UNPAID', 300_000, false],
+      [2, 'Sep-2026', 'BID1', 2, 'PARTIAL', 150_000, false],
+      [3, 'Aug-2026', 'A-12', 4, 'UNPAID', 300_000, false],
+      [4, 'Aug-2026', 'A-12', 5, 'UNPAID', 600_000, false],
     ]);
-    // Preserves Chit Taken Month meaning independently from payment status
+    expect(model.previousPendingPaise).toBe(750_000);
+    expect(model.currentMonthPendingPaise).toBe(600_000);
+    expect(model.pendingBreakdownItems).toEqual([
+      'Sep-2026 [A-12 (M2): ₹3,000]',
+      'Oct-2026 [BID1 (M2): ₹1,500]',
+      'Nov-2026 [A-12 (M4): ₹3,000]',
+    ]);
+    // Preserves Bid Month & Chit Value formatting independently
     expect(model.rows[1].bidMonth).toBe('M2');
     expect(model.rows[1].chitLabel).toBe('3-LAKH');
 
-    // Scenario: selected month is PAID while previous month is UNPAID -> PAID row stays white, UNPAID stays red
+    // Scenario: selected month is PAID and chit taken in month 5 -> PAID month 5 is RED, UNPAID month 2 (<5) is WHITE
+    const detailsTakenAt5: BillDetails = {
+      ...details,
+      memberships: [
+        {
+          ...details.memberships[0],
+          withdrawal_month: 5,
+          payout_status: 'PAID',
+        },
+        details.memberships[1],
+      ],
+    };
     const mixedSchedule: ScheduledDue[] = [
-      schedule[1], // Sep unpaid ₹3,000
+      schedule[1], // Sep M2 unpaid ₹3,000 (< 5 -> WHITE)
       {
         chit_category: 'FIXED',
         due_id: 99,
@@ -466,13 +490,13 @@ describe('Reference Bill Image Model & Color Coding', () => {
         balance_paise: 0,
       },
     ];
-    const mixedModel = buildReferenceBillFromMonthlySchedule(details, mixedSchedule, '2026-12');
+    const mixedModel = buildReferenceBillFromMonthlySchedule(detailsTakenAt5, mixedSchedule, '2026-12');
     expect(mixedModel.rows).toHaveLength(2);
-    expect(mixedModel.rows[0]).toMatchObject({ statusText: 'UNPAID', amountPaise: 300_000, highlightRed: true });
-    expect(mixedModel.rows[1]).toMatchObject({ statusText: 'PAID', amountPaise: 0, highlightRed: false });
+    expect(mixedModel.rows[0]).toMatchObject({ statusText: 'UNPAID', amountPaise: 300_000, isCollected: false });
+    expect(mixedModel.rows[1]).toMatchObject({ statusText: 'PAID', amountPaise: 0, isCollected: true, chitTakenMonth: '5' });
     expect(mixedModel.totalPaise).toBe(300_000);
 
-    // Scenario: Customer with no current-month installment but previous pending dues can still download monthly bill
+    // Scenario: Customer with no current-month installment but previous pending dues can still download PNG & PDF
     const prevOnlyHtml = renderToStaticMarkup(
       React.createElement(CustomerMonthlyPayments, {
         customer: { id: 42, full_name: 'Kaviya R', customer_code: 'CUS-0042', mobile: '9876543210' },
@@ -485,5 +509,275 @@ describe('Reference Bill Image Model & Color Coding', () => {
     const btnMatch = prevOnlyHtml.match(/<button[^>]*>[\s\S]*?Download Monthly Bill<\/button>/);
     expect(btnMatch).not.toBeNull();
     expect(btnMatch![0]).not.toContain('disabled=""');
+    const pdfBtnMatch = prevOnlyHtml.match(/<button[^>]*>[\s\S]*?Download Statement PDF<\/button>/);
+    expect(pdfBtnMatch).not.toBeNull();
+    expect(pdfBtnMatch![0]).not.toContain('disabled=""');
+  });
+});
+
+describe('Customer Statement / Monthly Chit Report — Color, Start Month, Financials & PNG/PDF Parity', () => {
+  it('enforces Chit Taken Month Red/White rule exclusively and keeps payment status completely independent', () => {
+    // 1. Taken in month 1 -> all months RED
+    for (let m = 1; m <= 10; m += 1) {
+      expect(getChitMonthColor(m, 1)).toBe('RED');
+    }
+
+    // 2. Taken in month 5 -> 1..4 WHITE, 5..10 RED
+    expect([1, 2, 3, 4].map((m) => getChitMonthColor(m, 5))).toEqual(['WHITE', 'WHITE', 'WHITE', 'WHITE']);
+    expect([5, 6, 7, 8, 9, 10].map((m) => getChitMonthColor(m, 5))).toEqual(['RED', 'RED', 'RED', 'RED', 'RED', 'RED']);
+
+    // 3. Taken in final month (across 10-month, 12-month, 20-month, 25-month configurations)
+    for (const totalMonths of [10, 12, 20, 25]) {
+      expect(getChitMonthColor(totalMonths - 1, totalMonths)).toBe('WHITE');
+      expect(getChitMonthColor(totalMonths, totalMonths)).toBe('RED');
+    }
+
+    // 4 & 5. Not taken / null / <= 0 -> always WHITE
+    expect([1, 5, 10, 20].map((m) => getChitMonthColor(m, null))).toEqual(['WHITE', 'WHITE', 'WHITE', 'WHITE']);
+    expect(getChitMonthColor(1, 0)).toBe('WHITE');
+
+    // Full schedule across multiple Fixed & Bid groups with PAID before taken, PARTIAL at taken, UNPAID after taken
+    const details: BillDetails = {
+      customer: { id: 9, full_name: 'S. Revathi', customer_code: 'CUS-0009', mobile: '9876543210' },
+      contact: { address: 'Madurai', phone: '9566085667' },
+      memberships: [
+        {
+          id: 10,
+          category: 'FIXED',
+          group_name: 'A-15',
+          membership_code: 'FXM-A-0010',
+          duration_months: 12,
+          joined_date: '2026-07-01',
+          group_start_date: '2026-07-01',
+          chit_value_paise: 100_000 * 100,
+          withdrawal_month: 5,
+          payout_status: 'PAID',
+        },
+        {
+          id: 11,
+          category: 'BID',
+          group_name: 'BID-10M',
+          membership_code: 'BDM-0011',
+          duration_months: 10,
+          joined_date: '2026-08-01',
+          group_start_date: '2026-08-01',
+          chit_value_paise: 200_000 * 100,
+          has_won: 1,
+          won_month: 3,
+          withdrawal_month: 3,
+          payout_status: 'PAID',
+        },
+        {
+          id: 12,
+          category: 'BID',
+          group_name: 'BID-UNWON',
+          membership_code: 'BDM-0012',
+          duration_months: 25,
+          joined_date: '2026-09-01',
+          group_start_date: '2026-09-01',
+          chit_value_paise: 500_000 * 100,
+          has_won: 0,
+          won_month: null,
+          withdrawal_month: null,
+          payout_status: 'PENDING',
+        },
+      ],
+      payments: [],
+    };
+
+    const schedule: ScheduledDue[] = [
+      // A-15 (taken M5): M4 unpaid (<5 -> WHITE), M5 partial (=5 -> RED), M6 unpaid (>5 -> RED)
+      { chit_category: 'FIXED', due_id: 1, membership_id: 10, membership_code: 'FXM-A-0010', group_name: 'A-15', month_number: 4, due_date: '2026-10-15', installment_paise: 500_000, amount_paid_paise: 0, balance_paise: 500_000 },
+      { chit_category: 'FIXED', due_id: 2, membership_id: 10, membership_code: 'FXM-A-0010', group_name: 'A-15', month_number: 5, due_date: '2026-11-15', installment_paise: 600_000, amount_paid_paise: 250_000, balance_paise: 350_000 },
+      { chit_category: 'FIXED', due_id: 3, membership_id: 10, membership_code: 'FXM-A-0010', group_name: 'A-15', month_number: 6, due_date: '2026-12-15', installment_paise: 600_000, amount_paid_paise: 0, balance_paise: 600_000 },
+      // BID-10M (won M3): M2 unpaid (<3 -> WHITE), M3 paid (=3 -> RED), M5 unpaid (>3 -> RED)
+      { chit_category: 'BID', due_id: 4, membership_id: 11, membership_code: 'BDM-0011', group_name: 'BID-10M', month_number: 2, due_date: '2026-09-15', installment_paise: 1_500_000, amount_paid_paise: 0, balance_paise: 1_500_000 },
+      { chit_category: 'BID', due_id: 5, membership_id: 11, membership_code: 'BDM-0011', group_name: 'BID-10M', month_number: 3, due_date: '2026-10-15', installment_paise: 1_500_000, amount_paid_paise: 1_500_000, balance_paise: 0 }, // settled prior excluded
+      { chit_category: 'BID', due_id: 6, membership_id: 11, membership_code: 'BDM-0011', group_name: 'BID-10M', month_number: 5, due_date: '2026-12-15', installment_paise: 1_654_100, amount_paid_paise: 1_654_100, balance_paise: 0 }, // current PAID but M5 >= M3 -> RED!
+      // BID-UNWON (not taken): M4 unpaid -> WHITE
+      { chit_category: 'BID', due_id: 7, membership_id: 12, membership_code: 'BDM-0012', group_name: 'BID-UNWON', month_number: 4, due_date: '2026-12-15', installment_paise: 2_000_000, amount_paid_paise: 0, balance_paise: 2_000_000 },
+    ];
+
+    const dec = buildReferenceBillFromMonthlySchedule(details, schedule, '2026-12');
+    expect(dec.rows).toHaveLength(6); // M3 settled prior excluded
+
+    const byKey = new Map(dec.rows.map((r) => [`${r.groupName}:${r.chitMonth}`, r]));
+    // Payment status NEVER changes color:
+    expect(byKey.get('BID-10M:2')).toMatchObject({ isCollected: false, statusText: 'UNPAID', startMonthLabel: 'Aug-2026', chitTakenMonth: '' });
+    expect(byKey.get('A-15:4')).toMatchObject({ isCollected: false, statusText: 'UNPAID', startMonthLabel: 'Jul-2026', chitTakenMonth: '' });
+    expect(byKey.get('A-15:5')).toMatchObject({ isCollected: true, statusText: 'PARTIAL', startMonthLabel: 'Jul-2026', chitTakenMonth: '5', amountPaise: 350_000 });
+    expect(byKey.get('A-15:6')).toMatchObject({ isCollected: true, statusText: 'UNPAID', startMonthLabel: 'Jul-2026', chitTakenMonth: '5', amountPaise: 600_000 });
+    expect(byKey.get('BID-10M:5')).toMatchObject({ isCollected: true, statusText: 'PAID', startMonthLabel: 'Aug-2026', chitTakenMonth: '3', amountPaise: 0 });
+    expect(byKey.get('BID-UNWON:4')).toMatchObject({ isCollected: false, statusText: 'UNPAID', startMonthLabel: 'Sep-2026', chitTakenMonth: '' });
+
+    // Original starting month remains Jul-2026 even in Jan-2027 reporting month
+    const jan = buildReferenceBillFromMonthlySchedule(details, schedule, '2027-01');
+    expect(jan.rows.filter((r) => r.groupName === 'A-15').every((r) => r.startMonthLabel === 'Jul-2026')).toBe(true);
+    expect(jan.rows.filter((r) => r.groupName === 'BID-10M').every((r) => r.startMonthLabel === 'Aug-2026')).toBe(true);
+
+    // Combined Total Payable = Previous Pending (15,000 + 5,000 + 3,500 = 23,500) + Current Month Pending (6,000 + 20,000 = 26,000) = 49,500
+    expect(dec.previousPendingPaise).toBe(2_350_000);
+    expect(dec.currentMonthPendingPaise).toBe(2_600_000);
+    expect(dec.totalPaise).toBe(4_950_000);
+    expect(dec.legendRedLabel).toBe('RED = Chit Taken / Collected');
+    expect(dec.legendWhiteLabel).toBe('WHITE = Chit Not Taken / Not Collected Yet');
+    expect(dec.customerSummaryLine).not.toContain('Aadhaar');
+    expect(dec.customerSummaryLine).not.toContain('PAN');
+  });
+
+  it('generates identical data for multi-page PNG & PDF exports without clipping pending rows', async () => {
+    const details: BillDetails = {
+      customer: { id: 77, full_name: 'Karthik M', customer_code: 'CUS-0077', mobile: '9876500077' },
+      contact: { address: 'Chennai', phone: '9566085667' },
+      memberships: [
+        {
+          id: 1,
+          category: 'FIXED',
+          group_name: 'A-20',
+          membership_code: 'FXM-A-0077',
+          duration_months: 20,
+          joined_date: '2025-07-01',
+          group_start_date: '2025-07-01',
+          chit_value_paise: 100_000 * 100,
+          withdrawal_month: 8,
+          payout_status: 'PAID',
+        },
+        {
+          id: 2,
+          category: 'BID',
+          group_name: 'BID-20',
+          membership_code: 'BDM-0077',
+          duration_months: 20,
+          joined_date: '2025-08-01',
+          group_start_date: '2025-08-01',
+          chit_value_paise: 200_000 * 100,
+          has_won: 0,
+          won_month: null,
+        },
+      ],
+      payments: [],
+    };
+
+    // 18 months Fixed + 12 months Bid = 30 unpaid rows -> forces multi-page PDF with repeated headings
+    const schedule: ScheduledDue[] = [
+      ...Array.from({ length: 18 }, (_, i) => {
+        const y = 2025 + Math.floor((6 + i) / 12);
+        const m = ((6 + i) % 12) + 1;
+        return {
+          chit_category: 'FIXED' as const,
+          due_id: i + 1,
+          membership_id: 1,
+          membership_code: 'FXM-A-0077',
+          group_name: 'A-20',
+          month_number: i + 1,
+          due_date: `${y}-${String(m).padStart(2, '0')}-15`,
+          installment_paise: 500_000,
+          amount_paid_paise: i === 0 ? 200_000 : 0,
+          balance_paise: i === 0 ? 300_000 : 500_000,
+        };
+      }),
+      ...Array.from({ length: 12 }, (_, i) => {
+        const y = 2026 + Math.floor(i / 12);
+        const m = (i % 12) + 1;
+        return {
+          chit_category: 'BID' as const,
+          due_id: 100 + i,
+          membership_id: 2,
+          membership_code: 'BDM-0077',
+          group_name: 'BID-20',
+          month_number: i + 1,
+          due_date: `${y}-${String(m).padStart(2, '0')}-15`,
+          installment_paise: 1_000_000,
+          amount_paid_paise: 0,
+          balance_paise: 1_000_000,
+        };
+      }),
+    ];
+
+    const model = buildReferenceBillFromMonthlySchedule(details, schedule, '2026-12');
+    expect(model.rows).toHaveLength(30);
+    expect(model.filenamePng).toBe('Karthik_M_December_2026_Statement.png');
+    expect(model.filenamePdf).toBe('Karthik_M_December_2026_Statement.pdf');
+
+    // Verify PDF multi-page output preserves all rows, headings, legend & total
+    const pdfDoc = createReferenceBillPdfDocument(model);
+    expect(pdfDoc.getNumberOfPages()).toBeGreaterThan(1);
+    const pdfText = pdfDoc.output();
+    expect(pdfText).toContain('ALAIAMMAN CHIT FUND - 2027');
+    expect(pdfText).toContain('JANUARY - 2027');
+    expect(pdfText).toContain('CHIT AMOUNT - DEC-2026');
+    expect(pdfText).toContain('RED = Chit Taken / Collected');
+    expect(pdfText).toContain('WHITE = Chit Not Taken / Not Collected Yet');
+    expect(pdfText).toContain('Jul-2025');
+    expect(pdfText).toContain('Aug-2025');
+
+    // Verify PNG high-DPI canvas & trigger downloads use identical filenames & never clip
+    const drawnTexts: string[] = [];
+    const fillColors: string[] = [];
+    const fakeCtx = {
+      font: '',
+      _fillStyle: '',
+      set fillStyle(v: string) {
+        this._fillStyle = v;
+        fillColors.push(v);
+      },
+      get fillStyle() {
+        return this._fillStyle;
+      },
+      strokeStyle: '',
+      lineWidth: 1,
+      textBaseline: 'middle',
+      textAlign: 'left',
+      scale: vi.fn(),
+      fillRect: vi.fn(),
+      strokeRect: vi.fn(),
+      measureText: (txt: string) => ({ width: txt.length * 7 }),
+      fillText: (txt: string) => {
+        drawnTexts.push(txt);
+      },
+    };
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => fakeCtx,
+      toBlob: (cb: (b: Blob | null) => void) => cb(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' })),
+    };
+    const downloaded: string[] = [];
+    const fakeLink = {
+      href: '',
+      download: '',
+      click: vi.fn(() => {
+        downloaded.push(fakeLink.download);
+      }),
+    };
+
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => (tag === 'canvas' ? fakeCanvas : fakeLink),
+      body: { appendChild: vi.fn(), removeChild: vi.fn() },
+    });
+    vi.stubGlobal('URL', {
+      createObjectURL: vi.fn(() => 'blob:mock-stmt'),
+      revokeObjectURL: vi.fn(),
+    });
+
+    const rendered = renderReferenceBillToCanvas(model);
+    expect(rendered.width).toBe(1142 * 2);
+    expect(rendered.height).toBeGreaterThan(2200);
+    expect(fillColors).toContain('#92D050');
+    expect(fillColors).toContain('#FFFF00');
+    expect(fillColors).toContain('#DCEEF8');
+    expect(fillColors).toContain('#FF0000');
+    expect(drawnTexts).toContain('RED = Chit Taken / Collected');
+    expect(drawnTexts).toContain('WHITE = Chit Not Taken / Not Collected Yet');
+    expect(drawnTexts.join(' ')).toContain('2,08,000');
+
+    await downloadMonthlyCustomerBillImage(details, schedule, '2026-12');
+    await downloadMonthlyCustomerBillPdf(details, schedule, '2026-12');
+    expect(downloaded).toEqual([
+      'Karthik_M_December_2026_Statement.png',
+      'Karthik_M_December_2026_Statement.pdf',
+    ]);
+
+    vi.unstubAllGlobals();
   });
 });
