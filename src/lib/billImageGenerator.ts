@@ -10,6 +10,7 @@ import {
 import { formatIndianInteger } from '@shared/money';
 import type { BillDetails } from './customerBill';
 import { isTamil } from './language';
+import { saveOrShareBlob } from './mobileDownload';
 import type { ReceiptPdfPayload } from './pdfGenerator';
 import type { ScheduledDue } from '@/components/CustomerMonthlyPayments';
 
@@ -28,6 +29,15 @@ export interface ReferenceBillRow {
   highlightRed?: boolean;
 }
 
+export interface PendingBreakdownEntry {
+  dueMonthLabel: string;
+  groupName: string;
+  monthNumber: number;
+  billedPaise: number;
+  paidPaise: number;
+  pendingPaise: number;
+}
+
 export interface ReferenceBillModel {
   companyBanner: string;
   monthBanner: string;
@@ -41,6 +51,7 @@ export interface ReferenceBillModel {
   customerSummaryLine?: string;
   financialSummaryLine?: string;
   pendingBreakdownItems?: string[];
+  pendingBreakdownRows?: PendingBreakdownEntry[];
   previousPendingPaise?: number;
   currentMonthBillPaise?: number;
   currentMonthPaidPaise?: number;
@@ -373,15 +384,32 @@ export function buildReferenceBillFromMonthlySchedule(
   const currPendingPaise = statement.summary.currentMonthPendingPaise;
   const reportingDateIso = statementOverride?.generatedDate || businessNow().date;
 
-  const pendingBreakdownItems = statement.carriedForwardMonths
-    .map((prev) => {
-      const dueParts = prev.dues
-        .filter((d) => d.pendingPaise > 0)
-        .map((d) => `${d.groupName} (M${d.monthNumber}): ₹${formatWholeAmount(d.pendingPaise)}`);
-      if (dueParts.length === 0) return '';
-      return `${formatShortMonthYear(`${prev.yearMonth}-01`)} [${dueParts.join(', ')}]`;
-    })
-    .filter(Boolean);
+  const pendingBreakdownRows: PendingBreakdownEntry[] = [];
+  for (const prev of statement.carriedForwardMonths) {
+    const dueMonthLabel = formatShortMonthYear(`${prev.yearMonth}-01`);
+    const sortedDues = [...prev.dues]
+      .filter((d) => d.pendingPaise > 0)
+      .sort(
+        (a, b) =>
+          a.groupName.localeCompare(b.groupName, 'en', { numeric: true }) ||
+          a.dueId - b.dueId,
+      );
+    for (const d of sortedDues) {
+      pendingBreakdownRows.push({
+        dueMonthLabel,
+        groupName: d.groupName,
+        monthNumber: d.monthNumber,
+        billedPaise: d.billedPaise,
+        paidPaise: d.paidPaise,
+        pendingPaise: d.pendingPaise,
+      });
+    }
+  }
+
+  const pendingBreakdownItems = pendingBreakdownRows.map(
+    (entry) =>
+      `${entry.dueMonthLabel} · ${entry.groupName} (M${entry.monthNumber}) — Bill: ₹${formatWholeAmount(entry.billedPaise)} | Paid: ₹${formatWholeAmount(entry.paidPaise)} | Pending: ₹${formatWholeAmount(entry.pendingPaise)}`,
+  );
 
   const customerSummaryLine = `Customer: ${details.customer.full_name} (${details.customer.customer_code}) · Mobile: ${details.customer.mobile || '-'}${details.contact?.phone ? ` · Ph: ${details.contact.phone}` : ''} · Reporting Date: ${formatDateDDMMYYYY(reportingDateIso)}`;
   const financialSummaryLine = `Previous Pending: ₹${formatWholeAmount(prevPendingPaise)} · Current Month Pending: ₹${formatWholeAmount(currPendingPaise)} (Bill: ₹${formatWholeAmount(currBillPaise)}, Paid: ₹${formatWholeAmount(paidPaise)}) · Total Payable: ₹${formatWholeAmount(totalPaise)}`;
@@ -399,6 +427,7 @@ export function buildReferenceBillFromMonthlySchedule(
     customerSummaryLine,
     financialSummaryLine,
     pendingBreakdownItems,
+    pendingBreakdownRows,
     previousPendingPaise: prevPendingPaise,
     currentMonthBillPaise: currBillPaise,
     currentMonthPaidPaise: paidPaise,
@@ -469,8 +498,11 @@ export function renderReferenceBillToCanvas(model: ReferenceBillModel): HTMLCanv
       footerFinanceLines = wrapTextLines(measureCtx, model.financialSummaryLine, innerMaxW);
     }
     measureCtx.font = '500 11.5px Calibri, Arial, sans-serif';
-    if (pendingBreakdownText) {
-      footerBreakdownLines = wrapTextLines(measureCtx, pendingBreakdownText, innerMaxW);
+    if (model.pendingBreakdownItems && model.pendingBreakdownItems.length > 0) {
+      footerBreakdownLines.push('Previous Pending Breakdown (Original Due Month · Group · Installment · Billed · Paid · Remaining):');
+      for (const item of model.pendingBreakdownItems) {
+        footerBreakdownLines.push(...wrapTextLines(measureCtx, `• ${item}`, innerMaxW));
+      }
     }
     const lineCount =
       footerCustomerLines.length + footerFinanceLines.length + footerBreakdownLines.length;
@@ -925,8 +957,9 @@ export function createReferenceBillPdfDocument(model: ReferenceBillModel): jsPDF
   const finLines = model.financialSummaryLine
     ? (doc.splitTextToSize(pdfCurrencyText(model.financialSummaryLine), usableWidth - 16) as string[])
     : [];
+  const hasBreakdownTable = Boolean(model.pendingBreakdownRows && model.pendingBreakdownRows.length > 0);
   const breakdownText =
-    model.pendingBreakdownItems && model.pendingBreakdownItems.length > 0
+    !hasBreakdownTable && model.pendingBreakdownItems && model.pendingBreakdownItems.length > 0
       ? pdfCurrencyText(`Previous Pending Breakdown: ${model.pendingBreakdownItems.join(' | ')}`)
       : '';
   const breakdownLines = breakdownText
@@ -937,7 +970,7 @@ export function createReferenceBillPdfDocument(model: ReferenceBillModel): jsPDF
     custLines.length + finLines.length + breakdownLines.length > 0
       ? 14 + (custLines.length + finLines.length + breakdownLines.length) * 12 + 4
       : 0;
-  const neededBottomHeight = infoBoxHeight + 34;
+  const neededBottomHeight = infoBoxHeight + (hasBreakdownTable ? 48 : 34);
 
   if (curY + neededBottomHeight > pageHeight - 24) {
     doc.addPage();
@@ -976,6 +1009,65 @@ export function createReferenceBillPdfDocument(model: ReferenceBillModel): jsPDF
     }
 
     curY += infoBoxHeight + 10;
+  }
+
+  if (hasBreakdownTable && model.pendingBreakdownRows) {
+    if (curY + 46 > pageHeight - 24) {
+      doc.addPage();
+      drawBanner();
+      curY = tableStartY + 10;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(20, 36, 58);
+    doc.text('Previous Pending Month Breakdown (All Prior Unpaid & Partially Paid Installments)', marginX, curY + 4);
+
+    autoTable(doc, {
+      startY: curY + 9,
+      margin: { top: tableStartY, left: marginX, right: marginX, bottom: 32 },
+      showHead: 'everyPage',
+      rowPageBreak: 'avoid',
+      theme: 'grid',
+      head: [['Original Due Month', 'Group', 'Installment #', 'Original Billed', 'Amount Paid', 'Remaining Pending']],
+      body: model.pendingBreakdownRows.map((entry) => [
+        entry.dueMonthLabel,
+        entry.groupName,
+        `M${entry.monthNumber}`,
+        `INR ${formatWholeAmount(entry.billedPaise)}`,
+        `INR ${formatWholeAmount(entry.paidPaise)}`,
+        `INR ${formatWholeAmount(entry.pendingPaise)}`,
+      ]),
+      styles: {
+        font: 'helvetica',
+        fontSize: 7.8,
+        cellPadding: 3.5,
+        lineColor: [148, 163, 184],
+        lineWidth: 0.5,
+        textColor: [24, 34, 48],
+      },
+      headStyles: {
+        fillColor: [220, 238, 248],
+        textColor: [0, 0, 0],
+        fontStyle: 'bold',
+        fontSize: 7.5,
+      },
+      columnStyles: {
+        2: { halign: 'center' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+        5: { halign: 'right', fontStyle: 'bold', textColor: [185, 28, 28] },
+      },
+      didDrawPage: () => {
+        drawBanner();
+      },
+    });
+    curY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? curY) + 10;
+  }
+
+  if (curY + 22 > pageHeight - 18) {
+    doc.addPage();
+    drawBanner();
+    curY = tableStartY + 10;
   }
 
   // Red / White Chit Taken Colour Legend
@@ -1031,26 +1123,20 @@ export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
-function triggerBlobDownload(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-}
-
 export async function createReceiptImageBlob(data: ReceiptPdfPayload): Promise<Blob> {
   const model = buildReferenceBillFromReceiptPayload(data);
   const canvas = renderReferenceBillToCanvas(model);
-  return canvasToPngBlob(canvas);
+  try {
+    return await canvasToPngBlob(canvas);
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 export async function downloadBillReceiptImage(data: ReceiptPdfPayload): Promise<void> {
   const blob = await createReceiptImageBlob(data);
-  triggerBlobDownload(blob, `${data.receiptNumber}.png`);
+  await saveOrShareBlob(blob, `${data.receiptNumber}.png`, 'image/png');
 }
 
 export async function downloadMonthlyCustomerBillImage(
@@ -1066,9 +1152,10 @@ export async function downloadMonthlyCustomerBillImage(
   const canvas = renderReferenceBillToCanvas(model);
   try {
     const blob = await canvasToPngBlob(canvas);
-    triggerBlobDownload(
+    await saveOrShareBlob(
       blob,
       model.filenamePng || `Bill-${details.customer.customer_code}-${month}.png`,
+      'image/png',
     );
   } finally {
     canvas.width = 0;
@@ -1089,5 +1176,5 @@ export async function downloadMonthlyCustomerBillPdf(
   const doc = createReferenceBillPdfDocument(model);
   const filename = model.filenamePdf || buildStatementFilename(details.customer.full_name, month);
   const blob = doc.output('blob');
-  triggerBlobDownload(blob, filename);
+  await saveOrShareBlob(blob, filename, 'application/pdf');
 }

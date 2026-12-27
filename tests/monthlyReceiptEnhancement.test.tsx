@@ -384,6 +384,32 @@ describe('Change 3: Monthly Receipt PNG Image Model & High-DPI Export', () => {
     vi.unstubAllGlobals();
   });
 
+  it('uses Web Share API fallback on standalone PWA or iOS mobile browsers when supported', async () => {
+    const sharedFiles: File[] = [];
+    vi.stubGlobal('navigator', {
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
+      canShare: (data: { files?: File[] }) => Boolean(data.files && data.files.length === 1),
+      share: async (data: { files?: File[] }) => {
+        if (data.files) sharedFiles.push(...data.files);
+      },
+    });
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        click: vi.fn(),
+        style: {},
+      }),
+      body: { appendChild: vi.fn(), removeChild: vi.fn() },
+    });
+
+    const { saveOrShareBlob } = await import('../src/lib/mobileDownload');
+    await saveOrShareBlob(new Blob(['png'], { type: 'image/png' }), 'Test_December_2026_Receipt.png', 'image/png');
+    expect(sharedFiles).toHaveLength(1);
+    expect(sharedFiles[0].name).toBe('Test_December_2026_Receipt.png');
+    expect(sharedFiles[0].type).toBe('image/png');
+
+    vi.unstubAllGlobals();
+  });
+
   it('keeps Download Monthly Bill distinct and preserves PWA NetworkOnly /api/* isolation', () => {
     const monthlySrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/components/CustomerMonthlyPayments.tsx'),

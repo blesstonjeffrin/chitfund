@@ -455,9 +455,14 @@ describe('Reference Bill Image Model & Color Coding', () => {
     expect(model.previousPendingPaise).toBe(750_000);
     expect(model.currentMonthPendingPaise).toBe(600_000);
     expect(model.pendingBreakdownItems).toEqual([
-      'Sep-2026 [A-12 (M2): ₹3,000]',
-      'Oct-2026 [BID1 (M2): ₹1,500]',
-      'Nov-2026 [A-12 (M4): ₹3,000]',
+      'Sep-2026 · A-12 (M2) — Bill: ₹3,000 | Paid: ₹0 | Pending: ₹3,000',
+      'Oct-2026 · BID1 (M2) — Bill: ₹3,000 | Paid: ₹1,500 | Pending: ₹1,500',
+      'Nov-2026 · A-12 (M4) — Bill: ₹3,000 | Paid: ₹0 | Pending: ₹3,000',
+    ]);
+    expect(model.pendingBreakdownRows).toEqual([
+      { dueMonthLabel: 'Sep-2026', groupName: 'A-12', monthNumber: 2, billedPaise: 300_000, paidPaise: 0, pendingPaise: 300_000 },
+      { dueMonthLabel: 'Oct-2026', groupName: 'BID1', monthNumber: 2, billedPaise: 300_000, paidPaise: 150_000, pendingPaise: 150_000 },
+      { dueMonthLabel: 'Nov-2026', groupName: 'A-12', monthNumber: 4, billedPaise: 300_000, paidPaise: 0, pendingPaise: 300_000 },
     ]);
     // Preserves Bid Month & Chit Value formatting independently
     expect(model.rows[1].bidMonth).toBe('M2');
@@ -770,6 +775,11 @@ describe('Customer Statement / Monthly Chit Report — Color, Start Month, Finan
     expect(drawnTexts).toContain('RED = Chit Taken / Collected');
     expect(drawnTexts).toContain('WHITE = Chit Not Taken / Not Collected Yet');
     expect(drawnTexts.join(' ')).toContain('2,08,000');
+    expect(drawnTexts.join(' ')).toContain('Bill: ₹5,000 | Paid: ₹2,000 | Pending: ₹3,000');
+
+    expect(pdfText).toContain('Previous Pending Month Breakdown');
+    expect(pdfText).toContain('INR 2,000');
+    expect(pdfText).toContain('INR 3,000');
 
     await downloadMonthlyCustomerBillImage(details, schedule, '2026-12');
     await downloadMonthlyCustomerBillPdf(details, schedule, '2026-12');

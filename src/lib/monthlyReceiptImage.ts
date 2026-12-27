@@ -1,6 +1,7 @@
 import { formatDateDDMMYYYY } from '@shared/businessDate';
 import { buildStatementImageFilename } from '@shared/cumulativeMonthlyStatement';
 import { formatINR } from '@shared/money';
+import { saveOrShareBlob } from './mobileDownload';
 import type { MonthlyStatementPdfPayload } from './pdfGenerator';
 
 export interface MonthlyReceiptBreakdownRow {
@@ -857,23 +858,9 @@ export async function createMonthlyReceiptImageBlob(
   }
 }
 
-function triggerPngDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.style.display = 'none';
-  document.body.appendChild(link);
-  try {
-    link.click();
-  } finally {
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  }
-}
-
 /**
- * Generates and downloads a customer's cumulative monthly receipt as a high-resolution PNG image.
+ * Generates and downloads a customer's cumulative monthly receipt as a high-resolution PNG image
+ * (with Web Share / mobile save fallback for iOS Safari and standalone PWAs).
  * Remains strictly read-only and never modifies financial records.
  */
 export async function downloadMonthlyStatementImage(
@@ -881,6 +868,6 @@ export async function downloadMonthlyStatementImage(
   options?: { scale?: number },
 ): Promise<{ filename: string; width: number; height: number; size: number }> {
   const { blob, filename, width, height } = await createMonthlyReceiptImageBlob(data, options);
-  triggerPngDownload(blob, filename);
+  await saveOrShareBlob(blob, filename, 'image/png');
   return { filename, width, height, size: blob.size };
 }
