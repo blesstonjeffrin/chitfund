@@ -3,6 +3,9 @@ import { RefreshCw } from 'lucide-react';
 import { t as tr } from '@/lib/language';
 import { Button } from '@/components/ui/Primitives';
 
+const UPDATE_CHECK_COOLDOWN_MS = 60_000;
+const PERIODIC_UPDATE_CHECK_MS = 60 * 60 * 1000;
+
 export function PwaUpdatePrompt() {
   const [needRefresh, setNeedRefresh] = useState(false);
   const updateSwRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
@@ -12,13 +15,48 @@ export function PwaUpdatePrompt() {
     if (import.meta.env.DEV || import.meta.env.MODE === 'test') return;
 
     let cancelled = false;
+    let cleanupVisibility: (() => void) | null = null;
+    let intervalId: number | null = null;
+    let lastCheckedAt = 0;
+
+    const triggerUpdateCheck = (registration?: ServiceWorkerRegistration) => {
+      if (!registration || cancelled) return;
+      if (registration.waiting) {
+        setNeedRefresh(true);
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const now = Date.now();
+      if (now - lastCheckedAt < UPDATE_CHECK_COOLDOWN_MS) return;
+      lastCheckedAt = now;
+      void registration.update().catch(() => {});
+    };
+
     void import('virtual:pwa-register')
       .then(({ registerSW }) => {
         if (cancelled) return;
         const updateSW = registerSW({
-          immediate: false,
+          immediate: true,
           onNeedRefresh() {
             if (!cancelled) setNeedRefresh(true);
+          },
+          onRegisteredSW(_swUrl, registration) {
+            if (!registration || cancelled) return;
+            if (registration.waiting) {
+              setNeedRefresh(true);
+            }
+            const onVisibility = () => {
+              if (document.visibilityState === 'visible') {
+                triggerUpdateCheck(registration);
+              }
+            };
+            document.addEventListener('visibilitychange', onVisibility);
+            cleanupVisibility = () =>
+              document.removeEventListener('visibilitychange', onVisibility);
+            intervalId = window.setInterval(() => {
+              triggerUpdateCheck(registration);
+            }, PERIODIC_UPDATE_CHECK_MS);
+            triggerUpdateCheck(registration);
           },
         });
         updateSwRef.current = updateSW;
@@ -29,6 +67,10 @@ export function PwaUpdatePrompt() {
 
     return () => {
       cancelled = true;
+      cleanupVisibility?.();
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
     };
   }, []);
 

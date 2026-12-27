@@ -601,8 +601,8 @@ describe('Cumulative Monthly Statement Backend API, Payment Lifecycle, Security 
     const swPath = path.resolve(process.cwd(), 'dist', 'sw.js');
     if (fs.existsSync(swPath)) {
       const sw = fs.readFileSync(swPath, 'utf8');
-      expect(sw).toContain('denylist: [/^\\/api\\//]');
-      expect(sw).toContain('new workbox.NetworkOnly()');
+      expect(sw).toMatch(/denylist:\s*\[\s*\/\^\\\/api\\\/\/\s*\]/);
+      expect(sw).toMatch(/new\s+[a-zA-Z_$][\w$]*\.NetworkOnly\b/);
       expect(sw).not.toContain('monthly-statement');
     }
   });

@@ -1,0 +1,11 @@
+.env
+.env.*
+data/
+private_storage/
+.agents/
+docs/
+start-preview.mjs
+Start-Preview.cmd
+*.db
+*.db-wal
+*.db-shm

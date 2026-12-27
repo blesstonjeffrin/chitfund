@@ -130,11 +130,34 @@ describe('Phase 6 PWA Manifest, Icons, Offline Guard & Admin Login Install Place
     const swPath = path.resolve(process.cwd(), 'dist', 'sw.js');
     if (fs.existsSync(swPath)) {
       const swCode = fs.readFileSync(swPath, 'utf8');
-      expect(swCode).toContain('denylist: [/^\\/api\\//]');
-      expect(swCode).toContain('url.pathname.startsWith("/api/")');
-      expect(swCode).toContain('new workbox.NetworkOnly()');
+      expect(swCode).toMatch(/denylist:\s*\[\s*\/\^\\\/api\\\/\/\s*\]/);
+      expect(swCode).toMatch(/\.pathname\.startsWith\(["']\/api\/["']\)/);
+      expect(swCode).toMatch(/\.hostname\.endsWith\(["']\.supabase\.co["']\)/);
+      expect(swCode).toMatch(/new\s+[a-zA-Z_$][\w$]*\.NetworkOnly\b/);
       expect(swCode).not.toContain('"/api/customers"');
       expect(swCode).not.toContain('"/api/kyc"');
+      expect(swCode).toContain('SKIP_WAITING');
+
+      const assetsDir = path.resolve(process.cwd(), 'dist', 'assets');
+      const assetFiles = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.js'));
+      const allAssets = assetFiles.map((f) => fs.readFileSync(path.join(assetsDir, f), 'utf8')).join('\n');
+      expect(allAssets).toContain('messageSkipWaiting');
+      expect(allAssets).toContain('sw.js');
+      const indexAsset = assetFiles.find((f) => /^index-.*\.js$/.test(f));
+      if (indexAsset) {
+        const indexJs = fs.readFileSync(path.join(assetsDir, indexAsset), 'utf8');
+        expect(indexJs).not.toContain('jsxDEV');
+        expect(indexJs).not.toContain('Open Preview');
+      }
     }
+
+    const promptSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src', 'components', 'PwaUpdatePrompt.tsx'),
+      'utf8',
+    );
+    expect(promptSrc).toContain('onNeedRefresh');
+    expect(promptSrc).toContain('onRegisteredSW');
+    expect(promptSrc).toContain('registration.update()');
+    expect(promptSrc).toContain('Update Now');
   });
 });
