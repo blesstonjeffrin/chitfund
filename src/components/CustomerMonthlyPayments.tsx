@@ -1,11 +1,8 @@
-import { CheckCircle2, ChevronDown, ChevronUp, Download, FileText, Image as ImageIcon, Wallet } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronUp, Download, Image as ImageIcon, Wallet } from 'lucide-react';
 import { Button, ErrorBanner, InputField, Modal, SelectField } from './ui/Primitives';
 import { ReceiptWhatsAppActions, WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
 import { type BillDetails } from '@/lib/customerBill';
-import {
-  downloadMonthlyCustomerBillImage,
-  downloadMonthlyCustomerBillPdf,
-} from '@/lib/billImageGenerator';
+import { downloadMonthlyCustomerBillImage } from '@/lib/billImageGenerator';
 import { downloadMonthlyStatementImage } from '@/lib/monthlyReceiptImage';
 import { getCumulativeMonthlyStatement } from '@/lib/installmentReceipt';
 import { api } from '@/lib/api';
@@ -74,7 +71,6 @@ export function CustomerMonthlyPayments({
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [downloadingImage, setDownloadingImage] = useState(false);
   const [downloadingBill, setDownloadingBill] = useState(false);
-  const [downloadingBillPdf, setDownloadingBillPdf] = useState(false);
   const [showPriorDetails, setShowPriorDetails] = useState(false);
   const [remoteStatement, setRemoteStatement] = useState<MonthlyStatementPdfPayload | null>(null);
 
@@ -324,22 +320,6 @@ export function CustomerMonthlyPayments({
     }
   };
 
-  const handleDownloadMonthlyBillPdf = async () => {
-    if (downloadingBillPdf) return;
-    setDownloadingBillPdf(true);
-    setActionError(null);
-    try {
-      const statementPayload = await resolveStatementOverride();
-      await downloadMonthlyCustomerBillPdf(details, schedule, month, statementPayload);
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : t('Failed to generate monthly statement PDF.'),
-      );
-    } finally {
-      setDownloadingBillPdf(false);
-    }
-  };
-
   return <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
     <div className="flex flex-col gap-3 p-4 lg:flex-row lg:items-center lg:justify-between min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-3 w-full lg:w-auto min-w-0">
@@ -380,17 +360,6 @@ export function CustomerMonthlyPayments({
               onClick={() => void handleDownloadMonthlyBill()}
             >
               {t('Download Monthly Bill')}
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={!hasStatementData || downloadingBillPdf}
-              loading={downloadingBillPdf}
-              icon={<FileText size={16}/>}
-              title={t('Download Monthly Statement PDF')}
-              className="max-w-full"
-              onClick={() => void handleDownloadMonthlyBillPdf()}
-            >
-              {t('Download Statement PDF')}
             </Button>
             <WhatsAppShareButton
               result={monthlyWa}

@@ -245,9 +245,8 @@ export function PwaUpdateBanner({
         type="button"
         size="sm"
         variant="secondary"
-        loading={updating}
         disabled={updating}
-        icon={<RefreshCw className="w-3.5 h-3.5" />}
+        icon={<RefreshCw className={`w-3.5 h-3.5 ${updating ? 'animate-spin' : ''}`} />}
         onClick={onUpdateNow}
       >
         {tr(updating ? 'Updating...' : 'Update Now')}

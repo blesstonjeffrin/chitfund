@@ -1,4 +1,8 @@
-import { FIXED_CAPACITY, fixedGroupSlots, unusedGroupName } from '../../shared/fixedGroups';
+import {
+  FIXED_CAPACITY,
+  sortFixedGroupsNaturally,
+  unusedGroupName,
+} from '../../shared/fixedGroups';
 import { businessNow } from '../../shared/businessDate';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
@@ -64,7 +68,7 @@ fixedChitRouter.get('/series', requireAuth, requirePermission('fixed_chit.view')
 });
 
 fixedChitRouter.get('/groups', requireAuth, requirePermission('fixed_chit.view'), async (_req, res) => {
-  const groups = await pgQuery(
+  const rawGroups = await pgQuery<{ group_name: string } & Record<string, unknown>>(
     `SELECT fg.*, fs.name as series_name, fs.chit_value_paise, fs.payout_paise, fs.company_cut_paise,
             (SELECT COUNT(*) FROM fixed_customers fc WHERE fc.group_id = fg.id AND fc.membership_status != 'CANCELLED') as member_count,
             (SELECT COUNT(*) FROM fixed_customers fc WHERE fc.group_id = fg.id AND fc.membership_status = 'ACTIVE') as active_members,
@@ -75,7 +79,7 @@ fixedChitRouter.get('/groups', requireAuth, requirePermission('fixed_chit.view')
      ORDER BY fg.id DESC`,
   );
 
-  res.json({ groups });
+  res.json({ groups: sortFixedGroupsNaturally(rawGroups) });
 });
 
 fixedChitRouter.post(
@@ -112,7 +116,7 @@ fixedChitRouter.post(
       const names = rows.map((row) => row.group_name);
       const name =
         d.groupNumber === undefined ? unusedGroupName(d.seriesCode, names) : d.seriesCode + d.groupNumber;
-      if (names.includes(name) || !fixedGroupSlots(d.seriesCode, names).includes(name)) return null;
+      if (names.includes(name)) return null;
 
       const createdId = await nextPgSequenceId('fixed_groups', 'id', client);
       const groupCode = `FX-${d.seriesCode}-${String(createdId).padStart(3, '0')}`;

@@ -130,7 +130,7 @@ bidChitRouter.post(
   async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
       schemeId: z.number().int().positive(),
-      memberCount: z.number().int().min(2).max(100),
+      memberCount: z.number().int().min(2).max(100).optional(),
       roundingPolicy: z.enum(['FLOOR', 'ROUND_HALF_UP', 'CEIL']).default('FLOOR'),
       winnerReceivesDividend: z.boolean().default(true),
       allowDuplicateWinners: z.boolean().default(false),
@@ -160,6 +160,7 @@ bidChitRouter.post(
       const groupCode = `BD-${scheme.schemeCode.replace('BID_', '')}-${String(newGroupId).padStart(3, '0')}`;
       const groupName = await nextBidGroupNamePg(client);
 
+      const configuredCapacity = scheme.durationMonths;
       const groupRow = await pgQueryOne<{ id: number; group_name: string } & Record<string, unknown>>(
         `INSERT INTO bid_group (
           id, group_code, group_name, scheme_id, member_count, rounding_policy,
@@ -171,7 +172,7 @@ bidChitRouter.post(
           groupCode,
           groupName,
           scheme.id,
-          d.memberCount,
+          configuredCapacity,
           d.roundingPolicy,
           d.winnerReceivesDividend,
           d.allowDuplicateWinners,
@@ -198,7 +199,7 @@ bidChitRouter.post(
           action: 'BID_GROUP_CREATED',
           entityType: 'bid_group',
           entityId: newGroupId,
-          details: { groupName, schemeCode: scheme.schemeCode, memberCount: d.memberCount },
+          details: { groupName, schemeCode: scheme.schemeCode, memberCount: configuredCapacity },
           ipAddress: req.ip,
         },
         client,
@@ -547,9 +548,10 @@ bidChitRouter.post(
           client,
         );
         const currentCount = currentCountRow?.cnt ?? 0;
-        if (currentCount >= group.member_count) {
+        const maxCapacity = group.duration_months;
+        if (currentCount >= maxCapacity) {
           throw new EnrollmentValidationError(
-            `Group is already at configured capacity (${group.member_count} members).`,
+            'This chit group has reached its maximum member capacity.',
             409,
           );
         }
@@ -842,20 +844,16 @@ bidChitRouter.post('/auctions/preview', requireAuth, requirePermission('bid_chit
   try {
     const scheme = await loadBidSchemeById(group.scheme_id);
     const stdSchedule = await loadStandardSchedule(scheme.id);
-    const live =
-      scheme.bidMethod === 'LIVE_AUCTION' &&
-      parsed.data.monthNumber !== 2 &&
-      parsed.data.monthNumber !== scheme.durationMonths;
     const countRow = await pgQueryOne<{ n: number }>(
       `SELECT COUNT(*) as n FROM bid_members WHERE bid_group_id = $1 AND status = 'ACTIVE'`,
       [group.id],
     );
     const activeCount = countRow?.n ?? 0;
-    if (live && !activeCount) throw new Error('Add a customer before entering a bid.');
+    if (!activeCount) throw new Error('No members are enrolled in this chit group.');
     const result = calculateBidMonth({
       scheme,
       monthNumber: parsed.data.monthNumber,
-      memberCount: live ? activeCount : group.member_count,
+      memberCount: activeCount,
       bidAmountPaise: parsed.data.bidAmountPaise,
       roundingPolicy: group.rounding_policy,
       maxBidBps: group.max_bid_bps,
@@ -1055,14 +1053,14 @@ bidChitRouter.post(
         client,
       );
 
-      if (live && d.expectedMemberCount != null && d.expectedMemberCount !== activeMembers.length) {
+      if (d.expectedMemberCount != null && d.expectedMemberCount !== activeMembers.length) {
         return {
           errorStatus: 409,
           error: 'Group membership changed. Reopen the calculator before confirming.',
         };
       }
-      if (live && !activeMembers.length) {
-        return { errorStatus: 400, error: 'Add a customer before entering a bid.' };
+      if (!activeMembers.length) {
+        return { errorStatus: 400, error: 'No members are enrolled in this chit group.' };
       }
 
       let calc;
@@ -1070,7 +1068,7 @@ bidChitRouter.post(
         calc = calculateBidMonth({
           scheme,
           monthNumber: d.monthNumber,
-          memberCount: live ? activeMembers.length : group.member_count,
+          memberCount: activeMembers.length,
           bidAmountPaise: d.bidAmountPaise,
           roundingPolicy: group.rounding_policy,
           maxBidBps: group.max_bid_bps,
@@ -1134,7 +1132,8 @@ bidChitRouter.post(
       const snapshot = {
         ...calc,
         groupConfig: {
-          memberCount: group.member_count,
+          memberCount: activeMembers.length,
+          maxCapacity: scheme.durationMonths,
           roundingPolicy: group.rounding_policy,
           winnerReceivesDividend: Boolean(group.winner_receives_dividend),
           allowDuplicateWinners: Boolean(group.allow_duplicate_winners),

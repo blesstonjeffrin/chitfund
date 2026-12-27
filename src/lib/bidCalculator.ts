@@ -16,7 +16,12 @@ export interface BidSchemeRow {
 
 interface CalculatorInput {
   scheme?: BidSchemeRow;
-  groupForBid: { active_members: number; member_count: number; max_bid_bps: number; rounding_policy: BidMonthCalculationResult['roundingPolicy'] } | null;
+  groupForBid: {
+    active_members: number;
+    member_count: number;
+    max_bid_bps: number;
+    rounding_policy: BidMonthCalculationResult['roundingPolicy'];
+  } | null;
   currentAuctionMonthObj?: { status: string; applied_bid_paise: number; finalized_member_count?: number };
   auctionMonth: number;
   stdSchedule: BidStandardScheduleRow[];
@@ -25,39 +30,59 @@ interface CalculatorInput {
 }
 
 export function previewBid({
-  scheme, groupForBid, currentAuctionMonthObj, auctionMonth, stdSchedule,
-  draftBid, standalone,
+  scheme,
+  groupForBid,
+  currentAuctionMonthObj,
+  auctionMonth,
+  stdSchedule,
+  draftBid,
+  standalone,
 }: CalculatorInput) {
   const locked = currentAuctionMonthObj?.status === 'FINALIZED';
   const scheduled = scheme?.bid_method === 'STANDARDIZED';
   const reserved = auctionMonth === 2 || auctionMonth === scheme?.duration_months;
-  const memberCount = locked && currentAuctionMonthObj.finalized_member_count
-    ? currentAuctionMonthObj.finalized_member_count
-    : scheduled || reserved ? groupForBid?.member_count ?? 20 : groupForBid?.active_members ?? (standalone ? 20 : 0);
+  const memberCount =
+    locked && currentAuctionMonthObj.finalized_member_count
+      ? currentAuctionMonthObj.finalized_member_count
+      : groupForBid
+        ? groupForBid.active_members
+        : standalone
+          ? scheme?.duration_months ?? 10
+          : 0;
   const maxBps = groupForBid?.max_bid_bps ?? 4500;
   const maxBid = scheme ? applyBasisPoints(scheme.chit_value_paise, maxBps, 'FLOOR') : 0;
-  const minBid = scheme ? applyBasisPoints(scheme.chit_value_paise, scheme.commission_bps, 'ROUND_HALF_UP') : 0;
+  const minBid = scheme
+    ? applyBasisPoints(scheme.chit_value_paise, scheme.commission_bps, 'ROUND_HALF_UP')
+    : 0;
   const scheduledBid = stdSchedule.find((row) => row.monthNumber === auctionMonth)?.standardBidPaise;
-  const originalBid = locked ? currentAuctionMonthObj.applied_bid_paise
-    : scheduled ? scheduledBid : null;
+  const originalBid = locked
+    ? currentAuctionMonthObj.applied_bid_paise
+    : scheduled
+      ? scheduledBid
+      : null;
   const bidText = draftBid ?? (originalBid == null ? '' : String(originalBid / 100));
   // Recompute synchronously so an earlier network response cannot replace the latest bid.
   let previewCalc: BidMonthCalculationResult | null = null;
   let calculationError = '';
   let estimateOnly = standalone || locked;
-  if (groupForBid && !memberCount) {
-    calculationError = 'Add a customer to this group before entering a bid.';
+
+  if (groupForBid && memberCount <= 0) {
+    calculationError = 'No members are enrolled in this chit group.';
   } else if (scheme && (standalone || currentAuctionMonthObj)) {
     try {
       if (!reserved && !/^\d+$/.test(bidText.trim())) {
         throw new Error('Enter a whole-number bid amount in rupees (decimals are not allowed).');
       }
       if (!Number.isSafeInteger(memberCount) || memberCount < 1) {
-        throw new Error('Check the group size.');
+        throw new Error('No members are enrolled in this chit group.');
       }
       const bid = reserved ? 0 : rupeesToPaise(bidText.trim());
-      if (!reserved && bid < minBid) throw new Error('Bid must cover the commission of ' + formatINR(minBid) + '.');
-      if (!reserved && bid > maxBid) throw new Error('Bid exceeds the group limit of ' + formatINR(maxBid) + '.');
+      if (!reserved && bid < minBid) {
+        throw new Error('Bid must cover the commission of ' + formatINR(minBid) + '.');
+      }
+      if (!reserved && bid > maxBid) {
+        throw new Error('Bid exceeds the group limit of ' + formatINR(maxBid) + '.');
+      }
       const customSchedule = scheduled && !reserved && bid !== scheduledBid;
       estimateOnly ||= customSchedule;
       previewCalc = calculateBidMonth({
@@ -83,8 +108,16 @@ export function previewBid({
       calculationError = err instanceof Error ? err.message : 'Check the bid and member count.';
     }
   }
+
   return {
-    previewCalc, calculationError, estimateOnly, locked, scheduled, reserved,
-    scheduledBid, bidText, memberCount,
+    previewCalc,
+    calculationError,
+    estimateOnly,
+    locked,
+    scheduled,
+    reserved,
+    scheduledBid,
+    bidText,
+    memberCount,
   };
 }

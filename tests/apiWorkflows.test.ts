@@ -477,16 +477,28 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
 
   it('processes standard and company months without auctions and reconciles partial and full payments', async () => {
     const { bidGroupId, customerId } = await createGroup('BID_1L');
+    // Enroll 9 additional active members via a second customer so BID_1L (10-month capacity) has 10 active members
+    const allCusts = (await get('customers')).customers;
+    const secondCustomerId = allCusts[1]?.id ?? customerId;
+    for (let i = 2; i <= 10; i += 1) {
+      const extra = await post('bid-chit/groups/' + bidGroupId + '/members', {
+        customerId: secondCustomerId,
+        indirectName: `Member ${i}`,
+        joinedDate: '2026-12-01',
+      });
+      expect(extra.status).toBe(201);
+    }
     const month = { bidGroupId, monthNumber: 1 };
     expect((await post('bid-chit/auctions/schedule', { ...month, auctionDate: '2027-03-01' })).status).toBe(400);
     expect((await post('bid-chit/months/process', { ...month, bidAmountPaise: 3200000 })).status).toBe(400);
     const one = await post('bid-chit/months/process', month);
-    expect(one.body.bidMonth).toMatchObject({ auction_date: null, applied_bid_paise: 3000000, installment_paise: 865000 });
+    // 10 active members: bid ₹30,000 - commission ₹3,000 = ₹27,000 pool / 10 = ₹2,700 dividend -> ₹7,300 installment
+    expect(one.body.bidMonth).toMatchObject({ auction_date: null, applied_bid_paise: 3000000, installment_paise: 730000 });
     const before = (await get('dashboard/summary')).metrics;
     const last = await post('bid-chit/months/process', { bidGroupId, monthNumber: 10 });
     expect(last.body.bidMonth).toMatchObject({ auction_date: null, installment_paise: 1000000, commission_paise: 0, applied_bid_paise: 0 });
-    const due = (await get('payments/dues/open')).dues.find((r: {month_number: number; chit_category: string}) =>
-      r.chit_category === 'BID' && r.month_number === 10);
+    const due = (await get('payments/dues/open')).dues.find((r: {month_number: number; chit_category: string; customer_id: number}) =>
+      r.chit_category === 'BID' && r.month_number === 10 && r.customer_id === customerId);
     expect(due.status).toBe('COMPANY_RESERVED');
     for (const remaining of [1000000, 600000, 0]) {
       if (remaining < 1000000) {
@@ -503,14 +515,14 @@ describe('End-to-End API, Security, Financial & Workflow Verification', () => {
       const group = await get('bid-chit/groups/' + bidGroupId);
       expect(group.members[0]).toMatchObject({
         payment_status: remaining === 1000000 ? 'UNPAID' : 'PARTIALLY_PAID',
-        outstanding_paise: 865000 + remaining,
+        outstanding_paise: 730000 + remaining,
       });
       const metrics = (await get('dashboard/summary')).metrics;
       const report = await get('reports?type=OUTSTANDING_DUES');
       const profile = await get('customers/' + customerId);
       const open = (await get('payments/dues/open')).dues;
       const total = (rows: { balance_paise: number }[]) => rows.reduce((sum, row) => sum + row.balance_paise, 0);
-      expect(metrics.totalOutstandingPaise).toBe(before.totalOutstandingPaise + remaining);
+      expect(metrics.totalOutstandingPaise).toBe(before.totalOutstandingPaise + 9_000_000 + remaining);
       expect(metrics.pendingPaymentsCount).toBe(open.length);
       expect(report.summary.totalOutstandingPaise).toBe(total(open));
       expect(metrics.totalOutstandingPaise).toBe(total(open));

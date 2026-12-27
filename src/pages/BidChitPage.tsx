@@ -567,6 +567,10 @@ export function BidChitPage({
     [groups, activeSchemeObj],
   );
 
+  const selectedCreateScheme =
+    schemes.find((s) => String(s.id) === String(createForm.schemeId)) ?? schemes[0];
+  const createSchemeDurationCapacity = selectedCreateScheme?.duration_months ?? 10;
+
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
@@ -575,7 +579,7 @@ export function BidChitPage({
       const created = await api.post<{ group: Pick<BidGroupRow, 'scheme_id'> }>('/api/bid-chit/groups', {
         ...createForm,
         schemeId: Number(createForm.schemeId),
-        memberCount: Number(createForm.memberCount),
+        memberCount: createSchemeDurationCapacity,
         maxBidBps: Number(createForm.maxBidBps),
       });
       selectScheme(created.group.scheme_id);
@@ -647,6 +651,11 @@ export function BidChitPage({
     }
     if (slotMode === 'new_indirect' && newIndirectName.trim().length < 2) {
       setAddMemberError(tr('Please enter an indirect customer name (at least 2 characters).'));
+      return;
+    }
+    const targetGroup = groups.find((g) => g.id === targetGroupId);
+    if (targetGroup && targetGroup.enrolled_members >= targetGroup.duration_months) {
+      setAddMemberError(tr('This chit group has reached its maximum member capacity.'));
       return;
     }
 
@@ -722,7 +731,7 @@ export function BidChitPage({
         auctionDate: live ? auctionDate : undefined,
         winnerMemberId: !reserved && auctionWinnerMemberId ? Number(auctionWinnerMemberId) : null,
         bidAmountPaise: bidPaise,
-        expectedMemberCount: live ? memberCount : undefined,
+        expectedMemberCount: memberCount,
       });
 
       setCalendarRevision((n) => n + 1);
@@ -1212,26 +1221,35 @@ export function BidChitPage({
             )}
           </div>
 
-          {!reserved && scheme && (standalone || !scheduled) && (
+          {scheme && (
             <div className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <label htmlFor="highest-bid" className="block text-sm font-semibold text-slate-800 mb-1.5">
-                    {tr("Highest bid")} (&#8377;)
-                  </label>
-                  <input id="highest-bid" type="text" inputMode="numeric" autoComplete="off"
-                    disabled={finalizing || !memberCount} value={bidText} placeholder={tr("Enter whole-number bid")}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-lg font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    onChange={(e) => changeBid(e.target.value)} />
-                </div>
+                {!reserved && (standalone || !scheduled) && (
+                  <div className="sm:col-span-2">
+                    <label htmlFor="highest-bid" className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      {tr("Highest bid")} (&#8377;)
+                    </label>
+                    <input id="highest-bid" type="text" inputMode="numeric" autoComplete="off"
+                      disabled={finalizing || !memberCount} value={bidText} placeholder={tr("Enter whole-number bid")}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-lg font-semibold tabular-nums focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      onChange={(e) => changeBid(e.target.value)} />
+                  </div>
+                )}
                 <div>
-                  <div className="text-sm font-semibold text-slate-800 mb-1.5">{tr("Members")}</div>
-                  <output aria-label={tr("Members")} className="block rounded-lg bg-slate-100 px-3 py-2 text-lg font-semibold text-slate-700">
-                    {memberCount}
-                  </output>
+                  <label htmlFor="calculator-members" className="block text-sm font-semibold text-slate-800 mb-1.5">
+                    {tr("Number of Members")}
+                  </label>
+                  <input
+                    id="calculator-members"
+                    type="number"
+                    readOnly
+                    aria-label={tr("Number of Members")}
+                    value={memberCount}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-lg font-semibold text-slate-700 tabular-nums cursor-default focus:outline-none"
+                  />
                 </div>
               </div>
-              {estimateOnly && !standalone && (
+              {estimateOnly && !standalone && !reserved && (
                 <p className="rounded-md bg-amber-50 p-2 text-xs text-amber-900">
                   {locked ? tr("Estimate only. Auction locked.")
                     : tr("Estimate only. Select Reset before finalizing.")}
@@ -1317,6 +1335,12 @@ export function BidChitPage({
         ? months.find((mo) => mo.month_number === selectedMonthNumber) ?? null
         : null;
 
+    const activeMemberCount = members.filter((m) => m.status === 'ACTIVE').length;
+    const maxCapacity = group.duration_months;
+    const availableSlots = Math.max(0, maxCapacity - activeMemberCount);
+    const isGroupFull = activeMemberCount >= maxCapacity;
+    const isOverCapacity = activeMemberCount > maxCapacity;
+
     const renderGroupSummaryCards = () => (
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-xs">
         <div className="bg-white border border-[#E2E8F0] rounded-lg p-3 shadow-card">
@@ -1343,10 +1367,17 @@ export function BidChitPage({
         <div className="bg-white border border-[#E2E8F0] rounded-lg p-3 shadow-card">
           <div className="text-[11px] text-[#758195] flex items-center gap-1">
             <UsersRound className="w-3.5 h-3.5 text-[#3676B8]" />
-            <span>{tr("Total Members")}</span>
+            <span>{tr("Members")}</span>
           </div>
-          <div className="font-bold text-sm text-[#182230] mt-1">
-            {members.length} / {group.member_count}
+          <div className="font-bold text-sm text-[#182230] mt-1 tabular-nums">
+            {activeMemberCount} / {maxCapacity}
+          </div>
+          <div className={`text-[11px] mt-0.5 font-medium ${isOverCapacity ? 'text-[#B91C1C]' : isGroupFull ? 'text-amber-700' : 'text-[#758195]'}`}>
+            {isOverCapacity
+              ? tr('Existing group exceeds configured capacity.')
+              : isGroupFull
+                ? tr('Group Full')
+                : `${tr('Available Slots')}: ${availableSlots}`}
           </div>
         </div>
 
@@ -1921,6 +1952,19 @@ export function BidChitPage({
               </div>
             )}
 
+            {isOverCapacity && (
+              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-bold">{tr('Existing group exceeds configured capacity.')}</div>
+                  <div className="mt-0.5">
+                    {tr('Members')}: {activeMemberCount} / {maxCapacity}.{' '}
+                    {tr('Existing members, enrollments, and payments remain preserved, and new enrollments are prevented.')}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Simple 7-Metric Group Summary */}
             {renderGroupSummaryCards()}
 
@@ -2048,11 +2092,19 @@ export function BidChitPage({
 
         <Card
           title={tr('Members')}
-          action={hasPermission('bid_chit.manage') && group.status === 'ACTIVE' && members.filter(m => m.status === 'ACTIVE').length < group.member_count && (
-            <Button size="sm" icon={<UserPlus size={16}/>} onClick={() => openEnrollModal(group.id)}>
-              {tr('Add Customer')}
-            </Button>
-          )}
+          action={
+            group.status === 'ACTIVE' && (
+              isGroupFull ? (
+                <Badge tone={isOverCapacity ? 'danger' : 'warning'}>{tr('Group Full')}</Badge>
+              ) : (
+                hasPermission('bid_chit.manage') && (
+                  <Button size="sm" icon={<UserPlus size={16}/>} onClick={() => openEnrollModal(group.id)}>
+                    {tr('Add Customer')}
+                  </Button>
+                )
+              )
+            )
+          }
           subtitle={tr("Click any customer row or View Details to manage installments, WhatsApp messages, and receipts")}
           noPadding
         >
@@ -2285,10 +2337,11 @@ export function BidChitPage({
               size="sm"
               icon={<Plus className="w-4 h-4" />}
               onClick={() => {
+                const defaultScheme = activeSchemeObj ?? schemes[0];
                 setCreateError(null);
                 setCreateForm({
-                  schemeId: String(activeSchemeObj?.id ?? schemes[0]?.id ?? ''),
-                  memberCount: 20,
+                  schemeId: String(defaultScheme?.id ?? ''),
+                  memberCount: defaultScheme?.duration_months ?? 10,
                   roundingPolicy: 'FLOOR',
                   winnerReceivesDividend: true,
                   allowDuplicateWinners: false,
@@ -2434,7 +2487,14 @@ export function BidChitPage({
             <SelectField
               label={tr("Bid Scheme")}
               value={createForm.schemeId}
-              onChange={(e) => setCreateForm({ ...createForm, schemeId: e.target.value })}
+              onChange={(e) => {
+                const nextScheme = schemes.find((s) => String(s.id) === e.target.value);
+                setCreateForm({
+                  ...createForm,
+                  schemeId: e.target.value,
+                  memberCount: nextScheme?.duration_months ?? createForm.memberCount,
+                });
+              }}
             >
               {schemes.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -2450,13 +2510,10 @@ export function BidChitPage({
               onChange={(e) => setCreateForm({ ...createForm, startDate: e.target.value })}
             />
             <InputField
-              label={tr("Number of members")}
+              label={tr("Maximum Members (Duration)")}
               type="number"
-              min="2"
-              max="100"
-              required
-              value={createForm.memberCount}
-              onChange={(e) => setCreateForm({ ...createForm, memberCount: Number(e.target.value) })}
+              readOnly
+              value={createSchemeDurationCapacity}
             />
             <SelectField
               label={tr("Dividend Rounding Policy")}
@@ -2585,14 +2642,21 @@ export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup
         {matching.length === 0 ? (
           <p className="p-5 text-sm text-slate-600">{tr('No Bid Chit groups created')}</p>
         ) : matching.map(group => {
-          const seatsAvailable = group.status === 'ACTIVE' ? Math.max(0, group.member_count - group.enrolled_members) : null;
+          const maxCap = selected.duration_months;
+          const full = group.enrolled_members >= maxCap;
+          const overCap = group.enrolled_members > maxCap;
+          const seatsAvailable = group.status === 'ACTIVE' ? Math.max(0, maxCap - group.enrolled_members) : null;
           return (
             <button key={group.id} type="button" onClick={() => openGroup(group.id)}
               className="w-full flex flex-wrap gap-3 items-center px-5 py-4 text-left border-b last:border-b-0 border-slate-100 cursor-pointer hover:bg-blue-50">
               <strong className="text-blue-800 flex-1 min-w-[100px]">{group.group_name}</strong>
-              <span className="text-sm text-slate-600 tabular-nums">{tr('Members')} {group.enrolled_members} / {group.member_count}</span>
+              <span className="text-sm text-slate-600 tabular-nums">{tr('Members')}: {group.enrolled_members} / {maxCap}</span>
               {seatsAvailable !== null && (
-                <span className="text-xs text-slate-500 tabular-nums">{tr('Available seats')}: {seatsAvailable}</span>
+                full ? (
+                  <Badge tone={overCap ? 'danger' : 'warning'}>{tr('Group Full')}</Badge>
+                ) : (
+                  <span className="text-xs text-slate-500 tabular-nums">{tr('Available Slots')}: {seatsAvailable}</span>
+                )
               )}
               {group.start_date && (
                 <span className="text-xs text-slate-500">{formatDateDDMMYYYY(group.start_date)}</span>

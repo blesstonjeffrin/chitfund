@@ -816,20 +816,21 @@ export function CustomerKycSection({
             </div>
             <p className="text-[11px] text-[#758195] mt-0.5">
               {evaluation.overallStatus === 'NOT_SUBMITTED'
-                ? tr('Aadhaar Card & Gas Cylinder Bill verification has not been submitted.')
-                : tr('Mandatory KYC: Aadhaar Card & Gas Cylinder Bill (auto-fills address) · PAN Card is optional.')}
+                ? tr('No KYC documents have been uploaded yet (Aadhaar Card, Gas Cylinder Bill, and PAN Card are optional).')
+                : tr('KYC Documents: Aadhaar Card, Gas Cylinder Bill (auto-fills address), and PAN Card are optional.')}
             </p>
           </div>
         </div>
       </div>
 
-      {/* Aadhaar Card (Mandatory), Gas Cylinder Bill (Mandatory), PAN Card (Optional) */}
+      {/* Aadhaar Card (Optional), Gas Cylinder Bill (Optional), PAN Card (Optional) */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {renderKycCard({
           key: 'AADHAAR',
           title: tr('Aadhaar Card'),
           subtitle: tr('Primary Identity Proof'),
-          requirementLabel: tr('Mandatory'),
+          requirementLabel: tr('Optional'),
+          isOptional: true,
           item: aadhaar,
           draftStatus: aadhaarDraftStatus,
           setDraftStatus: setAadhaarDraftStatus,
@@ -846,7 +847,8 @@ export function CustomerKycSection({
           key: 'GAS_BILL',
           title: tr('Gas Cylinder Bill'),
           subtitle: tr('Address Proof & Auto-Fill'),
-          requirementLabel: tr('Mandatory'),
+          requirementLabel: tr('Optional'),
+          isOptional: true,
           item: gasBill,
           draftStatus: gasDraftStatus,
           setDraftStatus: setGasDraftStatus,
@@ -922,8 +924,8 @@ export function CustomerKycSection({
           uploadTarget === 'PAN_CARD'
             ? tr('Upload PAN Card Document (Optional)')
             : uploadTarget === 'GAS_CYLINDER_BILL'
-              ? tr('Upload Gas Cylinder Bill (Mandatory)')
-              : tr('Upload Aadhaar Card Document (Mandatory)')
+              ? tr('Upload Gas Cylinder Bill (Optional)')
+              : tr('Upload Aadhaar Card Document (Optional)')
         }
         subtitle={tr('Files are stored securely in private storage. Never exposed publicly.')}
         size="md"

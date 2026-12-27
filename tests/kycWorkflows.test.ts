@@ -159,7 +159,7 @@ describe('KYC Pure Engine & Masking Unit Rules', () => {
     expect(() => maskPanNumber('INVALID')).toThrow();
   });
 
-  it('calculates KYC statuses accurately with Aadhaar + Gas Cylinder Bill mandatory and PAN optional', () => {
+  it('calculates KYC statuses accurately with Aadhaar, Gas Cylinder Bill, and PAN optional', () => {
     const categories = DEFAULT_KYC_CATEGORIES.map((c, idx) => ({ ...c, id: idx + 1 }));
 
     // 0 docs -> NOT_SUBMITTED
@@ -171,17 +171,17 @@ describe('KYC Pure Engine & Masking Unit Rules', () => {
       }).overallStatus,
     ).toBe('NOT_SUBMITTED');
 
-    // 1 doc (Aadhaar only) -> INCOMPLETE with GAS_CYLINDER_BILL pending (PAN is optional)
-    const inc = evaluateCustomerKycStatus({
+    // 1 doc (Aadhaar only, approved) -> VERIFIED (Gas Cylinder Bill and PAN are optional)
+    const aadhaarOnlyApproved = evaluateCustomerKycStatus({
       identityMode: 'AADHAAR_AND_PAN',
       categories,
       currentDocuments: [
         { documentType: 'AADHAAR_FRONT', verificationStatus: 'APPROVED', uploadStatus: 'SUBMITTED' },
       ],
     });
-    expect(inc.overallStatus).toBe('INCOMPLETE');
-    expect(inc.completionPercentage).toBe(50);
-    expect(inc.pendingDocuments).toEqual(['GAS_CYLINDER_BILL']);
+    expect(aadhaarOnlyApproved.overallStatus).toBe('VERIFIED');
+    expect(aadhaarOnlyApproved.completionPercentage).toBe(100);
+    expect(aadhaarOnlyApproved.pendingDocuments).toEqual([]);
 
     // Aadhaar + Gas Cylinder Bill approved -> VERIFIED even without PAN Card
     const verified = evaluateCustomerKycStatus({
@@ -196,7 +196,7 @@ describe('KYC Pure Engine & Masking Unit Rules', () => {
     expect(verified.completionPercentage).toBe(100);
     expect(verified.pendingDocuments).toEqual([]);
 
-    // Alternative ID mode: Passport + Gas Cylinder Bill approved -> VERIFIED without Aadhaar or PAN
+    // Alternative ID mode: Passport approved (Gas Cylinder Bill and PAN optional) -> VERIFIED
     const altVerified = evaluateCustomerKycStatus({
       identityMode: 'ALTERNATIVE_ID_AND_PAN',
       alternativeIdType: 'PASSPORT',
@@ -328,7 +328,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     });
     expect(fRes.status).toBe(201);
     aadhaarFrontId = fRes.body.documentId;
-    expect(fRes.body.evaluation.overallStatus).toBe('INCOMPLETE');
+    expect(fRes.body.evaluation.overallStatus).toBe('PENDING_VERIFICATION');
 
     const bRes = await uploadDoc({
       custId: customerId,
@@ -340,7 +340,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     });
     expect(bRes.status).toBe(201);
     aadhaarBackId = bRes.body.documentId;
-    expect(bRes.body.evaluation.overallStatus).toBe('INCOMPLETE');
+    expect(bRes.body.evaluation.overallStatus).toBe('PENDING_VERIFICATION');
 
     const gRes = await uploadDoc({
       custId: customerId,
@@ -530,8 +530,8 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     expect(forbiddenVerify.status).toBe(403);
   });
 
-  it('enforces mandatory Aadhaar + Gas Cylinder Bill on /api/customers/register, keeps PAN optional, and auto-fills address from PDF', async () => {
-    // 1. Missing Aadhaar rejected
+  it('allows optional Aadhaar & Gas Cylinder Bill on /api/customers/register, keeps PAN optional, and auto-fills address from PDF', async () => {
+    // 1. Missing Aadhaar allowed -> 201 ACTIVE
     const noAadhaar = new FormData();
     noAadhaar.append('fullName', 'No Aadhaar Customer');
     noAadhaar.append('mobile', '9777700001');
@@ -542,9 +542,9 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
       headers: { Cookie: superCookie },
       body: noAadhaar,
     });
-    expect(noAadhaarRes.status).toBe(400);
+    expect(noAadhaarRes.status).toBe(201);
 
-    // 2. Missing Gas Cylinder Bill rejected
+    // 2. Missing Gas Cylinder Bill allowed -> 201 ACTIVE
     const noGas = new FormData();
     noGas.append('fullName', 'No Gas Customer');
     noGas.append('mobile', '9777700002');
@@ -555,9 +555,24 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
       headers: { Cookie: superCookie },
       body: noGas,
     });
-    expect(noGasRes.status).toBe(400);
+    expect(noGasRes.status).toBe(201);
 
-    // 3. Backend bypass with oversized >2MB JPEG rejected with standard 2MB message
+    // 3. Neither Aadhaar nor Gas Cylinder Bill allowed -> 201 ACTIVE (NOT_SUBMITTED KYC)
+    const noDocs = new FormData();
+    noDocs.append('fullName', 'No Docs Customer');
+    noDocs.append('mobile', '9777700005');
+    noDocs.append('address', '100 Bazaar Street, Chennai');
+    const noDocsRes = await fetch(`${baseUrl}/api/customers/register`, {
+      method: 'POST',
+      headers: { Cookie: superCookie },
+      body: noDocs,
+    });
+    expect(noDocsRes.status).toBe(201);
+    const noDocsBody = (await noDocsRes.json()) as { customer: { kyc_status: string; status: string } };
+    expect(noDocsBody.customer.status).toBe('ACTIVE');
+    expect(noDocsBody.customer.kyc_status).toBe('NOT_SUBMITTED');
+
+    // 4. Backend bypass with oversized >2MB JPEG rejected with standard 2MB message
     const hugeImg = Buffer.concat([TEST_VALID_JPEG, Buffer.alloc(2 * 1024 * 1024 + 512)]);
     const overRes = await registerTestCustomerWithKyc(baseUrl, superCookie, {
       fullName: 'Huge Doc Customer',
@@ -568,7 +583,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     expect(overRes.status).toBe(400);
     expect(overRes.body.error).toContain('2 MB limit');
 
-    // 4. Register WITH Aadhaar + Gas Bill PDF (no manual address & NO PAN) -> 201 ACTIVE with auto-filled address
+    // 5. Register WITH Aadhaar + Gas Bill PDF (no manual address & NO PAN) -> 201 ACTIVE with auto-filled address
     const validReg = await registerTestCustomerWithKyc(baseUrl, superCookie, {
       fullName: 'Auto Address No PAN',
       mobile: '9777700004',

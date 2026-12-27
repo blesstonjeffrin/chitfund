@@ -514,9 +514,8 @@ describe('Reference Bill Image Model & Color Coding', () => {
     const btnMatch = prevOnlyHtml.match(/<button[^>]*>[\s\S]*?Download Monthly Bill<\/button>/);
     expect(btnMatch).not.toBeNull();
     expect(btnMatch![0]).not.toContain('disabled=""');
-    const pdfBtnMatch = prevOnlyHtml.match(/<button[^>]*>[\s\S]*?Download Statement PDF<\/button>/);
-    expect(pdfBtnMatch).not.toBeNull();
-    expect(pdfBtnMatch![0]).not.toContain('disabled=""');
+    expect(prevOnlyHtml).not.toContain('Download Statement PDF');
+    expect(prevOnlyHtml).toContain('Download Receipt');
   });
 });
 

@@ -518,7 +518,7 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
     ...r,
     indirect_customers: parseIndirectCustomers(r.indirect_customers_json),
     associated_groups: groupMap.get(r.id) || [],
-    missing_mandatory_kyc: missingDocsMap.get(r.id) ?? ['AADHAAR_FRONT', 'GAS_CYLINDER_BILL'],
+    missing_mandatory_kyc: missingDocsMap.get(r.id) ?? [],
   }));
 
   const fixedGroups = await pgQuery(
@@ -549,15 +549,6 @@ customerRouter.post(
     const gasBillFile = files.gasCylinderBillFile?.[0];
     const panFile = files.panFile?.[0];
 
-    if (!aadhaarFile) {
-      res.status(400).json({ error: 'Aadhaar Card document is mandatory for customer registration.' });
-      return;
-    }
-    if (!gasBillFile) {
-      res.status(400).json({ error: 'House Gas Cylinder Bill document is mandatory for customer registration.' });
-      return;
-    }
-
     const body = req.body as Record<string, string | undefined>;
     const rawAadhaarNumber = (body.aadhaarNumber || '').trim();
     const rawPanNumber = (body.panNumber || '').trim();
@@ -572,11 +563,11 @@ customerRouter.post(
       return;
     }
 
-    let verifiedAadhaarMime: 'image/jpeg' | 'image/png' | 'application/pdf';
-    let verifiedGasMime: 'image/jpeg' | 'image/png' | 'application/pdf';
+    let verifiedAadhaarMime: 'image/jpeg' | 'image/png' | 'application/pdf' | null = null;
+    let verifiedGasMime: 'image/jpeg' | 'image/png' | 'application/pdf' | null = null;
     let verifiedPanMime: 'image/jpeg' | 'image/png' | 'application/pdf' | null = null;
-    let compressedAadhaar: Buffer;
-    let compressedGas: Buffer;
+    let compressedAadhaar: Buffer | null = null;
+    let compressedGas: Buffer | null = null;
     let compressedPan: Buffer | null = null;
 
     const maxBytesRow = await pgQueryOne<{ kyc_max_file_size_bytes?: number }>(
@@ -588,27 +579,31 @@ customerRouter.post(
     );
 
     try {
-      verifiedAadhaarMime = detectVerifiedMimeType(
-        aadhaarFile.buffer,
-        aadhaarFile.mimetype,
-        aadhaarFile.originalname,
-      );
-      compressedAadhaar = prepareCompressedDocumentBuffer({
-        buffer: aadhaarFile.buffer,
-        mimeType: verifiedAadhaarMime,
-        maxBytes,
-      }).buffer;
+      if (aadhaarFile) {
+        verifiedAadhaarMime = detectVerifiedMimeType(
+          aadhaarFile.buffer,
+          aadhaarFile.mimetype,
+          aadhaarFile.originalname,
+        );
+        compressedAadhaar = prepareCompressedDocumentBuffer({
+          buffer: aadhaarFile.buffer,
+          mimeType: verifiedAadhaarMime,
+          maxBytes,
+        }).buffer;
+      }
 
-      verifiedGasMime = detectVerifiedMimeType(
-        gasBillFile.buffer,
-        gasBillFile.mimetype,
-        gasBillFile.originalname,
-      );
-      compressedGas = prepareCompressedDocumentBuffer({
-        buffer: gasBillFile.buffer,
-        mimeType: verifiedGasMime,
-        maxBytes,
-      }).buffer;
+      if (gasBillFile) {
+        verifiedGasMime = detectVerifiedMimeType(
+          gasBillFile.buffer,
+          gasBillFile.mimetype,
+          gasBillFile.originalname,
+        );
+        compressedGas = prepareCompressedDocumentBuffer({
+          buffer: gasBillFile.buffer,
+          mimeType: verifiedGasMime,
+          maxBytes,
+        }).buffer;
+      }
 
       if (panFile) {
         verifiedPanMime = detectVerifiedMimeType(
@@ -627,18 +622,18 @@ customerRouter.post(
       return;
     }
 
-    if (!maskedAadhaar && verifiedAadhaarMime === 'application/pdf') {
+    if (!maskedAadhaar && aadhaarFile && verifiedAadhaarMime === 'application/pdf' && compressedAadhaar) {
       const detectedAadhaar = extractIdNumberFromPdfBuffer(compressedAadhaar, 'AADHAAR_FRONT');
       if (detectedAadhaar) maskedAadhaar = maskAadhaarNumber(detectedAadhaar);
     }
-    if (!maskedPan && panFile && verifiedPanMime === 'application/pdf') {
-      const detectedPan = extractIdNumberFromPdfBuffer(compressedPan!, 'PAN_CARD');
+    if (!maskedPan && panFile && verifiedPanMime === 'application/pdf' && compressedPan) {
+      const detectedPan = extractIdNumberFromPdfBuffer(compressedPan, 'PAN_CARD');
       if (detectedPan) maskedPan = maskPanNumber(detectedPan);
     }
 
     let resolvedAddress = (body.address || '').trim();
     let resolvedPin = (body.pinCode || '').trim();
-    if (verifiedGasMime === 'application/pdf') {
+    if (gasBillFile && verifiedGasMime === 'application/pdf' && compressedGas) {
       const parsedGasPdf = extractAddressFromGasBillPdfBuffer(compressedGas);
       if (!resolvedAddress && parsedGasPdf?.address) {
         resolvedAddress = parsedGasPdf.address;
@@ -699,6 +694,7 @@ customerRouter.post(
 
         const createdId = await nextPgSequenceId('customers', 'id', client);
         const customerCode = `CUS-${String(createdId).padStart(4, '0')}`;
+        const hasAnyDoc = Boolean(aadhaarFile || gasBillFile || panFile);
 
         await pgExecute(
           `INSERT INTO customers (
@@ -706,7 +702,7 @@ customerRouter.post(
             email, address, city, district, state, pin_code, date_of_birth,
             government_id_ref, registration_date, status, notes,
             kyc_status, kyc_identity_mode, kyc_consent_given, kyc_consent_at
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 'PENDING_VERIFICATION', 'AADHAAR_AND_PAN', TRUE, NOW())`,
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 'AADHAAR_AND_PAN', TRUE, NOW())`,
           [
             createdId,
             customerCode,
@@ -726,57 +722,62 @@ customerRouter.post(
             d.registrationDate,
             'ACTIVE',
             cleanOptionalText(d.notes),
+            hasAnyDoc ? 'PENDING_VERIFICATION' : 'NOT_SUBMITTED',
           ],
           client,
         );
 
-        const aadhaarKey = await savePrivateKycFile({
-          customerId: createdId,
-          documentType: 'AADHAAR_FRONT',
-          mimeType: verifiedAadhaarMime,
-          buffer: compressedAadhaar,
-        });
-        uploadedStorageKeys.push(aadhaarKey);
-        await saveUploadedCustomerDocumentInTx(
-          {
+        if (aadhaarFile && verifiedAadhaarMime && compressedAadhaar) {
+          const aadhaarKey = await savePrivateKycFile({
             customerId: createdId,
             documentType: 'AADHAAR_FRONT',
-            storagePath: aadhaarKey,
-            fileName: aadhaarFile.originalname.replace(/[^\w.\-\s()]/g, '_').slice(0, 180),
-            fileType: verifiedAadhaarMime,
-            fileSize: compressedAadhaar.length,
-            maskedIdNumber: maskedAadhaar,
-            consentRecorded: true,
-            user: req.user!,
-            ipAddress: req.ip,
-          },
-          client,
-        );
+            mimeType: verifiedAadhaarMime,
+            buffer: compressedAadhaar,
+          });
+          uploadedStorageKeys.push(aadhaarKey);
+          await saveUploadedCustomerDocumentInTx(
+            {
+              customerId: createdId,
+              documentType: 'AADHAAR_FRONT',
+              storagePath: aadhaarKey,
+              fileName: aadhaarFile.originalname.replace(/[^\w.\-\s()]/g, '_').slice(0, 180),
+              fileType: verifiedAadhaarMime,
+              fileSize: compressedAadhaar.length,
+              maskedIdNumber: maskedAadhaar,
+              consentRecorded: true,
+              user: req.user!,
+              ipAddress: req.ip,
+            },
+            client,
+          );
+        }
 
-        const gasKey = await savePrivateKycFile({
-          customerId: createdId,
-          documentType: 'GAS_CYLINDER_BILL',
-          mimeType: verifiedGasMime,
-          buffer: compressedGas,
-        });
-        uploadedStorageKeys.push(gasKey);
-        await saveUploadedCustomerDocumentInTx(
-          {
+        if (gasBillFile && verifiedGasMime && compressedGas) {
+          const gasKey = await savePrivateKycFile({
             customerId: createdId,
             documentType: 'GAS_CYLINDER_BILL',
-            storagePath: gasKey,
-            fileName: gasBillFile.originalname.replace(/[^\w.\-\s()]/g, '_').slice(0, 180),
-            fileType: verifiedGasMime,
-            fileSize: compressedGas.length,
-            maskedIdNumber: null,
-            consentRecorded: true,
-            extractedAddress: resolvedAddress,
-            extractedPinCode: resolvedPin || null,
-            user: req.user!,
-            ipAddress: req.ip,
-          },
-          client,
-        );
+            mimeType: verifiedGasMime,
+            buffer: compressedGas,
+          });
+          uploadedStorageKeys.push(gasKey);
+          await saveUploadedCustomerDocumentInTx(
+            {
+              customerId: createdId,
+              documentType: 'GAS_CYLINDER_BILL',
+              storagePath: gasKey,
+              fileName: gasBillFile.originalname.replace(/[^\w.\-\s()]/g, '_').slice(0, 180),
+              fileType: verifiedGasMime,
+              fileSize: compressedGas.length,
+              maskedIdNumber: null,
+              consentRecorded: true,
+              extractedAddress: resolvedAddress,
+              extractedPinCode: resolvedPin || null,
+              user: req.user!,
+              ipAddress: req.ip,
+            },
+            client,
+          );
+        }
 
         if (panFile && verifiedPanMime && compressedPan) {
           const panKey = await savePrivateKycFile({
@@ -852,16 +853,11 @@ customerRouter.post(
   requirePermission('customers.manage'),
   async (req: AuthenticatedRequest, res) => {
     const registrationMode = String((req.body as Record<string, unknown>)?.registrationMode || '').toUpperCase();
-    if (registrationMode !== 'DRAFT') {
-      res.status(400).json({
-        error: 'Aadhaar Card and House Gas Cylinder Bill documents are mandatory to register an active customer.',
-      });
-      return;
-    }
+    const isDraft = registrationMode === 'DRAFT';
 
     const parsed = customerSchema.safeParse({
       ...(req.body as Record<string, unknown>),
-      status: 'INACTIVE',
+      status: isDraft ? 'INACTIVE' : ((req.body as Record<string, unknown>)?.status || 'ACTIVE'),
     });
     if (!parsed.success) {
       res.status(400).json({
@@ -903,7 +899,7 @@ customerRouter.post(
           email, address, city, district, state, pin_code, date_of_birth,
           government_id_ref, registration_date, status, notes,
           kyc_status, kyc_identity_mode, kyc_alternative_id_type, kyc_consent_given, kyc_consent_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'INACTIVE', $17, 'INCOMPLETE', $18, $19, $20, CASE WHEN $20 THEN NOW() ELSE NULL END)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, CASE WHEN $22 THEN NOW() ELSE NULL END)
         RETURNING *`,
         [
           createdId,
@@ -922,7 +918,9 @@ customerRouter.post(
           d.dateOfBirth || null,
           safeGovRef,
           d.registrationDate,
+          isDraft ? 'INACTIVE' : d.status,
           cleanOptionalText(d.notes),
+          isDraft ? 'INCOMPLETE' : 'NOT_SUBMITTED',
           d.kycIdentityMode || 'AADHAAR_AND_PAN',
           d.kycIdentityMode === 'ALTERNATIVE_ID_AND_PAN' ? d.kycAlternativeIdType || 'PASSPORT' : null,
           consentGiven,
@@ -1481,14 +1479,20 @@ customerRouter.delete(
 
       const deps = await pgQueryOne<{
         fixed_count: number;
+        fixed_due_count: number;
         bid_count: number;
+        member_due_count: number;
+        bid_winner_count: number;
         payment_count: number;
         receipt_count: number;
         payout_count: number;
       }>(
         `SELECT
           (SELECT COUNT(*) FROM fixed_customers WHERE customer_id = $1) AS fixed_count,
+          (SELECT COUNT(*) FROM fixed_dues WHERE customer_id = $1) AS fixed_due_count,
           (SELECT COUNT(*) FROM bid_members WHERE customer_id = $1) AS bid_count,
+          (SELECT COUNT(*) FROM member_dues WHERE customer_id = $1) AS member_due_count,
+          (SELECT COUNT(*) FROM bid_month WHERE winner_customer_id = $1) AS bid_winner_count,
           (SELECT COUNT(*) FROM payments WHERE customer_id = $1) AS payment_count,
           (SELECT COUNT(*) FROM receipts WHERE customer_id = $1) AS receipt_count,
           (SELECT COUNT(*) FROM payouts WHERE customer_id = $1) AS payout_count`,
@@ -1498,7 +1502,10 @@ customerRouter.delete(
 
       const blockers: string[] = [];
       if ((deps?.fixed_count ?? 0) > 0) blockers.push(`${deps!.fixed_count} Fixed Chit membership(s)`);
+      if ((deps?.fixed_due_count ?? 0) > 0) blockers.push(`${deps!.fixed_due_count} Fixed Chit installment due(s)`);
       if ((deps?.bid_count ?? 0) > 0) blockers.push(`${deps!.bid_count} Bid Chit membership(s)`);
+      if ((deps?.member_due_count ?? 0) > 0) blockers.push(`${deps!.member_due_count} Bid Chit installment due(s)`);
+      if ((deps?.bid_winner_count ?? 0) > 0) blockers.push(`${deps!.bid_winner_count} Bid Chit auction win record(s)`);
       if ((deps?.payment_count ?? 0) > 0) blockers.push(`${deps!.payment_count} payment record(s)`);
       if ((deps?.receipt_count ?? 0) > 0) blockers.push(`${deps!.receipt_count} receipt record(s)`);
       if ((deps?.payout_count ?? 0) > 0) blockers.push(`${deps!.payout_count} payout record(s)`);

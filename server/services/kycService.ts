@@ -19,28 +19,7 @@ import { getActorUserId, recordAuditLog } from '../security/auth';
 import { deletePrivateKycFile } from './kycStorageService';
 
 export async function loadKycCategories(client?: PoolClient): Promise<KycDocumentCategory[]> {
-  // Ensure Gas Cylinder Bill is active & mandatory and PAN Card is optional without needing new migrations.
-  await pgExecute(
-    `INSERT INTO kyc_document_categories (code, label, description, is_mandatory_by_default, is_alternative_id, is_active, sort_order)
-     VALUES ('GAS_CYLINDER_BILL', 'Gas Cylinder Bill', 'Mandatory LPG / gas cylinder bill used to verify and auto-fill residential address.', TRUE, FALSE, TRUE, 2)
-     ON CONFLICT (code) DO UPDATE
-     SET label = EXCLUDED.label,
-         is_mandatory_by_default = TRUE,
-         is_active = TRUE,
-         sort_order = 2`,
-    [],
-    client,
-  );
-  await pgExecute(
-    `UPDATE kyc_document_categories
-     SET is_mandatory_by_default = FALSE,
-         description = 'Optional Permanent Account Number (PAN) card.',
-         sort_order = 3
-     WHERE code = 'PAN_CARD' AND is_mandatory_by_default = TRUE`,
-    [],
-    client,
-  );
-
+  const optionalCodes = new Set(['AADHAAR_FRONT', 'AADHAAR_BACK', 'GAS_CYLINDER_BILL', 'PAN_CARD']);
   const rows = await pgQuery<{
     id: number;
     code: string;
@@ -53,17 +32,17 @@ export async function loadKycCategories(client?: PoolClient): Promise<KycDocumen
   }>(
     `SELECT id, code, label, description, is_mandatory_by_default, is_alternative_id, is_active, sort_order
      FROM kyc_document_categories
+     WHERE is_active = TRUE
      ORDER BY sort_order ASC, id ASC`,
     [],
     client,
   );
-
   return rows.map((r) => ({
     id: r.id,
     code: r.code,
     label: r.label,
     description: r.description,
-    isMandatoryByDefault: Boolean(r.is_mandatory_by_default),
+    isMandatoryByDefault: optionalCodes.has(r.code) ? false : Boolean(r.is_mandatory_by_default),
     isAlternativeId: Boolean(r.is_alternative_id),
     isActive: Boolean(r.is_active),
     sortOrder: r.sort_order,
@@ -599,16 +578,9 @@ export async function saveUploadedCustomerDocument(params: {
   return runPgTransaction(async (client) => saveUploadedCustomerDocumentInTx(params, client));
 }
 
-export function computeMissingMandatoryKycDocs(present: Iterable<string>): string[] {
-  const presentSet = present instanceof Set ? present : new Set(present);
-  const missing: string[] = [];
-  if (!presentSet.has('AADHAAR_FRONT') && !presentSet.has('AADHAAR_BACK')) {
-    missing.push('AADHAAR_FRONT');
-  }
-  if (!presentSet.has('GAS_CYLINDER_BILL')) {
-    missing.push('GAS_CYLINDER_BILL');
-  }
-  return missing;
+export function computeMissingMandatoryKycDocs(_present: Iterable<string>): string[] {
+  // Aadhaar Card, Gas Cylinder Bill, and PAN Card are optional.
+  return [];
 }
 
 export async function getMissingMandatoryKycDocs(

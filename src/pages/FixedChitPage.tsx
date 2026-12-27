@@ -1,6 +1,11 @@
 import { PaymentStatusFilter, type PaymentFilter } from '@/components/PaymentStatusFilter';
 import { FixedCollections, defaultCollectionMonth } from '@/components/FixedCollections';
-import { FIXED_CAPACITY, fixedGroupSlots, unusedGroupName } from '@shared/fixedGroups';
+import {
+  FIXED_CAPACITY,
+  parseFixedGroupNumber,
+  sortFixedGroupsNaturally,
+  unusedGroupName,
+} from '@shared/fixedGroups';
 import { t as tr } from '@/lib/language';
 import { normalizeFixedSeriesParam } from '@/lib/routing';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
@@ -175,9 +180,9 @@ export function FixedSeriesGroupList({
   onOpenMembers: (groupId: number, startDate?: string) => void;
   onCreateGroup: () => void;
 }) {
-  const tableRows = groups
-    .filter((group) => group.series_code === series.series_code)
-    .sort((a, b) => Number(a.group_name.replace(/\D/g, '')) - Number(b.group_name.replace(/\D/g, '')));
+  const tableRows = sortFixedGroupsNaturally(
+    groups.filter((group) => group.series_code === series.series_code),
+  );
 
   return (
     <Card title={`${tr("Series")} ${series.series_code} · ${tr("Fixed Chit Groups")}`} noPadding>
@@ -395,10 +400,23 @@ export function FixedChitPage({
 
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
+    const num = Number(groupForm.groupNumber);
+    if (!Number.isSafeInteger(num) || num < 1) {
+      setGroupError(tr('Enter a valid positive series group number (1 or higher).'));
+      return;
+    }
+    const proposedName = `${groupForm.seriesCode}${num}`;
+    if (names.includes(proposedName)) {
+      setGroupError(`${proposedName} ${tr('already exists in this series. Choose another number.')}`);
+      return;
+    }
     setGroupError(null);
     setGroupSaving(true);
     try {
-      const target = (await api.post<{ group: FixedGroupRow }>('/api/fixed-chit/groups', groupForm)).group;
+      const target = (await api.post<{ group: FixedGroupRow }>('/api/fixed-chit/groups', {
+        ...groupForm,
+        groupNumber: num,
+      })).group;
       setGroupModalOpen(false);
       pendingGroupOpenRef.current = { seriesCode: groupForm.seriesCode, groupId: target.id };
       selectSeries(groupForm.seriesCode);
@@ -523,7 +541,7 @@ export function FixedChitPage({
   );
 
   const names = groups.map(g => g.group_name);
-  const availableNames = fixedGroupSlots(groupForm.seriesCode, names).filter(name => !names.includes(name));
+  const suggestedGroupName = unusedGroupName(groupForm.seriesCode, names);
   const activeSeriesObj = useMemo(
     () => (resolvedSeriesCode ? seriesList.find((s) => s.series_code === resolvedSeriesCode) ?? null : null),
     [seriesList, resolvedSeriesCode],
@@ -531,9 +549,7 @@ export function FixedChitPage({
   const activeSeriesGroups = useMemo(
     () =>
       resolvedSeriesCode
-        ? groups
-            .filter((group) => group.series_code === resolvedSeriesCode)
-            .sort((a, b) => Number(a.group_name.replace(/\D/g, '')) - Number(b.group_name.replace(/\D/g, '')))
+        ? sortFixedGroupsNaturally(groups.filter((group) => group.series_code === resolvedSeriesCode))
         : [],
     [groups, resolvedSeriesCode],
   );
@@ -1147,17 +1163,53 @@ export function FixedChitPage({
             value={groupForm.seriesCode}
             onChange={e => {
               const seriesCode = e.target.value as FixedSeriesCode;
-              setGroupForm({ ...groupForm, seriesCode, groupNumber: Number(unusedGroupName(seriesCode, names).slice(1)) });
+              setGroupError(null);
+              setGroupForm({
+                ...groupForm,
+                seriesCode,
+                groupNumber: parseFixedGroupNumber(unusedGroupName(seriesCode, names), seriesCode) || 1,
+              });
             }}
           >
             {seriesList.map(s => <option key={s.series_code} value={s.series_code}>
               {tr('Series')} {s.series_code} · {formatINR(s.chit_value_paise)}
             </option>)}
           </SelectField>
-          <SelectField label={tr('Group Name')} value={groupForm.groupNumber}
-            onChange={e => setGroupForm({ ...groupForm, groupNumber: Number(e.target.value) })}>
-            {availableNames.map(name => <option key={name} value={Number(name.slice(1))}>{name}</option>)}
-          </SelectField>
+          <div className="space-y-1.5">
+            <InputField
+              label={tr('Series Group Number')}
+              type="number"
+              min="1"
+              step="1"
+              required
+              value={groupForm.groupNumber || ''}
+              onChange={(e) => {
+                setGroupError(null);
+                setGroupForm({ ...groupForm, groupNumber: Number(e.target.value) });
+              }}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+              <span>
+                {tr('Group Name')}:{' '}
+                <strong className="text-[#14243A]">
+                  {groupForm.groupNumber > 0 ? `${groupForm.seriesCode}${groupForm.groupNumber}` : '—'}
+                </strong>
+              </span>
+              <button
+                type="button"
+                className="text-blue-700 hover:underline font-semibold cursor-pointer"
+                onClick={() => {
+                  setGroupError(null);
+                  setGroupForm({
+                    ...groupForm,
+                    groupNumber: parseFixedGroupNumber(suggestedGroupName, groupForm.seriesCode) || 1,
+                  });
+                }}
+              >
+                {tr('Use next available')}: {suggestedGroupName}
+              </button>
+            </div>
+          </div>
           <InputField
             label={tr("Group start date")}
             type="date"

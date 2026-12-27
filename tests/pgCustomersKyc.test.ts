@@ -294,13 +294,14 @@ describe('Phase 6B.3 & 6B.4 PostgreSQL Customers, Idempotency & Private KYC Stor
     });
     expect(delPan.status).toBe(200);
 
-    // Draft customer cannot complete registration without Gas Cylinder Bill, succeeds once uploaded (PAN remains optional)
-    const prematureComplete = await apiReq(baseUrl, `/api/customers/${customerId}/complete-registration`, {
+    // Draft customer can complete registration even when Gas Cylinder Bill / Aadhaar are omitted
+    const completeWithoutGas = await apiReq(baseUrl, `/api/customers/${customerId}/complete-registration`, {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({}),
     });
-    expect(prematureComplete.status).toBe(400);
+    expect(completeWithoutGas.status).toBe(200);
+    expect(completeWithoutGas.body.customer.status).toBe('ACTIVE');
 
     const gasForm = new FormData();
     gasForm.append('documentType', 'GAS_CYLINDER_BILL');
@@ -319,13 +320,7 @@ describe('Phase 6B.3 & 6B.4 PostgreSQL Customers, Idempotency & Private KYC Stor
       body: gasForm,
     });
     expect(gasUpload.status).toBe(201);
-
-    const completeOk = await apiReq(baseUrl, `/api/customers/${customerId}/complete-registration`, {
-      method: 'POST',
-      cookie: superCookie,
-      body: JSON.stringify({}),
-    });
-    expect(completeOk.status).toBe(200);
-    expect(completeOk.body.customer.status).toBe('ACTIVE');
+    const gasBody = (await gasUpload.json()) as { updatedAddress?: string };
+    expect(gasBody.updatedAddress).toContain('99 Draft Completion Street');
   });
 });

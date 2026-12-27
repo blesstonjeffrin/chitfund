@@ -286,8 +286,8 @@ describe('Phase 6B.2 PostgreSQL Auth, Session, RBAC & Admin Routes', () => {
     expect(isPoolExhaustedError({ code: '53300', message: 'too many clients already' })).toBe(true);
     expect(isPoolExhaustedError({ code: '23505', message: 'duplicate key value' })).toBe(false);
 
-    expect(computeMissingMandatoryKycDocs([])).toEqual(['AADHAAR_FRONT', 'GAS_CYLINDER_BILL']);
-    expect(computeMissingMandatoryKycDocs(['AADHAAR_FRONT'])).toEqual(['GAS_CYLINDER_BILL']);
+    expect(computeMissingMandatoryKycDocs([])).toEqual([]);
+    expect(computeMissingMandatoryKycDocs(['AADHAAR_FRONT'])).toEqual([]);
     expect(computeMissingMandatoryKycDocs(['AADHAAR_BACK', 'GAS_CYLINDER_BILL'])).toEqual([]);
 
     const sessionPoolUrl = new URL(

@@ -536,12 +536,6 @@ export function CustomersPage({
       return tr('PIN code must be exactly 6 digits.');
     }
     if (!editingCustomer) {
-      if (!aadhaarUploadFile) {
-        return tr('Aadhaar Card document is mandatory to register a customer.');
-      }
-      if (!gasBillUploadFile) {
-        return tr('House Gas Cylinder Bill document is mandatory to register a customer.');
-      }
       const cleanAadhaar = aadhaarNumberInput.replace(/\D/g, '');
       if (aadhaarNumberInput.trim() && cleanAadhaar.length !== 12) {
         return tr('Aadhaar number must contain 12 digits when provided.');
@@ -695,8 +689,8 @@ export function CustomersPage({
         fd.append('notes', form.notes.trim());
         if (aadhaarNumberInput.trim()) fd.append('aadhaarNumber', aadhaarNumberInput.trim());
         if (panNumberInput.trim()) fd.append('panNumber', panNumberInput.trim().toUpperCase());
-        fd.append('aadhaarFile', aadhaarUploadFile!);
-        fd.append('gasCylinderBillFile', gasBillUploadFile!);
+        if (aadhaarUploadFile) fd.append('aadhaarFile', aadhaarUploadFile);
+        if (gasBillUploadFile) fd.append('gasCylinderBillFile', gasBillUploadFile);
         if (panUploadFile) fd.append('panFile', panUploadFile);
 
         const res = await api.postForm<{ customer: CustomerRow }>('/api/customers/register', fd);
@@ -707,7 +701,7 @@ export function CustomersPage({
           setRegStep('kyc');
         } else {
           setModalOpen(false);
-          setBannerSuccess(tr('Customer registered with mandatory Aadhaar & Gas Cylinder Bill documents.'));
+          setBannerSuccess(tr('Customer registered successfully. Optional KYC documents can be uploaded anytime from the customer profile.'));
         }
       }
     } catch (err) {
@@ -953,7 +947,7 @@ export function CustomersPage({
   // =========================================================
   // DEDICATED CUSTOMER PROFILE VIEW (COMPACT 5-SECTION LAYOUT)
   // =========================================================
-  if (selectedId) {
+  const renderProfileView = () => {
     const c = profile?.customer;
     const fin = profile?.financialSummary || {
       totalPaidPaise:
@@ -1001,6 +995,9 @@ export function CustomersPage({
       { id: 'payments', label: tr('Payments'), icon: ReceiptText },
     ];
 
+    const activeProfileId = selectedId;
+    if (!activeProfileId) return null;
+
     return (
       <div className="space-y-4">
         {/* Back Button */}
@@ -1020,7 +1017,7 @@ export function CustomersPage({
           </Button>
         </div>
 
-        {error && <ErrorBanner message={error} onRetry={() => loadProfile(selectedId)} />}
+        {error && <ErrorBanner message={error} onRetry={() => loadProfile(activeProfileId)} />}
         {bannerSuccess && (
           <div className="p-3 rounded-lg bg-[#16865C]/10 border border-[#16865C]/25 text-xs text-[#106344] font-medium flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -1032,23 +1029,6 @@ export function CustomersPage({
           <LoadingState label={tr('Loading customer profile...')} />
         ) : (
           <>
-            {c.missing_mandatory_kyc && c.missing_mandatory_kyc.length > 0 && (
-              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <strong className="block">{tr('Incomplete Mandatory KYC Documents')}</strong>
-                  <span>
-                    {tr('Missing')}:{' '}
-                    {c.missing_mandatory_kyc
-                      .map((code) => (code === 'GAS_CYLINDER_BILL' ? tr('Gas Cylinder Bill') : tr('Aadhaar Card')))
-                      .join(', ')}
-                    . {tr('Upload these documents (PAN remains optional) to complete compliance.')}
-                  </span>
-                </div>
-                <Button size="sm" variant="secondary" onClick={() => setProfileSection('kyc')}>
-                  {tr('Upload Missing KYC')}
-                </Button>
-              </div>
-            )}
             {/* COMPACT CUSTOMER HEADER */}
             <Card>
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -1611,7 +1591,7 @@ export function CustomersPage({
             {profileSection === 'kyc' && (
               <Card
                 title={tr('KYC Documents')}
-                subtitle={tr('Aadhaar Card & Gas Cylinder Bill mandatory (PAN Card optional)')}
+                subtitle={tr('Aadhaar Card, Gas Cylinder Bill, and PAN Card are optional')}
                 action={<ShieldCheck className="w-4 h-4 text-[#3676B8]" />}
               >
                 <CustomerKycSection
@@ -2199,12 +2179,12 @@ export function CustomersPage({
         )}
       </div>
     );
-  }
+  };
 
   // =========================================================
   // SIMPLIFIED CUSTOMER LISTING VIEW
   // =========================================================
-  return (
+  const renderListingView = () => (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -2341,6 +2321,12 @@ export function CustomersPage({
             : undefined
         }
       />
+    </div>
+  );
+
+  return (
+    <>
+      {selectedId ? renderProfileView() : renderListingView()}
 
       {/* CREATE / EDIT CUSTOMER MODAL */}
       <Modal
@@ -2358,7 +2344,7 @@ export function CustomersPage({
         {regStep === 'kyc' && newlyCreatedCustomerId ? (
           <div className="space-y-4">
             <div className="p-3 rounded-lg bg-[#16865C]/10 border border-[#16865C]/25 text-xs text-[#16865C] font-medium">
-              {tr('Customer saved. Upload Aadhaar Card & Gas Cylinder Bill (PAN Card optional) now or later from the customer profile.')}
+              {tr('Customer saved. Upload Aadhaar Card, Gas Cylinder Bill, or PAN Card (all optional) now or later from the customer profile.')}
             </div>
             <CustomerKycSection
               customerId={newlyCreatedCustomerId}
@@ -2461,14 +2447,14 @@ export function CustomersPage({
             {!editingCustomer && (
               <div className="space-y-3 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-3.5">
                 <div className="text-xs font-bold text-[#14243A]">
-                  {tr('Mandatory KYC Documents (Max 2 MB compressed · PAN Card is optional)')}
+                  {tr('KYC Documents (Optional · Max 2 MB compressed)')}
                 </div>
 
-                {/* 1. Aadhaar Card (Mandatory) */}
+                {/* 1. Aadhaar Card (Optional) */}
                 <div className="rounded-md border border-[#E2E8F0] bg-white p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#182230]">
-                      {tr('Aadhaar Card Document')} <span className="text-[#D94B4B]">*</span>
+                      {tr('Aadhaar Card Document')} <span className="font-normal text-[#758195]">({tr('Optional')})</span>
                     </span>
                     <input
                       ref={aadhaarFileInputRef}
@@ -2488,7 +2474,7 @@ export function CustomersPage({
                       loading={aadhaarBusy}
                       onClick={() => aadhaarFileInputRef.current?.click()}
                     >
-                      {aadhaarUploadFile ? tr('Replace Aadhaar') : tr('Upload Aadhaar Card')}
+                      {aadhaarUploadFile ? tr('Replace Aadhaar') : tr('Upload Aadhaar (Optional)')}
                     </Button>
                   </div>
                   {aadhaarUploadNote && <p className="text-[11px] text-[#16865C] font-medium">{aadhaarUploadNote}</p>}
@@ -2500,12 +2486,11 @@ export function CustomersPage({
                   />
                 </div>
 
-                {/* 2. House Gas Cylinder Bill (Mandatory + Address Auto-Fill) */}
+                {/* 2. House Gas Cylinder Bill (Optional + Address Auto-Fill) */}
                 <div className="rounded-md border border-[#E2E8F0] bg-white p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#182230]">
-                      {tr('House Gas Cylinder Bill')} <span className="text-[#D94B4B]">*</span>{' '}
-                      <span className="font-normal text-[#758195]">({tr('Auto-fills address below')})</span>
+                      {tr('House Gas Cylinder Bill')} <span className="font-normal text-[#758195]">({tr('Optional · Auto-fills address below')})</span>
                     </span>
                     <input
                       ref={billFileInputRef}
@@ -2525,7 +2510,7 @@ export function CustomersPage({
                       loading={billFillBusy}
                       onClick={() => billFileInputRef.current?.click()}
                     >
-                      {gasBillUploadFile ? tr('Replace Cylinder Bill') : tr('Upload Gas Cylinder Bill')}
+                      {gasBillUploadFile ? tr('Replace Cylinder Bill') : tr('Upload Cylinder Bill (Optional)')}
                     </Button>
                   </div>
                   {gasBillCompressionNote && (
@@ -2684,14 +2669,17 @@ export function CustomersPage({
       <Modal
         open={deleteOpen && Boolean(profile?.customer)}
         onClose={() => { if (!deleting) setDeleteOpen(false); }}
-        title={tr('Delete Customer')}
+        title={tr('Delete Customer?')}
         subtitle={profile?.customer ? `${profile.customer.full_name} (${profile.customer.customer_code})` : undefined}
         size="sm"
       >
         <div className="space-y-4 text-xs">
           {deleteError && <ErrorBanner message={deleteError} />}
           <p className="text-[#475569]">
-            {tr('Are you sure you want to delete this customer record? Deletion is permitted only when no Fixed Chit memberships, Bid Chit memberships, payments, receipts, or payouts depend on this customer.')}
+            {tr('Are you sure you want to delete [Customer Name]? This action cannot be undone.').replace(
+              '[Customer Name]',
+              profile?.customer?.full_name || '',
+            )}
           </p>
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="secondary" disabled={deleting} onClick={() => setDeleteOpen(false)}>
@@ -2701,9 +2689,10 @@ export function CustomersPage({
               type="button"
               variant="danger"
               loading={deleting}
+              disabled={deleting}
               icon={<Trash2 className="w-3.5 h-3.5" />}
               onClick={async () => {
-                if (!profile?.customer) return;
+                if (!profile?.customer || deleting) return;
                 setDeleting(true);
                 setDeleteError(null);
                 try {
@@ -2712,6 +2701,7 @@ export function CustomersPage({
                   setSelectedId(null);
                   setProfile(null);
                   await loadCustomers();
+                  setBannerSuccess(tr('Customer deleted successfully.'));
                 } catch (err) {
                   setDeleteError(err instanceof Error ? err.message : tr('Unable to delete customer.'));
                 } finally {
@@ -2719,11 +2709,11 @@ export function CustomersPage({
                 }
               }}
             >
-              {tr('Confirm Delete')}
+              {tr('Delete Customer')}
             </Button>
           </div>
         </div>
       </Modal>
-    </div>
+    </>
   );
 }

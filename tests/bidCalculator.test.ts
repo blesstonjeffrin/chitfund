@@ -68,4 +68,39 @@ describe('Bid calculator', () => {
     expect(result.estimateOnly).toBe(true);
     expect(result.previewCalc?.payoutPaise).toBe(25000000);
   });
+
+  it.each([12, 15, 18, 20])(
+    'uses active enrolled member count (%i) instead of hardcoded 20 or capacity for ₹1 Lakh Standardized Bid Chit',
+    (activeMembers) => {
+      const base = scenario(0);
+      const result = previewBid({
+        ...base,
+        groupForBid: {
+          ...base.groupForBid,
+          member_count: 20,
+          active_members: activeMembers,
+        },
+      });
+      expect(result.memberCount).toBe(activeMembers);
+      expect(result.calculationError).toBe('');
+      expect(result.previewCalc?.memberCount).toBe(activeMembers);
+      // Month 1 bid ₹30,000 - commission ₹3,000 = ₹27,000 (2,700,000 paise) pool
+      expect(result.previewCalc?.individualDividendPaise).toBe(Math.floor(2_700_000 / activeMembers));
+    },
+  );
+
+  it('prevents calculation with clear message when selected Bid Chit group has zero active members', () => {
+    for (const schemeIndex of [0, 1]) {
+      const base = scenario(schemeIndex);
+      const zero = previewBid({
+        ...base,
+        draftBid: schemeIndex === 1 ? '50000' : null,
+        groupForBid: { ...base.groupForBid, member_count: 20, active_members: 0 },
+      });
+      expect(zero.memberCount).toBe(0);
+      expect(zero.previewCalc).toBeNull();
+      expect(zero.calculationError).toBe('No members are enrolled in this chit group.');
+      expect(Number.isNaN(zero.memberCount)).toBe(false);
+    }
+  });
 });

@@ -443,15 +443,31 @@ describe('Customer Registration, Mandatory KYC Anti-Bypass & Enrollment (Fixed C
       address: 'Test Address 2',
       registrationDate: '2026-09-01',
     });
+    // Fill remaining capacity of 15-month bidGroup1Id (2 direct slots already occupied -> add 13 more)
+    for (let s = 3; s <= 15; s += 1) {
+      const fill = await req(`/api/bid-chit/groups/${bidGroup1Id}/members`, {
+        method: 'POST',
+        cookie: superCookie,
+        body: JSON.stringify({
+          customerId: c2.body.customer.id,
+          indirectName: `Slot ${s}`,
+          joinedDate: '2026-09-01',
+        }),
+      });
+      expect(fill.status).toBe(201);
+    }
+
     const failedBid = await req(`/api/bid-chit/groups/${bidGroup1Id}/members`, {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
         customerId: c2.body.customer.id,
+        indirectName: 'Overflow Slot 16',
         joinedDate: '2026-09-01',
       }),
     });
     expect(failedBid.status).toBe(409);
+    expect(failedBid.body.error).toBe('This chit group has reached its maximum member capacity.');
   });
 
   it('keeps payment records accurately associated after inline enrollment', async () => {

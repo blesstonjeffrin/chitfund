@@ -14,8 +14,8 @@ export const DEFAULT_KYC_CATEGORIES: Array<Omit<KycDocumentCategory, 'id'>> = [
   {
     code: 'AADHAAR_FRONT',
     label: 'Aadhaar Card',
-    description: 'Mandatory clear front image or PDF of Aadhaar card.',
-    isMandatoryByDefault: true,
+    description: 'Optional front image or PDF of Aadhaar card.',
+    isMandatoryByDefault: false,
     isAlternativeId: false,
     isActive: true,
     sortOrder: 1,
@@ -23,8 +23,8 @@ export const DEFAULT_KYC_CATEGORIES: Array<Omit<KycDocumentCategory, 'id'>> = [
   {
     code: 'GAS_CYLINDER_BILL',
     label: 'Gas Cylinder Bill',
-    description: 'Mandatory LPG / gas cylinder bill used to verify and auto-fill residential address.',
-    isMandatoryByDefault: true,
+    description: 'Optional LPG / gas cylinder bill used to auto-fill residential address.',
+    isMandatoryByDefault: false,
     isAlternativeId: false,
     isActive: true,
     sortOrder: 2,
@@ -143,7 +143,7 @@ export interface KycEvaluationResult {
 
 /**
  * Determines required documents for a customer:
- * Aadhaar Card + Gas Cylinder Bill are mandatory; PAN Card is strictly optional.
+ * Aadhaar Card, Gas Cylinder Bill, and PAN Card are optional.
  */
 export function getRequiredDocumentCodes(params: {
   identityMode: KycIdentityMode;
@@ -151,6 +151,7 @@ export function getRequiredDocumentCodes(params: {
   categories: Array<{ code: string; isMandatoryByDefault: boolean; isAlternativeId: boolean; isActive: boolean }>;
 }): string[] {
   const active = params.categories.filter((c) => c.isActive);
+  const optionalCodes = new Set(['AADHAAR_FRONT', 'AADHAAR_BACK', 'GAS_CYLINDER_BILL', 'PAN_CARD']);
   const required = new Set<string>();
 
   if (params.identityMode === 'ALTERNATIVE_ID_AND_PAN') {
@@ -159,20 +160,11 @@ export function getRequiredDocumentCodes(params: {
         ? params.alternativeIdType
         : 'PASSPORT';
     required.add(altCode);
-    for (const cat of active) {
-      if (cat.isMandatoryByDefault && cat.code !== 'AADHAAR_FRONT' && cat.code !== 'AADHAAR_BACK' && cat.code !== 'PAN_CARD') {
-        required.add(cat.code);
-      }
+  }
+  for (const cat of active) {
+    if (cat.isMandatoryByDefault && !optionalCodes.has(cat.code)) {
+      required.add(cat.code);
     }
-    required.add('GAS_CYLINDER_BILL');
-  } else {
-    for (const cat of active) {
-      if (cat.isMandatoryByDefault && cat.code !== 'PAN_CARD') {
-        required.add(cat.code);
-      }
-    }
-    required.add('AADHAAR_FRONT');
-    required.add('GAS_CYLINDER_BILL');
   }
 
   return Array.from(required);
@@ -368,19 +360,38 @@ export function evaluateCustomerKycStatus(params: {
     }
   }
 
-  const completionPercentage = Math.round((approvedRequiredCount / requiredCount) * 100);
-
+  let completionPercentage = 0;
   let overallStatus: CustomerKycStatus;
+
   if (activeDocs.length === 0) {
     overallStatus = 'NOT_SUBMITTED';
+    completionPercentage = 0;
   } else if (rejectedDocuments.length > 0) {
     overallStatus = 'REJECTED';
-  } else if (approvedRequiredCount === requiredCodes.length && requiredCodes.length > 0) {
+    completionPercentage =
+      requiredCodes.length > 0 ? Math.round((approvedRequiredCount / requiredCount) * 100) : 0;
+  } else if (requiredCodes.length === 0) {
+    const primaryDocs = activeDocs.filter((d) => d.documentType !== 'PAN_CARD');
+    const docsForVerification = primaryDocs.length > 0 ? primaryDocs : activeDocs;
+    const approvedCount = docsForVerification.filter(
+      (d) => d.verificationStatus === 'APPROVED',
+    ).length;
+    completionPercentage = Math.round((approvedCount / docsForVerification.length) * 100);
+    if (approvedCount === docsForVerification.length) {
+      overallStatus = 'VERIFIED';
+    } else if (docsForVerification.some((d) => d.verificationStatus === 'UNDER_REVIEW')) {
+      overallStatus = 'UNDER_REVIEW';
+    } else {
+      overallStatus = 'PENDING_VERIFICATION';
+    }
+  } else if (approvedRequiredCount === requiredCodes.length) {
+    completionPercentage = 100;
     overallStatus = 'VERIFIED';
   } else if (uploadedRequiredCount < requiredCodes.length) {
+    completionPercentage = Math.round((approvedRequiredCount / requiredCount) * 100);
     overallStatus = 'INCOMPLETE';
   } else {
-    // All required docs uploaded (none rejected, not all approved)
+    completionPercentage = Math.round((approvedRequiredCount / requiredCount) * 100);
     const hasUnderReview = requiredCodes.some(
       (code) => docByType.get(code)?.verificationStatus === 'UNDER_REVIEW',
     );

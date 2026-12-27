@@ -254,7 +254,12 @@ describe('Bid Chit overview vs dedicated Scheme Group List views', () => {
       expect(html).toContain('Bid Chit Groups');
       const matching = sampleBidGroups.filter((g) => g.scheme_id === scheme.id);
       if (matching.some((g) => g.status === 'ACTIVE')) {
-        expect(html).toContain('Available seats');
+        const activeGroup = matching.find((g) => g.status === 'ACTIVE')!;
+        if (activeGroup.enrolled_members >= scheme.duration_months) {
+          expect(html).toContain('Group Full');
+        } else {
+          expect(html).toContain(`Available Slots: ${scheme.duration_months - activeGroup.enrolled_members}`);
+        }
       } else {
         expect(html).toContain('Closed');
       }
