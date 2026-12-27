@@ -786,4 +786,265 @@ describe('Shared Membership PostgreSQL Integration (Fixed Chit & Bid Chit)', () 
     expect(reopenedHtml).toContain('Search by name, mobile, or customer ID...');
     expect(reopenedHtml).toContain('data-testid="member-picker-list"');
   });
+
+  it('reproduces A8 shared membership View Details without formatINR undefined error across unpaid, partial, paid, and single-holder states', async () => {
+    const c1 = await registerTestCustomerWithKyc(baseUrl, adminCookie, {
+      fullName: 'Anitha A8 Primary',
+      mobile: '9876588801',
+      address: '1 A8 Street, Madurai',
+    });
+    const c2 = await registerTestCustomerWithKyc(baseUrl, adminCookie, {
+      fullName: 'Kavitha A8 Secondary',
+      mobile: '9876588802',
+      address: '2 A8 Street, Madurai',
+    });
+    expect(c1.status).toBe(201);
+    expect(c2.status).toBe(201);
+
+    const gA8 = await req<{ group: { id: number } }>('/api/fixed-chit/groups', {
+      method: 'POST',
+      body: JSON.stringify({
+        seriesCode: 'A',
+        groupNumber: 8,
+        startDate: '2026-01-01',
+        enforceUniqueWithdrawalMonth: false,
+      }),
+    });
+    expect(gA8.status).toBe(201);
+
+    // 1. Single-holder A8 membership
+    const singleMem = await req<{ membership: { id: number } }>('/api/fixed-chit/memberships', {
+      method: 'POST',
+      body: JSON.stringify({
+        customerId: c1.body.customer.id,
+        groupId: gA8.body.group.id,
+        withdrawalMonth: 10,
+        registrationDate: '2026-01-02',
+      }),
+    });
+    expect(singleMem.status).toBe(201);
+
+    const singleDetail = await req<{ membership: Record<string, any>; dues: any[]; payout: any; payoutAllocations: any[]; shareHistory: any[] }>(
+      `/api/fixed-chit/memberships/${singleMem.body.membership.id}`,
+    );
+    expect(singleDetail.status).toBe(200);
+    const singleHtml = renderToStaticMarkup(
+      React.createElement(MemberInstallmentManager, {
+        info: {
+          chitCategory: 'FIXED',
+          membershipId: singleDetail.body.membership.id,
+          customerId: singleDetail.body.membership.customer_id,
+          customerName: singleDetail.body.membership.customer_name,
+          customerCode: singleDetail.body.membership.customer_code,
+          customerMobile: singleDetail.body.membership.customer_mobile || '',
+          memberNumber: singleDetail.body.membership.membership_code,
+          groupName: singleDetail.body.membership.group_name,
+          groupCode: singleDetail.body.membership.group_code,
+          chitValuePaise: singleDetail.body.membership.chit_value_paise,
+          registrationDate: singleDetail.body.membership.registration_date,
+          totalPayablePaise: singleDetail.body.membership.total_payable_paise,
+          totalPaidPaise: singleDetail.body.membership.total_paid_paise,
+          remainingPaise: singleDetail.body.membership.remaining_paise,
+          withdrawalMonth: singleDetail.body.membership.withdrawal_month ?? undefined,
+          payoutStatus: singleDetail.body.membership.payout_status,
+          isShared: Boolean(singleDetail.body.membership.is_shared),
+          payoutAllocations: singleDetail.body.payoutAllocations ?? [],
+          shareHistory: singleDetail.body.shareHistory ?? [],
+        },
+        dues: singleDetail.body.dues,
+        onReload: async () => {},
+      }),
+    );
+    expect(singleHtml).toContain('Anitha A8 Primary');
+    expect(singleHtml).toContain('A8');
+
+    // 2. Exact A8 Shared Membership repro: 50/50 split, withdrawalMonth=null, 0 payments, no payout yet
+    const sharedMem = await req<{ membership: { id: number } }>('/api/fixed-chit/memberships', {
+      method: 'POST',
+      body: JSON.stringify({
+        customerId: c1.body.customer.id,
+        isShared: true,
+        secondaryCustomerId: c2.body.customer.id,
+        primarySharePct: 50,
+        groupId: gA8.body.group.id,
+        withdrawalMonth: null,
+        registrationDate: '2026-01-03',
+      }),
+    });
+    expect(sharedMem.status).toBe(201);
+
+    const unpaidDetail = await req<{ membership: Record<string, any>; dues: any[]; payout: any; payoutAllocations: any[]; shareHistory: any[] }>(
+      `/api/fixed-chit/memberships/${sharedMem.body.membership.id}`,
+    );
+    expect(unpaidDetail.status).toBe(200);
+    expect(unpaidDetail.body.payout ?? null).toBeNull();
+    expect(unpaidDetail.body.dues[0].holder_allocations).toHaveLength(2);
+    for (const due of unpaidDetail.body.dues) {
+      for (const ha of due.holder_allocations) {
+        expect(Number.isSafeInteger(ha.balance_paise)).toBe(true);
+        expect(ha.balance_paise).toBe(ha.allocated_paise - ha.amount_paid_paise);
+        expect(['PRIMARY', 'SECONDARY']).toContain(ha.holder_role);
+      }
+    }
+
+    const buildInfo = (detail: typeof unpaidDetail.body) => ({
+      chitCategory: 'FIXED' as const,
+      membershipId: detail.membership.id,
+      customerId: detail.membership.customer_id,
+      customerName: detail.membership.customer_name,
+      slotHolderName: detail.membership.slot_holder_name ?? null,
+      customerCode: detail.membership.customer_code,
+      customerMobile: detail.membership.customer_mobile || '',
+      memberNumber: detail.membership.membership_code,
+      groupName: detail.membership.group_name,
+      groupCode: detail.membership.group_code,
+      chitValuePaise: detail.membership.chit_value_paise,
+      registrationDate: detail.membership.registration_date,
+      totalPayablePaise: detail.membership.total_payable_paise,
+      totalPaidPaise: detail.membership.total_paid_paise,
+      remainingPaise: detail.membership.remaining_paise,
+      withdrawalMonth: detail.membership.withdrawal_month ?? undefined,
+      payoutStatus: detail.membership.payout_status,
+      payoutCode: detail.payout?.payout_code ?? null,
+      payoutDate: detail.payout?.payout_date ?? null,
+      isShared: Boolean(detail.membership.is_shared),
+      primarySharePct: detail.membership.primary_share_pct ?? null,
+      secondarySharePct: detail.membership.secondary_share_pct ?? null,
+      secondaryCustomerId: detail.membership.secondary_customer_id ?? null,
+      secondaryCustomerName: detail.membership.secondary_customer_name ?? null,
+      secondaryCustomerCode: detail.membership.secondary_customer_code ?? null,
+      secondaryCustomerMobile: detail.membership.secondary_customer_mobile ?? null,
+      secondarySlotHolderName: detail.membership.secondary_slot_holder_name ?? null,
+      shareHistory: detail.shareHistory ?? [],
+      payoutAllocations: detail.payoutAllocations ?? [],
+    });
+
+    const unpaidHtml = renderToStaticMarkup(
+      React.createElement(MemberInstallmentManager, {
+        info: buildInfo(unpaidDetail.body),
+        dues: unpaidDetail.body.dues,
+        onReload: async () => {},
+      }),
+    );
+    expect(unpaidHtml).toContain('Shared Membership Details');
+    expect(unpaidHtml).toContain('Anitha A8 Primary');
+    expect(unpaidHtml).toContain('Kavitha A8 Secondary');
+    expect(unpaidHtml).toContain('50%');
+    expect(unpaidHtml).toContain('2,500');
+
+    // Defensive check: even if a legacy payload omits balance_paise on holder_allocations, render must not crash
+    const legacyDuesWithMissingBalance = unpaidDetail.body.dues.map((d) => ({
+      ...d,
+      holder_allocations: d.holder_allocations.map((ha: Record<string, any>) => {
+        const copy = { ...ha };
+        delete copy.balance_paise;
+        return copy;
+      }),
+    }));
+    expect(() =>
+      renderToStaticMarkup(
+        React.createElement(MemberInstallmentManager, {
+          info: buildInfo(unpaidDetail.body),
+          dues: legacyDuesWithMissingBalance,
+          onReload: async () => {},
+        }),
+      ),
+    ).not.toThrow();
+
+    // 3. Partial payment state + receipt metadata
+    const due1 = unpaidDetail.body.dues[0];
+    const h1Alloc = due1.holder_allocations[0];
+    const partialPay = await req<{ receipt: { id: number; receipt_number: string } }>('/api/payments', {
+      method: 'POST',
+      body: JSON.stringify({
+        chitCategory: 'FIXED',
+        dueId: due1.id,
+        amountPaise: 100_000, // ₹1,000 of ₹2,500
+        paymentDate: '2026-01-15',
+        paymentMethod: 'UPI',
+        sharedDueAllocationId: h1Alloc.id,
+        payerCustomerId: c1.body.customer.id,
+      }),
+    });
+    expect(partialPay.status).toBe(201);
+
+    const partialDetail = await req<{ membership: Record<string, any>; dues: any[]; payout: any; payoutAllocations: any[]; shareHistory: any[] }>(
+      `/api/fixed-chit/memberships/${sharedMem.body.membership.id}`,
+    );
+    expect(partialDetail.body.dues[0].holder_allocations[0].balance_paise).toBe(150_000);
+    const partialHtml = renderToStaticMarkup(
+      React.createElement(MemberInstallmentManager, {
+        info: buildInfo(partialDetail.body),
+        dues: partialDetail.body.dues,
+        onReload: async () => {},
+      }),
+    );
+    expect(partialHtml).toContain('1,500');
+    expect(partialHtml).toContain(partialPay.body.receipt.receipt_number);
+
+    // 4. Full payment on Month 1 + assign withdrawal Month 2 + disburse payout -> payoutAllocations render
+    const h2Alloc = partialDetail.body.dues[0].holder_allocations[1];
+    expect(
+      (
+        await req('/api/payments', {
+          method: 'POST',
+          body: JSON.stringify({
+            chitCategory: 'FIXED',
+            dueId: due1.id,
+            amountPaise: 150_000,
+            paymentDate: '2026-01-16',
+            paymentMethod: 'CASH',
+            sharedDueAllocationId: h1Alloc.id,
+            payerCustomerId: c1.body.customer.id,
+          }),
+        })
+      ).status,
+    ).toBe(201);
+    expect(
+      (
+        await req('/api/payments', {
+          method: 'POST',
+          body: JSON.stringify({
+            chitCategory: 'FIXED',
+            dueId: due1.id,
+            amountPaise: h2Alloc.allocated_paise,
+            paymentDate: '2026-01-16',
+            paymentMethod: 'CASH',
+            sharedDueAllocationId: h2Alloc.id,
+            payerCustomerId: c2.body.customer.id,
+          }),
+        })
+      ).status,
+    ).toBe(201);
+
+    const setMonth2 = await req(`/api/fixed-chit/memberships/${sharedMem.body.membership.id}/withdrawal-month`, {
+      method: 'PATCH',
+      body: JSON.stringify({ withdrawalMonth: 2 }),
+    });
+    expect(setMonth2.status).toBe(200);
+
+    const payoutRes = await req(`/api/fixed-chit/memberships/${sharedMem.body.membership.id}/payout`, {
+      method: 'POST',
+      body: JSON.stringify({
+        payoutDate: '2026-02-16',
+        paymentMethod: 'BANK_TRANSFER',
+        transactionRef: 'A8-PAYOUT-TEST',
+      }),
+    });
+    expect(payoutRes.status).toBe(201);
+
+    const paidDetail = await req<{ membership: Record<string, any>; dues: any[]; payout: any; payoutAllocations: any[]; shareHistory: any[] }>(
+      `/api/fixed-chit/memberships/${sharedMem.body.membership.id}`,
+    );
+    expect(paidDetail.body.payoutAllocations).toHaveLength(2);
+    const paidHtml = renderToStaticMarkup(
+      React.createElement(MemberInstallmentManager, {
+        info: buildInfo(paidDetail.body),
+        dues: paidDetail.body.dues,
+        onReload: async () => {},
+      }),
+    );
+    expect(paidHtml).toContain('Payout Entitlement Split');
+    expect(paidHtml).toContain('48,000');
+  });
 });

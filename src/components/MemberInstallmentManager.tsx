@@ -143,6 +143,17 @@ export interface MemberInstallmentHeaderInfo {
   payoutAllocations?: SharedPayoutAllocation[];
 }
 
+function getAllocationBalancePaise(alloc: SharedHolderAllocation, dueBalancePaise?: number): number {
+  const computed =
+    typeof alloc.balance_paise === 'number' && Number.isSafeInteger(alloc.balance_paise)
+      ? Math.max(0, alloc.balance_paise)
+      : Math.max(0, Number(alloc.allocated_paise) - Number(alloc.amount_paid_paise));
+  if (typeof dueBalancePaise === 'number' && Number.isSafeInteger(dueBalancePaise)) {
+    return Math.min(Math.max(0, dueBalancePaise), computed);
+  }
+  return computed;
+}
+
 function getEffectiveInstallmentStatus(
   due: InstallmentDueItem,
   today: string,
@@ -302,10 +313,15 @@ export function MemberInstallmentManager({
     if (due.balance_paise <= 0 || due.status === 'PAID') return;
     setConfirmDue(due);
     const allocs = due.holder_allocations ?? [];
-    const firstCollectible = allocs.find((a) => a.balance_paise > 0) ?? allocs[0] ?? null;
+    const firstCollectible =
+      allocs.find((a) => getAllocationBalancePaise(a, due.balance_paise) > 0) ?? allocs[0] ?? null;
     setSelectedAllocationId(firstCollectible ? firstCollectible.id : null);
     setPayAmountRupees(
-      String((firstCollectible ? firstCollectible.balance_paise : due.balance_paise) / 100),
+      String(
+        (firstCollectible
+          ? getAllocationBalancePaise(firstCollectible, due.balance_paise)
+          : due.balance_paise) / 100,
+      ),
     );
     setPayMethod('UPI');
     setPayDate(today);
@@ -957,7 +973,7 @@ export function MemberInstallmentManager({
                         {due.holder_allocations && due.holder_allocations.length > 0 && (
                           <div className="mt-1 space-y-0.5 text-[10px] font-normal text-[#475569]">
                             {due.holder_allocations.map((ha) => (
-                              <div key={ha.id}>{formatINR(ha.balance_paise)}</div>
+                              <div key={ha.id}>{formatINR(getAllocationBalancePaise(ha, due.balance_paise))}</div>
                             ))}
                           </div>
                         )}
@@ -1122,7 +1138,9 @@ export function MemberInstallmentManager({
         {confirmDue && (() => {
           const allocs = confirmDue.holder_allocations ?? [];
           const activeAlloc = allocs.find((a) => a.id === selectedAllocationId) ?? null;
-          const maxCollectiblePaise = activeAlloc ? activeAlloc.balance_paise : confirmDue.balance_paise;
+          const maxCollectiblePaise = activeAlloc
+            ? getAllocationBalancePaise(activeAlloc, confirmDue.balance_paise)
+            : confirmDue.balance_paise;
           return (
           <form onSubmit={handleConfirmPayment} className="space-y-3.5">
             {payError && <ErrorBanner message={payError} />}
@@ -1168,7 +1186,9 @@ export function MemberInstallmentManager({
                         checked={a.id === selectedAllocationId}
                         onChange={() => {
                           setSelectedAllocationId(a.id);
-                          setPayAmountRupees(String(a.balance_paise / 100));
+                          setPayAmountRupees(
+                            String(getAllocationBalancePaise(a, confirmDue.balance_paise) / 100),
+                          );
                         }}
                       />
                       <span>
@@ -1176,7 +1196,8 @@ export function MemberInstallmentManager({
                       </span>
                     </span>
                     <span className="tabular-nums text-[11px]">
-                      {tr('Bal')}: <strong>{formatINR(a.balance_paise)}</strong>
+                      {tr('Bal')}:{' '}
+                      <strong>{formatINR(getAllocationBalancePaise(a, confirmDue.balance_paise))}</strong>
                     </span>
                   </label>
                 ))}

@@ -230,6 +230,7 @@ export function FixedSeriesGroupList({
   groups,
   canManage,
   selectedPlanFilter,
+  onSelectPlanFilter,
   onOpenMembers,
   onCreateGroup,
   onExpandGroup,
@@ -237,28 +238,62 @@ export function FixedSeriesGroupList({
   series: FixedSeriesSummaryRow;
   groups: FixedGroupSummaryRow[];
   canManage: boolean;
-  selectedPlanFilter?: 'E20' | 'E25';
+  selectedPlanFilter?: 'ALL' | 'E20' | 'E25';
+  onSelectPlanFilter?: (plan: 'ALL' | 'E20' | 'E25') => void;
   onOpenMembers: (groupId: number, startDate?: string) => void;
   onCreateGroup: () => void;
   onExpandGroup?: (group: FixedGroupSummaryRow) => void;
 }) {
   const isSeriesE = series.series_code === 'E';
-  const tableRows = sortFixedGroupsNaturally(
-    groups.filter((group) => {
-      if (group.series_code !== series.series_code) return false;
-      if (isSeriesE && selectedPlanFilter) {
-        return (group.plan_code || 'E20') === selectedPlanFilter;
-      }
-      return true;
-    }),
+  const allSeriesRows = sortFixedGroupsNaturally(
+    groups.filter((group) => group.series_code === series.series_code),
   );
+  const activeFilter = isSeriesE ? (selectedPlanFilter ?? 'ALL') : 'ALL';
+  const tableRows = isSeriesE && activeFilter !== 'ALL'
+    ? allSeriesRows.filter((group) => (group.plan_code || 'E20') === activeFilter)
+    : allSeriesRows;
 
-  const listTitle = isSeriesE && selectedPlanFilter
-    ? `${tr("Series")} E (${selectedPlanFilter === 'E20' ? 'E-20' : 'E-25'}) · ${tr("Fixed Chit Groups")}`
+  const listTitle = isSeriesE
+    ? activeFilter === 'ALL'
+      ? `${tr("Series")} E · ${tr("All E-Series Groups")}`
+      : `${tr("Series")} E (${activeFilter === 'E20' ? 'E-20' : 'E-25'}) · ${tr("Fixed Chit Groups")}`
     : `${tr("Series")} ${series.series_code} · ${tr("Fixed Chit Groups")}`;
 
+  const e20Count = allSeriesRows.filter((g) => (g.plan_code || 'E20') === 'E20').length;
+  const e25Count = allSeriesRows.filter((g) => g.plan_code === 'E25').length;
+
   return (
-    <Card title={listTitle} noPadding>
+    <Card
+      title={listTitle}
+      action={
+        isSeriesE && onSelectPlanFilter ? (
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={tr("Filter E-Series Groups by Plan")}>
+            <Button
+              size="sm"
+              variant={activeFilter === 'ALL' ? 'primary' : 'secondary'}
+              onClick={() => onSelectPlanFilter('ALL')}
+            >
+              {tr("All E-Series Groups")} ({allSeriesRows.length})
+            </Button>
+            <Button
+              size="sm"
+              variant={activeFilter === 'E20' ? 'primary' : 'secondary'}
+              onClick={() => onSelectPlanFilter('E20')}
+            >
+              E-20 ({e20Count})
+            </Button>
+            <Button
+              size="sm"
+              variant={activeFilter === 'E25' ? 'primary' : 'secondary'}
+              onClick={() => onSelectPlanFilter('E25')}
+            >
+              E-25 ({e25Count})
+            </Button>
+          </div>
+        ) : undefined
+      }
+      noPadding
+    >
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm whitespace-nowrap">
           <thead className="bg-slate-50 text-xs text-slate-600">
@@ -280,12 +315,23 @@ export function FixedSeriesGroupList({
             {!tableRows.length && (
               <tr>
                 <td colSpan={isSeriesE ? 7 : 6} className="p-8 text-center text-slate-600">
-                  <div>{tr('No groups created in this series yet.')}</div>
+                  <div>
+                    {isSeriesE && activeFilter !== 'ALL'
+                      ? `${tr('No')} ${activeFilter === 'E20' ? 'E-20' : 'E-25'} ${tr('groups created yet.')}`
+                      : tr('No groups created in this series yet.')}
+                  </div>
                   {canManage && (
-                    <div className="mt-3">
+                    <div className="mt-3 flex flex-wrap justify-center gap-2">
+                      {isSeriesE && activeFilter !== 'ALL' && onSelectPlanFilter && (
+                        <Button size="sm" variant="secondary" onClick={() => onSelectPlanFilter('ALL')}>
+                          {tr("All E-Series Groups")}
+                        </Button>
+                      )}
                       <Button size="sm" variant="secondary" icon={<Plus className="w-3.5 h-3.5" />} onClick={onCreateGroup}>
-                        {isSeriesE && selectedPlanFilter
-                          ? `${tr("New")} ${selectedPlanFilter === 'E20' ? 'E-20' : 'E-25'} ${tr("Group")}`
+                        {isSeriesE
+                          ? activeFilter === 'ALL'
+                            ? tr("New E-Series Group")
+                            : `${tr("New")} ${activeFilter === 'E20' ? 'E-20' : 'E-25'} ${tr("Group")}`
                           : tr("New Fixed Group")}
                       </Button>
                     </div>
@@ -393,8 +439,9 @@ export function FixedChitPage({
   const [memberStatusFilter, setMemberStatusFilter] = useState<PaymentFilter>('ALL');
   const [seriesList, setSeriesList] = useState<FixedSeriesRow[]>([]);
   const [eSeriesPlans, setESeriesPlans] = useState<FixedEPlanDefinition[]>([FIXED_E_PLANS.E20, FIXED_E_PLANS.E25]);
-  const [selectedEPlan, setSelectedEPlan] = useState<'E20' | 'E25'>('E20');
-  const [showEPlanSchedule, setShowEPlanSchedule] = useState(false);
+  const [selectedEPlan, setSelectedEPlan] = useState<'ALL' | 'E20' | 'E25'>('ALL');
+  const [schedulePreviewPlan, setSchedulePreviewPlan] = useState<'E20' | 'E25' | null>(null);
+  const [chooseEPlanModalOpen, setChooseEPlanModalOpen] = useState(false);
   const [groups, setGroups] = useState<FixedGroupRow[]>([]);
   const [memberships, setMemberships] = useState<FixedMembershipRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -442,7 +489,7 @@ export function FixedChitPage({
   const [groupModalOpen, setGroupModalOpen] = useState(false);
   const [groupForm, setGroupForm] = useState<{
     seriesCode: FixedSeriesCode;
-    planCode: FixedPlanCode;
+    planCode: FixedPlanCode | '';
     groupNumber: number;
     startDate: string;
     enforceUniqueWithdrawalMonth: boolean;
@@ -614,6 +661,8 @@ export function FixedChitPage({
     setMemberDetail(null);
     setMemberSearch('');
     setMemberStatusFilter('ALL');
+    setSelectedEPlan('ALL');
+    setSchedulePreviewPlan(null);
   }, [activeSeriesParam, resolvedSeriesCode]);
 
   const syncExtensionRowsForTarget = (
@@ -656,7 +705,11 @@ export function FixedChitPage({
       return;
     }
     const isSeriesE = groupForm.seriesCode === 'E';
-    const planCode: FixedPlanCode = isSeriesE ? (groupForm.planCode === 'E25' ? 'E25' : 'E20') : 'STANDARD_20';
+    if (isSeriesE && groupForm.planCode !== 'E20' && groupForm.planCode !== 'E25') {
+      setGroupError(tr('Please select an E-Series plan (E-20 or E-25).'));
+      return;
+    }
+    const planCode: FixedPlanCode = isSeriesE ? (groupForm.planCode as 'E20' | 'E25') : 'STANDARD_20';
     const minDuration = getMinimumPlanDuration(planCode);
     const minCapacity = getMinimumPlanCapacity(planCode);
     const durationMonths = isSeriesE ? Number(groupForm.durationMonths) : 20;
@@ -719,9 +772,6 @@ export function FixedChitPage({
             }
           : {}),
       })).group;
-      if (isSeriesE && (planCode === 'E20' || planCode === 'E25')) {
-        setSelectedEPlan(planCode);
-      }
       setGroupModalOpen(false);
       pendingGroupOpenRef.current = { seriesCode: groupForm.seriesCode, groupId: target.id };
       selectSeries(groupForm.seriesCode);
@@ -1077,8 +1127,15 @@ export function FixedChitPage({
   }
 
   function openGroupForm(seriesCode: FixedSeriesCode, planOverride?: 'E20' | 'E25') {
+    if (seriesCode === 'E' && !planOverride && selectedEPlan === 'ALL') {
+      setChooseEPlanModalOpen(true);
+      return;
+    }
     const name = unusedGroupName(seriesCode, names);
-    const planCode: FixedPlanCode = seriesCode === 'E' ? (planOverride ?? selectedEPlan) : 'STANDARD_20';
+    const planCode: FixedPlanCode =
+      seriesCode === 'E'
+        ? (planOverride ?? (selectedEPlan !== 'ALL' ? selectedEPlan : 'E20'))
+        : 'STANDARD_20';
     const minDuration = getMinimumPlanDuration(planCode);
     const minCapacity = getMinimumPlanCapacity(planCode);
     setGroupForm({
@@ -1521,11 +1578,13 @@ export function FixedChitPage({
                     icon={<Plus className="w-3.5 h-3.5" />}
                     onClick={() => openGroupForm(
                       activeSeriesObj.series_code,
-                      activeSeriesObj.series_code === 'E' ? selectedEPlan : undefined,
+                      activeSeriesObj.series_code === 'E' && selectedEPlan !== 'ALL' ? selectedEPlan : undefined,
                     )}
                   >
                     {activeSeriesObj.series_code === 'E'
-                      ? `${tr("New")} ${selectedEPlan === 'E20' ? 'E-20' : 'E-25'} ${tr("Group")}`
+                      ? selectedEPlan === 'ALL'
+                        ? tr("New E-Series Group")
+                        : `${tr("New")} ${selectedEPlan === 'E20' ? 'E-20' : 'E-25'} ${tr("Group")}`
                       : tr("New Fixed Group")}
                   </Button>
                 </div>
@@ -1540,13 +1599,20 @@ export function FixedChitPage({
                   </h2>
                   <p className="text-xs text-[#64748B] mt-0.5">
                     {activeSeriesObj.series_code === 'E'
-                      ? tr("Expandable ₹5 Lakh Fixed Chit · Select E-20 or E-25 Plan")
+                      ? tr("Expandable ₹5 Lakh Fixed Chit · Click E-20 or E-25 to filter by plan")
                       : `${activeSeriesObj.name} · ${activeSeriesObj.duration_months} ${tr("Months")}`}
                   </p>
                 </div>
-                <Badge tone="navy">
-                  {activeSeriesGroups.length} {activeSeriesGroups.length === 1 ? tr("Group") : tr("Groups")}
-                </Badge>
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeSeriesObj.series_code === 'E' && selectedEPlan !== 'ALL' && (
+                    <Button size="sm" variant="secondary" onClick={() => setSelectedEPlan('ALL')}>
+                      {tr("All E-Series Groups")}
+                    </Button>
+                  )}
+                  <Badge tone="navy">
+                    {activeSeriesGroups.length} {activeSeriesGroups.length === 1 ? tr("Group") : tr("Groups")}
+                  </Badge>
+                </div>
               </div>
               {activeSeriesObj.series_code === 'E' ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1555,16 +1621,18 @@ export function FixedChitPage({
                     const planGroupCount = activeSeriesGroups.filter(
                       (g) => (g.plan_code || 'E20') === plan.planCode,
                     ).length;
+                    const isScheduleVisible = schedulePreviewPlan === plan.planCode;
                     return (
                       <div
                         key={plan.planCode}
                         role="button"
                         tabIndex={0}
-                        onClick={() => setSelectedEPlan(plan.planCode)}
+                        aria-pressed={isSelected}
+                        onClick={() => setSelectedEPlan((prev) => (prev === plan.planCode ? 'ALL' : plan.planCode))}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            setSelectedEPlan(plan.planCode);
+                            setSelectedEPlan((prev) => (prev === plan.planCode ? 'ALL' : plan.planCode));
                           }
                         }}
                         className={`rounded-xl border-2 p-4 transition-all cursor-pointer ${
@@ -1583,13 +1651,13 @@ export function FixedChitPage({
                             </span>
                           </div>
                           <Badge tone={isSelected ? 'success' : 'neutral'}>
-                            {isSelected ? tr('Selected Plan') : `${planGroupCount} ${tr('Groups')}`}
+                            {isSelected ? tr('Selected Plan') : `${planGroupCount} ${planGroupCount === 1 ? tr('Group') : tr('Groups')}`}
                           </Badge>
                         </div>
 
                         <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2">
                           <div className="text-base font-bold text-[#14243A]">{plan.title}</div>
-                          <span className="text-xs font-semibold text-[#1D5A9A]">{planGroupCount} {tr('Groups')}</span>
+                          <span className="text-xs font-semibold text-[#1D5A9A]">{planGroupCount} {planGroupCount === 1 ? tr('Group') : tr('Groups')}</span>
                         </div>
 
                         <div className="mt-2 space-y-1 text-xs text-slate-700">
@@ -1620,12 +1688,11 @@ export function FixedChitPage({
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              setSelectedEPlan(plan.planCode);
-                              setShowEPlanSchedule((prev) => (isSelected ? !prev : true));
+                              setSchedulePreviewPlan((prev) => (prev === plan.planCode ? null : plan.planCode));
                             }}
                             className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D5A9A] hover:underline cursor-pointer"
                           >
-                            {isSelected && showEPlanSchedule ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                            {isScheduleVisible ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                             <span>
                               {plan.planCode === 'E20'
                                 ? tr('Sum Assured Schedule (M1–M20)')
@@ -1639,7 +1706,6 @@ export function FixedChitPage({
                               icon={<Plus className="w-3.5 h-3.5" />}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setSelectedEPlan(plan.planCode);
                                 openGroupForm('E', plan.planCode);
                               }}
                             >
@@ -1681,8 +1747,8 @@ export function FixedChitPage({
               )}
             </Card>
 
-            {activeSeriesObj.series_code === 'E' && showEPlanSchedule && (() => {
-              const activePlanDef = eSeriesPlans.find((p) => p.planCode === selectedEPlan) ?? FIXED_E_PLANS[selectedEPlan];
+            {activeSeriesObj.series_code === 'E' && schedulePreviewPlan && (() => {
+              const activePlanDef = eSeriesPlans.find((p) => p.planCode === schedulePreviewPlan) ?? FIXED_E_PLANS[schedulePreviewPlan];
               return (
                 <Card
                   title={`${activePlanDef.label} · ${activePlanDef.payoutLabel} ${tr('Reference Schedule')} (${tr('Months')} 1–${activePlanDef.minDurationMonths})`}
@@ -1690,7 +1756,7 @@ export function FixedChitPage({
                     ? `${tr('Lottery')}: ${activePlanDef.datesInfo.lotteryDay}th · ${tr('Collection')}: ${activePlanDef.datesInfo.collectionWindow} · ${tr('Payment')}: ${activePlanDef.datesInfo.paymentDay}th · ${tr('Month 1 reserved for Company')}`
                     : activePlanDef.scheduleRuleNote}
                   action={
-                    <Button size="sm" variant="secondary" onClick={() => setShowEPlanSchedule(false)}>
+                    <Button size="sm" variant="secondary" onClick={() => setSchedulePreviewPlan(null)}>
                       {tr('Hide Schedule')}
                     </Button>
                   }
@@ -1760,11 +1826,12 @@ export function FixedChitPage({
               groups={groups}
               canManage={hasPermission('fixed_chit.manage')}
               selectedPlanFilter={activeSeriesObj.series_code === 'E' ? selectedEPlan : undefined}
+              onSelectPlanFilter={activeSeriesObj.series_code === 'E' ? setSelectedEPlan : undefined}
               onOpenMembers={openMembers}
               onCreateGroup={() =>
                 openGroupForm(
                   activeSeriesObj.series_code,
-                  activeSeriesObj.series_code === 'E' ? selectedEPlan : undefined,
+                  activeSeriesObj.series_code === 'E' && selectedEPlan !== 'ALL' ? selectedEPlan : undefined,
                 )
               }
               onExpandGroup={activeSeriesObj.series_code === 'E' ? (g) => void openExpandModal(g) : undefined}
@@ -1911,12 +1978,67 @@ export function FixedChitPage({
         </form>
       </Modal>
 
+      {/* Choose E-Series Plan Modal (when creating from unfiltered Series E view) */}
+      <Modal
+        open={chooseEPlanModalOpen}
+        onClose={() => setChooseEPlanModalOpen(false)}
+        title={tr("Choose E-Series Plan")}
+        subtitle={tr("Select E-20 or E-25 before configuring the new Fixed Chit group")}
+        size="sm"
+      >
+        <div className="space-y-3 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              setChooseEPlanModalOpen(false);
+              openGroupForm('E', 'E20');
+            }}
+            className="w-full text-left rounded-xl border-2 border-[#E2E8F0] hover:border-[#1D5A9A] hover:bg-blue-50/40 p-3.5 transition-all cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-sm text-[#14243A]">E-20 · ₹5,00,000</span>
+              <Badge tone="navy">{tr("Min 20 Mo / 20 Members")}</Badge>
+            </div>
+            <div className="text-slate-600 mt-1">
+              ₹21,000/{tr("mo")} · {tr("Sum Assured Schedule (M1–M20)")} · {tr("Expandable with no max cap")}
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setChooseEPlanModalOpen(false);
+              openGroupForm('E', 'E25');
+            }}
+            className="w-full text-left rounded-xl border-2 border-[#E2E8F0] hover:border-[#1D5A9A] hover:bg-blue-50/40 p-3.5 transition-all cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-sm text-[#14243A]">E-25 · ₹5,00,000</span>
+              <Badge tone="warning">{tr("Min 25 Mo / 25 Members")}</Badge>
+            </div>
+            <div className="text-slate-600 mt-1">
+              ₹16,000/{tr("mo")} · {tr("Bid Amount Schedule (M1–M25)")} · {tr("Expandable with no max cap")}
+            </div>
+          </button>
+          <div className="flex justify-end pt-1">
+            <Button type="button" variant="secondary" onClick={() => setChooseEPlanModalOpen(false)}>
+              {tr("Cancel")}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
       {/* New Group Modal */}
       <Modal
         open={groupModalOpen}
         onClose={() => setGroupModalOpen(false)}
         title={tr("Create Fixed Chit Group")}
-        size={groupForm.seriesCode === 'E' && groupForm.durationMonths > getMinimumPlanDuration(groupForm.planCode) ? 'lg' : 'sm'}
+        size={
+          groupForm.seriesCode === 'E' &&
+          (groupForm.planCode === 'E20' || groupForm.planCode === 'E25') &&
+          groupForm.durationMonths > getMinimumPlanDuration(groupForm.planCode)
+            ? 'lg'
+            : 'sm'
+        }
       >
         <form onSubmit={handleCreateGroup} className="space-y-4">
           {groupError && <ErrorBanner message={groupError} />}
@@ -1925,9 +2047,10 @@ export function FixedChitPage({
             value={groupForm.seriesCode}
             onChange={e => {
               const seriesCode = e.target.value as FixedSeriesCode;
-              const nextPlan: FixedPlanCode = seriesCode === 'E' ? selectedEPlan : 'STANDARD_20';
-              const minD = getMinimumPlanDuration(nextPlan);
-              const minC = getMinimumPlanCapacity(nextPlan);
+              const nextPlan: FixedPlanCode | '' =
+                seriesCode === 'E' ? (selectedEPlan !== 'ALL' ? selectedEPlan : '') : 'STANDARD_20';
+              const minD = nextPlan ? getMinimumPlanDuration(nextPlan) : 20;
+              const minC = nextPlan ? getMinimumPlanCapacity(nextPlan) : 20;
               setGroupError(null);
               setGroupForm({
                 ...groupForm,
@@ -1950,120 +2073,134 @@ export function FixedChitPage({
               <SelectField
                 label={tr('E-Series Plan')}
                 value={groupForm.planCode}
+                required
                 onChange={(e) => {
-                  const nextPlan = (e.target.value === 'E25' ? 'E25' : 'E20') as FixedPlanCode;
-                  const minD = getMinimumPlanDuration(nextPlan);
-                  const minC = getMinimumPlanCapacity(nextPlan);
+                  const raw = e.target.value;
+                  if (raw !== 'E20' && raw !== 'E25') {
+                    setGroupForm({ ...groupForm, planCode: '', extensionRows: [] });
+                    return;
+                  }
+                  const minD = getMinimumPlanDuration(raw);
+                  const minC = getMinimumPlanCapacity(raw);
                   setGroupError(null);
                   setGroupForm({
                     ...groupForm,
-                    planCode: nextPlan,
+                    planCode: raw,
                     durationMonths: minD,
                     memberCapacity: minC,
                     extensionRows: [],
                   });
                 }}
               >
+                <option value="">{tr('Select E-20 or E-25 plan...')}</option>
                 <option value="E20">{tr('E-20 — Min 20 Months / Min 20 Members (₹21,000/mo)')}</option>
                 <option value="E25">{tr('E-25 — Min 25 Months / Min 25 Members (₹16,000/mo)')}</option>
               </SelectField>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <InputField
-                  label={`${tr('Duration (Months)')} (Min ${getMinimumPlanDuration(groupForm.planCode)})`}
-                  type="number"
-                  min={getMinimumPlanDuration(groupForm.planCode)}
-                  step="1"
-                  required
-                  value={groupForm.durationMonths || ''}
-                  onChange={(e) => {
-                    const val = Number(e.target.value);
-                    const minD = getMinimumPlanDuration(groupForm.planCode);
-                    setGroupError(null);
-                    setGroupForm((prev) => ({
-                      ...prev,
-                      durationMonths: val,
-                      extensionRows:
-                        Number.isFinite(val) && val > minD
-                          ? syncExtensionRowsForTarget(minD, val, prev.extensionRows)
-                          : [],
-                    }));
-                  }}
-                />
-                <InputField
-                  label={`${tr('Member Capacity')} (Min ${getMinimumPlanCapacity(groupForm.planCode)})`}
-                  type="number"
-                  min={getMinimumPlanCapacity(groupForm.planCode)}
-                  step="1"
-                  required
-                  value={groupForm.memberCapacity || ''}
-                  onChange={(e) => {
-                    setGroupError(null);
-                    setGroupForm({ ...groupForm, memberCapacity: Number(e.target.value) });
-                  }}
-                />
-              </div>
-              {groupForm.durationMonths > getMinimumPlanDuration(groupForm.planCode) && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2.5">
-                  <div className="text-xs font-bold text-amber-900">
-                    {tr('Explicit Extension Month Schedule')} ({tr('Months')} {getMinimumPlanDuration(groupForm.planCode) + 1}–{groupForm.durationMonths})
-                  </div>
-                  <p className="text-[11px] text-amber-800">
-                    {tr('Enter exact whole-rupee Before-Lift, After-Lift, and Payout amounts for each extended month. Extended months never auto-copy the previous final month.')}
-                  </p>
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {groupForm.extensionRows.map((row, idx) => (
-                      <div key={row.monthNumber} className="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-white rounded border border-amber-200 p-2">
-                        <div className="text-xs font-bold text-[#14243A] flex items-center">{tr('Month')} {row.monthNumber}</div>
+              {(groupForm.planCode === 'E20' || groupForm.planCode === 'E25') && (() => {
+                const chosenPlan = groupForm.planCode;
+                const minD = getMinimumPlanDuration(chosenPlan);
+                const minC = getMinimumPlanCapacity(chosenPlan);
+                return (
+                  <>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <InputField
+                        label={`${tr('Duration (Months)')} (Min ${minD})`}
+                        type="number"
+                        min={minD}
+                        step="1"
+                        required
+                        value={groupForm.durationMonths || ''}
+                        onChange={(e) => {
+                          const val = Number(e.target.value);
+                          setGroupError(null);
+                          setGroupForm((prev) => ({
+                            ...prev,
+                            durationMonths: val,
+                            extensionRows:
+                              Number.isFinite(val) && val > minD
+                                ? syncExtensionRowsForTarget(minD, val, prev.extensionRows)
+                                : [],
+                          }));
+                        }}
+                      />
+                      <InputField
+                        label={`${tr('Member Capacity')} (Min ${minC})`}
+                        type="number"
+                        min={minC}
+                        step="1"
+                        required
+                        value={groupForm.memberCapacity || ''}
+                        onChange={(e) => {
+                          setGroupError(null);
+                          setGroupForm({ ...groupForm, memberCapacity: Number(e.target.value) });
+                        }}
+                      />
+                    </div>
+                    {groupForm.durationMonths > minD && (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2.5">
+                        <div className="text-xs font-bold text-amber-900">
+                          {tr('Explicit Extension Month Schedule')} ({tr('Months')} {minD + 1}–{groupForm.durationMonths})
+                        </div>
+                        <p className="text-[11px] text-amber-800">
+                          {tr('Enter exact whole-rupee Before-Lift, After-Lift, and Payout amounts for each extended month. Extended months never auto-copy the previous final month.')}
+                        </p>
+                        <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                          {groupForm.extensionRows.map((row, idx) => (
+                            <div key={row.monthNumber} className="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-white rounded border border-amber-200 p-2">
+                              <div className="text-xs font-bold text-[#14243A] flex items-center">{tr('Month')} {row.monthNumber}</div>
+                              <InputField
+                                label={tr('Before Lift (₹)')}
+                                type="number"
+                                min="1"
+                                step="1"
+                                required
+                                value={row.beforeRupees}
+                                onChange={(e) => {
+                                  const next = [...groupForm.extensionRows];
+                                  next[idx] = { ...row, beforeRupees: e.target.value };
+                                  setGroupForm({ ...groupForm, extensionRows: next });
+                                }}
+                              />
+                              <InputField
+                                label={tr('After Lift (₹)')}
+                                type="number"
+                                min="1"
+                                step="1"
+                                required
+                                value={row.afterRupees}
+                                onChange={(e) => {
+                                  const next = [...groupForm.extensionRows];
+                                  next[idx] = { ...row, afterRupees: e.target.value };
+                                  setGroupForm({ ...groupForm, extensionRows: next });
+                                }}
+                              />
+                              <InputField
+                                label={tr('Payout (₹)')}
+                                type="number"
+                                min="1"
+                                step="1"
+                                required
+                                value={row.payoutRupees}
+                                onChange={(e) => {
+                                  const next = [...groupForm.extensionRows];
+                                  next[idx] = { ...row, payoutRupees: e.target.value };
+                                  setGroupForm({ ...groupForm, extensionRows: next });
+                                }}
+                              />
+                            </div>
+                          ))}
+                        </div>
                         <InputField
-                          label={tr('Before Lift (₹)')}
-                          type="number"
-                          min="1"
-                          step="1"
-                          required
-                          value={row.beforeRupees}
-                          onChange={(e) => {
-                            const next = [...groupForm.extensionRows];
-                            next[idx] = { ...row, beforeRupees: e.target.value };
-                            setGroupForm({ ...groupForm, extensionRows: next });
-                          }}
-                        />
-                        <InputField
-                          label={tr('After Lift (₹)')}
-                          type="number"
-                          min="1"
-                          step="1"
-                          required
-                          value={row.afterRupees}
-                          onChange={(e) => {
-                            const next = [...groupForm.extensionRows];
-                            next[idx] = { ...row, afterRupees: e.target.value };
-                            setGroupForm({ ...groupForm, extensionRows: next });
-                          }}
-                        />
-                        <InputField
-                          label={tr('Payout (₹)')}
-                          type="number"
-                          min="1"
-                          step="1"
-                          required
-                          value={row.payoutRupees}
-                          onChange={(e) => {
-                            const next = [...groupForm.extensionRows];
-                            next[idx] = { ...row, payoutRupees: e.target.value };
-                            setGroupForm({ ...groupForm, extensionRows: next });
-                          }}
+                          label={tr('Extension Note / Reason')}
+                          value={groupForm.extensionReason}
+                          onChange={(e) => setGroupForm({ ...groupForm, extensionReason: e.target.value })}
+                          placeholder={tr('Optional audit note for extended months')}
                         />
                       </div>
-                    ))}
-                  </div>
-                  <InputField
-                    label={tr('Extension Note / Reason')}
-                    value={groupForm.extensionReason}
-                    onChange={(e) => setGroupForm({ ...groupForm, extensionReason: e.target.value })}
-                    placeholder={tr('Optional audit note for extended months')}
-                  />
-                </div>
-              )}
+                    )}
+                  </>
+                );
+              })()}
             </>
           )}
           <div className="space-y-1.5">
@@ -2110,7 +2247,7 @@ export function FixedChitPage({
           />
           <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5 text-xs text-slate-600">
             {groupForm.seriesCode === 'E'
-              ? `${tr('Month 1 is reserved for the company. Months 2–')}${groupForm.durationMonths || getMinimumPlanDuration(groupForm.planCode)} ${tr('are open for customer collection and expansion anytime with no maximum limit.')}`
+              ? `${tr('Month 1 is reserved for the company. Months 2–')}${groupForm.durationMonths || (groupForm.planCode === 'E25' ? 25 : 20)} ${tr('are open for customer collection and expansion anytime with no maximum limit.')}`
               : tr('Month 1 is reserved for the company. Multiple customers can collect in any Month 2–20, and withdrawal months can be set or edited anytime.')}
           </div>
           <div className="flex flex-wrap justify-end gap-2 pt-2">

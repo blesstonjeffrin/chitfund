@@ -1329,10 +1329,16 @@ fixedChitRouter.get('/memberships/:id', requireAuth, requirePermission('fixed_ch
     'FIXED',
     rawDues.map((d) => Number(d.id)),
   );
-  const dues = rawDues.map((d) => ({
-    ...d,
-    holder_allocations: allocMap.get(Number(d.id)) ?? [],
-  }));
+  const dues = rawDues.map((d) => {
+    const dueBalancePaise = Math.max(0, Number((d as { balance_paise?: number }).balance_paise ?? 0));
+    return {
+      ...d,
+      holder_allocations: (allocMap.get(Number(d.id)) ?? []).map((a) => ({
+        ...a,
+        balance_paise: Math.min(dueBalancePaise, Math.max(0, Number(a.balance_paise))),
+      })),
+    };
+  });
 
   const payout = await pgQueryOne<{ id: number } & Record<string, unknown>>(
     'SELECT * FROM payouts WHERE fixed_customer_id = $1',

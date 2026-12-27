@@ -415,10 +415,16 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
     'BID',
     rawMonthDues.map((d) => Number(d.due_id)),
   );
-  const monthDues = rawMonthDues.map((d) => ({
-    ...d,
-    holder_allocations: monthDueAllocMap.get(Number(d.due_id)) ?? [],
-  }));
+  const monthDues = rawMonthDues.map((d) => {
+    const dueBalancePaise = Math.max(0, Number((d as { balance_paise?: number }).balance_paise ?? 0));
+    return {
+      ...d,
+      holder_allocations: (monthDueAllocMap.get(Number(d.due_id)) ?? []).map((a) => ({
+        ...a,
+        balance_paise: Math.min(dueBalancePaise, Math.max(0, Number(a.balance_paise))),
+      })),
+    };
+  });
 
   res.json({ group, members, months, monthDues });
 });
@@ -471,10 +477,16 @@ bidChitRouter.get('/members/:memberId', requireAuth, requirePermission('bid_chit
     'BID',
     rawDues.map((d) => Number(d.id)),
   );
-  const dues = rawDues.map((d) => ({
-    ...d,
-    holder_allocations: allocMap.get(Number(d.id)) ?? [],
-  }));
+  const dues = rawDues.map((d) => {
+    const dueBalancePaise = Math.max(0, Number((d as { balance_paise?: number }).balance_paise ?? 0));
+    return {
+      ...d,
+      holder_allocations: (allocMap.get(Number(d.id)) ?? []).map((a) => ({
+        ...a,
+        balance_paise: Math.min(dueBalancePaise, Math.max(0, Number(a.balance_paise))),
+      })),
+    };
+  });
 
   const payoutAllocations = await pgQuery(
     `SELECT spa.*, po.payout_code, po.payout_date, po.payment_method,

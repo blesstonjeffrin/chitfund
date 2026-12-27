@@ -1,5 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Server } from 'node:http';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { FixedSeriesGroupList } from '../src/pages/FixedChitPage';
 import {
   FIXED_E_PLANS,
   FIXED_E_PLAN_LIST,
@@ -577,5 +582,123 @@ describe('E-Series Fixed Chit PostgreSQL Integration & End-to-End Workflows', ()
     expect(a1Res.body.group.plan_code).toBe('STANDARD_20');
     expect(a1Res.body.group.duration_months).toBe(20);
     expect(a1Res.body.group.member_capacity).toBe(20);
+  });
+});
+
+describe('E-Series Default ALL Plan Selection & Explicit Filtering UI', () => {
+  it('defaults Series E to ALL (showing both E-20 & E-25 groups with neutral New E-Series Group action) and filters cleanly on E-20 / E-25', () => {
+    const fixedPageSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src', 'pages', 'FixedChitPage.tsx'),
+      'utf8',
+    );
+    expect(fixedPageSrc).toContain("useState<'ALL' | 'E20' | 'E25'>('ALL')");
+    expect(fixedPageSrc).toContain("setSelectedEPlan('ALL')");
+    expect(fixedPageSrc).toContain('Choose E-Series Plan');
+
+    const seriesE = {
+      series_code: 'E' as const,
+      name: 'Series E (₹5 Lakh Expandable)',
+      chit_value_paise: 500_000 * 100,
+      payout_paise: 500_000 * 100,
+      company_cut_paise: 0,
+      duration_months: 20,
+      multiplier_from_a: 5,
+    };
+
+    const eGroups = [
+      {
+        id: 101,
+        group_code: 'FX-E-101',
+        group_name: 'E1',
+        series_code: 'E' as const,
+        plan_code: 'E20' as const,
+        duration_months: 20,
+        member_capacity: 20,
+        series_name: 'Series E (₹5 Lakh Expandable)',
+        chit_value_paise: 500_000 * 100,
+        payout_paise: 500_000 * 100,
+        start_date: '2026-10-01',
+        enforce_unique_withdrawal_month: 0,
+        status: 'ACTIVE',
+        member_count: 2,
+        taken_months_csv: '2,3',
+      },
+      {
+        id: 102,
+        group_code: 'FX-E-102',
+        group_name: 'E2',
+        series_code: 'E' as const,
+        plan_code: 'E25' as const,
+        duration_months: 25,
+        member_capacity: 25,
+        series_name: 'Series E (₹5 Lakh Expandable)',
+        chit_value_paise: 500_000 * 100,
+        payout_paise: 500_000 * 100,
+        start_date: '2026-10-01',
+        enforce_unique_withdrawal_month: 0,
+        status: 'ACTIVE',
+        member_count: 3,
+        taken_months_csv: '4',
+      },
+    ];
+
+    const allHtml = renderToStaticMarkup(
+      React.createElement(FixedSeriesGroupList, {
+        series: seriesE,
+        groups: eGroups,
+        canManage: true,
+        selectedPlanFilter: 'ALL',
+        onSelectPlanFilter: () => {},
+        onOpenMembers: () => {},
+        onCreateGroup: () => {},
+      }),
+    );
+    expect(allHtml).toContain('All E-Series Groups');
+    expect(allHtml).toContain('All E-Series Groups (2)');
+    expect(allHtml).toContain('E-20 (1)');
+    expect(allHtml).toContain('E-25 (1)');
+    expect(allHtml).toContain('E1');
+    expect(allHtml).toContain('E2');
+
+    const e20Html = renderToStaticMarkup(
+      React.createElement(FixedSeriesGroupList, {
+        series: seriesE,
+        groups: eGroups,
+        canManage: true,
+        selectedPlanFilter: 'E20',
+        onSelectPlanFilter: () => {},
+        onOpenMembers: () => {},
+        onCreateGroup: () => {},
+      }),
+    );
+    expect(e20Html).toContain('E1');
+    expect(e20Html).not.toContain('>E2<');
+
+    const e25Html = renderToStaticMarkup(
+      React.createElement(FixedSeriesGroupList, {
+        series: seriesE,
+        groups: eGroups,
+        canManage: true,
+        selectedPlanFilter: 'E25',
+        onSelectPlanFilter: () => {},
+        onOpenMembers: () => {},
+        onCreateGroup: () => {},
+      }),
+    );
+    expect(e25Html).toContain('E2');
+    expect(e25Html).not.toContain('>E1<');
+
+    const emptyAllHtml = renderToStaticMarkup(
+      React.createElement(FixedSeriesGroupList, {
+        series: seriesE,
+        groups: [],
+        canManage: true,
+        selectedPlanFilter: 'ALL',
+        onSelectPlanFilter: () => {},
+        onOpenMembers: () => {},
+        onCreateGroup: () => {},
+      }),
+    );
+    expect(emptyAllHtml).toContain('New E-Series Group');
   });
 });

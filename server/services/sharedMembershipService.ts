@@ -27,6 +27,7 @@ export interface SharedDueAllocationRecord {
   fixed_due_id: number | null;
   member_due_id: number | null;
   holder_position: 1 | 2;
+  holder_role: 'PRIMARY' | 'SECONDARY';
   customer_id: number;
   slot_holder_name: string | null;
   customer_name: string;
@@ -35,6 +36,7 @@ export interface SharedDueAllocationRecord {
   share_pct: number;
   allocated_paise: number;
   amount_paid_paise: number;
+  balance_paise: number;
   status: string;
 }
 
@@ -185,7 +187,10 @@ export async function loadSharedAllocationsMap(
 
   const col = chitCategory === 'FIXED' ? 'fixed_due_id' : 'member_due_id';
   const rows = await pgQuery<SharedDueAllocationRecord>(
-    `SELECT sda.*, COALESCE(sda.slot_holder_name, c.full_name) AS customer_name,
+    `SELECT sda.*,
+            CASE WHEN sda.holder_position = 1 THEN 'PRIMARY' ELSE 'SECONDARY' END AS holder_role,
+            GREATEST(0, sda.allocated_paise - sda.amount_paid_paise) AS balance_paise,
+            COALESCE(sda.slot_holder_name, c.full_name) AS customer_name,
             c.customer_code, c.mobile AS customer_mobile
      FROM shared_due_allocations sda
      JOIN customers c ON c.id = sda.customer_id
@@ -198,7 +203,14 @@ export async function loadSharedAllocationsMap(
   for (const row of rows) {
     const key = Number(chitCategory === 'FIXED' ? row.fixed_due_id : row.member_due_id);
     const list = result.get(key) || [];
-    list.push(row);
+    const allocatedPaise = Number(row.allocated_paise);
+    const paidPaise = Number(row.amount_paid_paise);
+    list.push({
+      ...row,
+      allocated_paise: allocatedPaise,
+      amount_paid_paise: paidPaise,
+      balance_paise: Math.max(0, allocatedPaise - paidPaise),
+    });
     result.set(key, list);
   }
   return result;
