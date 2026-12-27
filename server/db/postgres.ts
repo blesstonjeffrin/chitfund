@@ -167,6 +167,50 @@ export function getPgSslOptions(parsed: URL): false | { rejectUnauthorized: true
   };
 }
 
+export function isPoolExhaustedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: string; message?: string };
+  const msg = String(e.message || '');
+  return (
+    e.code === '53300' ||
+    /EMAXCONNSESSION|max clients reached|remaining connection slots are reserved|too many clients already/i.test(
+      msg,
+    )
+  );
+}
+
+function isTransientConnectionAcquireError(err: unknown): boolean {
+  if (isPoolExhaustedError(err)) return true;
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: string; message?: string };
+  const msg = String(e.message || '');
+  return (
+    e.code === 'ECONNRESET' ||
+    /Connection terminated unexpectedly|timeout exceeded when trying to connect/i.test(msg)
+  );
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withTransientPoolRetry<T>(operation: () => Promise<T>): Promise<T> {
+  const delays = [120, 300, 600];
+  let attempt = 0;
+  while (true) {
+    try {
+      return await operation();
+    } catch (err) {
+      if (attempt >= delays.length || !isTransientConnectionAcquireError(err)) {
+        throw err;
+      }
+      const jitter = Math.floor(Math.random() * 60);
+      await sleepMs(delays[attempt] + jitter);
+      attempt += 1;
+    }
+  }
+}
+
 export function getPgPool(): Pool {
   const { rawUrl, parsed, mode } = resolveActiveDatabaseUrl();
   const activeKey = `${mode}:${rawUrl}`;
@@ -178,10 +222,12 @@ export function getPgPool(): Pool {
     initPromise = null;
   }
 
+  const isVercel = Boolean(process.env.VERCEL);
   cachedPool = new Pool({
     connectionString: rawUrl,
-    max: mode === 'test' ? 6 : process.env.VERCEL ? 5 : 10,
-    idleTimeoutMillis: 30_000,
+    max: mode === 'test' ? 6 : isVercel ? 2 : 10,
+    idleTimeoutMillis: isVercel ? 1_000 : 30_000,
+    allowExitOnIdle: isVercel,
     connectionTimeoutMillis: 10_000,
     statement_timeout: 30_000,
     query_timeout: 30_000,
@@ -201,9 +247,14 @@ export async function pgQuery<T extends QueryResultRow = Record<string, unknown>
   params: unknown[] = [],
   client?: PoolClient,
 ): Promise<T[]> {
-  const executor = client ?? getPgPool();
-  const result = await executor.query<T>(sql, params);
-  return result.rows;
+  if (client) {
+    const result = await client.query<T>(sql, params);
+    return result.rows;
+  }
+  return withTransientPoolRetry(async () => {
+    const result = await getPgPool().query<T>(sql, params);
+    return result.rows;
+  });
 }
 
 export async function pgQueryOne<T extends QueryResultRow = Record<string, unknown>>(
@@ -220,13 +271,18 @@ export async function pgExecute(
   params: unknown[] = [],
   client?: PoolClient,
 ): Promise<{ rowCount: number }> {
-  const executor = client ?? getPgPool();
-  const result = await executor.query(sql, params);
-  return { rowCount: result.rowCount ?? 0 };
+  if (client) {
+    const result = await client.query(sql, params);
+    return { rowCount: result.rowCount ?? 0 };
+  }
+  return withTransientPoolRetry(async () => {
+    const result = await getPgPool().query(sql, params);
+    return { rowCount: result.rowCount ?? 0 };
+  });
 }
 
 export async function runPgTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPgPool().connect();
+  const client = await withTransientPoolRetry(() => getPgPool().connect());
   try {
     await client.query('BEGIN');
     const result = await fn(client);
@@ -291,11 +347,31 @@ export async function ensurePgInitialized(): Promise<void> {
       ok: number;
       user_roles_count: number;
       settings_count: number;
+      schema_ready: boolean;
     }>(`
       SELECT
         1 AS ok,
         (SELECT COUNT(*) FROM user_roles) AS user_roles_count,
-        (SELECT COUNT(*) FROM company_settings) AS settings_count
+        (SELECT COUNT(*) FROM company_settings) AS settings_count,
+        (
+          to_regclass('public.api_rate_limits') IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'customers' AND column_name = 'indirect_customers_json'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'fixed_customers' AND column_name = 'slot_holder_name'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'bid_members' AND column_name = 'slot_holder_name'
+          )
+          AND EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = 'payouts' AND column_name = 'bid_member_id'
+          )
+        ) AS schema_ready
     `);
     if (!check || check.ok !== 1) {
       throw new Error('PostgreSQL startup health check failed.');
@@ -306,7 +382,11 @@ export async function ensurePgInitialized(): Promise<void> {
       );
     }
 
-    // Ensure schema supports optional/editable withdrawal months and multi-collector payouts safely.
+    if (check.schema_ready) {
+      return;
+    }
+
+    // Fallback for unpatched test/legacy schemas only; skipped on already-migrated production DB.
     await pgExecute(`
       DO $$
       BEGIN

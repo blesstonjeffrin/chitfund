@@ -599,6 +599,18 @@ export async function saveUploadedCustomerDocument(params: {
   return runPgTransaction(async (client) => saveUploadedCustomerDocumentInTx(params, client));
 }
 
+export function computeMissingMandatoryKycDocs(present: Iterable<string>): string[] {
+  const presentSet = present instanceof Set ? present : new Set(present);
+  const missing: string[] = [];
+  if (!presentSet.has('AADHAAR_FRONT') && !presentSet.has('AADHAAR_BACK')) {
+    missing.push('AADHAAR_FRONT');
+  }
+  if (!presentSet.has('GAS_CYLINDER_BILL')) {
+    missing.push('GAS_CYLINDER_BILL');
+  }
+  return missing;
+}
+
 export async function getMissingMandatoryKycDocs(
   customerId: number,
   client?: PoolClient,
@@ -610,15 +622,37 @@ export async function getMissingMandatoryKycDocs(
     [customerId],
     client,
   );
-  const present = new Set(rows.map((r) => r.document_type));
-  const missing: string[] = [];
-  if (!present.has('AADHAAR_FRONT') && !present.has('AADHAAR_BACK')) {
-    missing.push('AADHAAR_FRONT');
+  return computeMissingMandatoryKycDocs(rows.map((r) => r.document_type));
+}
+
+export async function getMissingMandatoryKycDocsMap(
+  customerIds: number[],
+  client?: PoolClient,
+): Promise<Map<number, string[]>> {
+  const result = new Map<number, string[]>();
+  const uniqueIds = Array.from(new Set(customerIds.filter((id) => Number.isFinite(id) && id > 0)));
+  if (uniqueIds.length === 0) return result;
+
+  const docsByCustomer = new Map<number, Set<string>>();
+  for (const id of uniqueIds) {
+    docsByCustomer.set(id, new Set<string>());
   }
-  if (!present.has('GAS_CYLINDER_BILL')) {
-    missing.push('GAS_CYLINDER_BILL');
+
+  const rows = await pgQuery<{ customer_id: number; document_type: string }>(
+    `SELECT DISTINCT customer_id, document_type
+     FROM customer_documents
+     WHERE customer_id = ANY($1::bigint[]) AND is_current = TRUE AND upload_status != 'REMOVED'`,
+    [uniqueIds],
+    client,
+  );
+
+  for (const r of rows) {
+    docsByCustomer.get(r.customer_id)?.add(r.document_type);
   }
-  return missing;
+  for (const id of uniqueIds) {
+    result.set(id, computeMissingMandatoryKycDocs(docsByCustomer.get(id) ?? []));
+  }
+  return result;
 }
 
 export async function removePendingCustomerDocument(params: {

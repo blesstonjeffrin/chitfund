@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import express from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
-import { ensurePgInitialized, pgQuery } from './db/postgres';
+import { ensurePgInitialized, isPoolExhaustedError, pgQuery } from './db/postgres';
 import { authRouter } from './routes/authRoutes';
 import { dashboardRouter } from './routes/dashboardRoutes';
 import { customerRouter } from './routes/customerRoutes';
@@ -240,8 +240,21 @@ if (!process.env.VERCEL && fs.existsSync(distPath)) {
   });
 }
 
-app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  console.error('Unhandled API Error:', err);
+app.use((err: Error, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  const pgCode = (err as { code?: string })?.code;
+  console.error('Unhandled API Error:', {
+    method: req.method,
+    path: req.path,
+    name: err?.name || 'Error',
+    code: pgCode || undefined,
+    message: err?.message || 'Unknown error',
+  });
+  if (isPoolExhaustedError(err)) {
+    res.status(503).json({
+      error: 'Database service is temporarily busy. Please try again in a moment.',
+    });
+    return;
+  }
   res.status(500).json({ error: 'Internal server error' });
 });
 

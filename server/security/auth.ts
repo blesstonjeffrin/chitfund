@@ -142,15 +142,17 @@ export function isTemporaryPasswordHash(storedHash: string): boolean {
 }
 
 export function verifyPassword(plainText: string, storedHash: string): boolean {
+  if (!plainText || !storedHash || typeof storedHash !== 'string') return false;
   const rawHash = isTemporaryPasswordHash(storedHash)
     ? storedHash.slice(TEMP_PASSWORD_PREFIX.length)
     : storedHash;
   const parts = rawHash.split(':');
   if (parts.length !== 2) return false;
   const [salt, keyHex] = parts;
+  if (!salt || !keyHex) return false;
   const expected = Buffer.from(keyHex, 'hex');
   const derived = crypto.scryptSync(plainText, salt, 64);
-  if (expected.length !== derived.length) return false;
+  if (expected.length === 0 || expected.length !== derived.length) return false;
   return crypto.timingSafeEqual(expected, derived);
 }
 

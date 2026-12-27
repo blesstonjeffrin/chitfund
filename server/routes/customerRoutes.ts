@@ -20,6 +20,7 @@ import {
 import {
   getCustomerKycSummary,
   getMissingMandatoryKycDocs,
+  getMissingMandatoryKycDocsMap,
   saveUploadedCustomerDocumentInTx,
 } from '../services/kycService';
 import { findCustomersByMobile } from '../services/customerEnrollmentService';
@@ -508,16 +509,17 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
     }
   }
 
-  const customers = (
-    await Promise.all(
-      rows.map(async (r) => ({
-        ...r,
-        indirect_customers: parseIndirectCustomers(r.indirect_customers_json),
-        associated_groups: groupMap.get(r.id) || [],
-        missing_mandatory_kyc: await getMissingMandatoryKycDocs(r.id),
-      })),
-    )
-  );
+  const missingDocsMap =
+    rows.length > 0
+      ? await getMissingMandatoryKycDocsMap(rows.map((r) => r.id))
+      : new Map<number, string[]>();
+
+  const customers = rows.map((r) => ({
+    ...r,
+    indirect_customers: parseIndirectCustomers(r.indirect_customers_json),
+    associated_groups: groupMap.get(r.id) || [],
+    missing_mandatory_kyc: missingDocsMap.get(r.id) ?? ['AADHAAR_FRONT', 'GAS_CYLINDER_BILL'],
+  }));
 
   const fixedGroups = await pgQuery(
     'SELECT id, group_code, group_name, series_code, status FROM fixed_groups ORDER BY id DESC',

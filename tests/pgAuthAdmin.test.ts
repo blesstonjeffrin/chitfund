@@ -8,8 +8,11 @@ import {
   createSessionToken,
   getSessionSecret,
   isLocalDevPreviewAllowed,
+  verifyPassword,
   verifySessionToken,
 } from '../server/security/auth';
+import { isPoolExhaustedError } from '../server/db/postgres';
+import { computeMissingMandatoryKycDocs } from '../server/services/kycService';
 import {
   apiReq,
   assertIsolatedTestDatabase,
@@ -125,6 +128,14 @@ describe('Phase 6B.2 PostgreSQL Auth, Session, RBAC & Admin Routes', () => {
       body: JSON.stringify({ identifier: 'syn_admin', password: 'WrongPassword!' }),
     });
     expect(badLogin.status).toBe(401);
+
+    // Invalid username rejected safely without 500
+    const missingLogin = await apiReq(baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier: 'does_not_exist_999', password: 'AdminPassword#123' }),
+    });
+    expect(missingLogin.status).toBe(401);
+    expect(missingLogin.body.error).toBe('Invalid credentials.');
 
     // Regular Admin login via synthetic cookie
     const adminLogin = await apiReq(baseUrl, '/api/auth/login', {
@@ -258,5 +269,25 @@ describe('Phase 6B.2 PostgreSQL Auth, Session, RBAC & Admin Routes', () => {
     expect(putSettings.status).toBe(200);
     expect(putSettings.body.settings.company_name).toBe('Alai Amman Synthetic Test Co');
     expect(typeof putSettings.body.settings.client_confirmations_json).toBe('string');
+  });
+
+  it('hardens password verification, detects Supavisor EMAXCONNSESSION pool exhaustion, and batches mandatory KYC doc checks', () => {
+    expect(verifyPassword('', 'abc:def')).toBe(false);
+    expect(verifyPassword('SomePass#123', '')).toBe(false);
+    expect(verifyPassword('SomePass#123', 'malformed_hash_without_colon')).toBe(false);
+    expect(verifyPassword('SomePass#123', 'salt_only:not_hex_zz')).toBe(false);
+
+    expect(
+      isPoolExhaustedError({
+        code: 'XX000',
+        message: '(EMAXCONNSESSION) max clients reached in session mode - max clients are limited to pool_size: 15',
+      }),
+    ).toBe(true);
+    expect(isPoolExhaustedError({ code: '53300', message: 'too many clients already' })).toBe(true);
+    expect(isPoolExhaustedError({ code: '23505', message: 'duplicate key value' })).toBe(false);
+
+    expect(computeMissingMandatoryKycDocs([])).toEqual(['AADHAAR_FRONT', 'GAS_CYLINDER_BILL']);
+    expect(computeMissingMandatoryKycDocs(['AADHAAR_FRONT'])).toEqual(['GAS_CYLINDER_BILL']);
+    expect(computeMissingMandatoryKycDocs(['AADHAAR_BACK', 'GAS_CYLINDER_BILL'])).toEqual([]);
   });
 });
