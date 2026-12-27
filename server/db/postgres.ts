@@ -211,9 +211,39 @@ async function withTransientPoolRetry<T>(operation: () => Promise<T>): Promise<T
   }
 }
 
+/**
+ * In serverless Vercel runtimes, Supabase Supavisor Session Mode (port 5432) is
+ * strictly capped at 15 total client sessions across all frozen/warm containers
+ * and throws EMAXCONNSESSION under concurrency. Upgrading `.pooler.supabase.com:5432`
+ * to Supavisor Transaction Mode (`:6543`) enables 200+ multiplexed serverless clients
+ * without altering credentials or project routing.
+ */
+export function resolvePoolConnectionUrl(parsed: URL, rawUrl: string, isServerless: boolean): {
+  connectionString: string;
+  targetUrl: URL;
+} {
+  const host = parsed.hostname.toLowerCase();
+  if (
+    isServerless &&
+    host.endsWith('.pooler.supabase.com') &&
+    (!parsed.port || parsed.port === '5432')
+  ) {
+    const upgraded = new URL(parsed.toString());
+    upgraded.port = '6543';
+    return { connectionString: upgraded.toString(), targetUrl: upgraded };
+  }
+  return { connectionString: rawUrl, targetUrl: parsed };
+}
+
 export function getPgPool(): Pool {
   const { rawUrl, parsed, mode } = resolveActiveDatabaseUrl();
-  const activeKey = `${mode}:${rawUrl}`;
+  const isVercel = Boolean(process.env.VERCEL);
+  const { connectionString, targetUrl } = resolvePoolConnectionUrl(
+    parsed,
+    rawUrl,
+    mode === 'runtime' && isVercel,
+  );
+  const activeKey = `${mode}:${connectionString}`;
   if (cachedPool && cachedPoolKey === activeKey) return cachedPool;
 
   if (cachedPool && cachedPoolKey !== activeKey) {
@@ -222,10 +252,9 @@ export function getPgPool(): Pool {
     initPromise = null;
   }
 
-  const isVercel = Boolean(process.env.VERCEL);
   cachedPool = new Pool({
-    connectionString: rawUrl,
-    max: mode === 'test' ? 6 : isVercel ? 2 : 10,
+    connectionString,
+    max: mode === 'test' ? 6 : isVercel ? 3 : 10,
     idleTimeoutMillis: isVercel ? 1_000 : 30_000,
     allowExitOnIdle: isVercel,
     connectionTimeoutMillis: 10_000,

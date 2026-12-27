@@ -11,7 +11,7 @@ import {
   verifyPassword,
   verifySessionToken,
 } from '../server/security/auth';
-import { isPoolExhaustedError } from '../server/db/postgres';
+import { isPoolExhaustedError, resolvePoolConnectionUrl } from '../server/db/postgres';
 import { computeMissingMandatoryKycDocs } from '../server/services/kycService';
 import {
   apiReq,
@@ -289,5 +289,13 @@ describe('Phase 6B.2 PostgreSQL Auth, Session, RBAC & Admin Routes', () => {
     expect(computeMissingMandatoryKycDocs([])).toEqual(['AADHAAR_FRONT', 'GAS_CYLINDER_BILL']);
     expect(computeMissingMandatoryKycDocs(['AADHAAR_FRONT'])).toEqual(['GAS_CYLINDER_BILL']);
     expect(computeMissingMandatoryKycDocs(['AADHAAR_BACK', 'GAS_CYLINDER_BILL'])).toEqual([]);
+
+    const sessionPoolUrl = new URL(
+      'postgresql://postgres.dxbthtswkzqzekgwyyqx:placeholder@aws-0-eu-west-1.pooler.supabase.com:5432/postgres',
+    );
+    const serverlessUpgraded = resolvePoolConnectionUrl(sessionPoolUrl, sessionPoolUrl.toString(), true);
+    expect(serverlessUpgraded.targetUrl.port).toBe('6543');
+    const localNonServerless = resolvePoolConnectionUrl(sessionPoolUrl, sessionPoolUrl.toString(), false);
+    expect(localNonServerless.targetUrl.port).toBe('5432');
   });
 });
