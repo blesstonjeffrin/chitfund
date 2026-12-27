@@ -5,6 +5,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/lib/api';
 import { OfflineBanner } from '../src/components/OfflineBanner';
+import {
+  PwaUpdateBanner,
+  startPwaUpdateMonitor,
+  type RegisterSwCallbacks,
+} from '../src/components/PwaUpdatePrompt';
 import { AuthPage } from '../src/pages/AuthPage';
 import { AppShell } from '../src/components/layout/AppShell';
 
@@ -159,5 +164,79 @@ describe('Phase 6 PWA Manifest, Icons, Offline Guard & Admin Login Install Place
     expect(promptSrc).toContain('onRegisteredSW');
     expect(promptSrc).toContain('registration.update()');
     expect(promptSrc).toContain('Update Now');
+  });
+
+  it('detects waiting worker, displays Update Now prompt, checks on visibility resume, and activates update on click', async () => {
+    let capturedOpts: RegisterSwCallbacks | undefined;
+    const updateSwSpy = vi.fn(async (_reload?: boolean) => {});
+    const swUpdateSpy = vi.fn(async () => {});
+    const visibilityListeners: Array<() => void> = [];
+
+    vi.stubGlobal('navigator', { onLine: true, userAgent: 'Mozilla/5.0' });
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: (_ev: string, fn: () => void) => visibilityListeners.push(fn),
+      removeEventListener: vi.fn(),
+    });
+
+    let needRefreshCount = 0;
+    let triggerFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
+
+    const cleanup = startPwaUpdateMonitor({
+      loadRegisterSw: async () => ({
+        registerSW: (opts?: RegisterSwCallbacks) => {
+          capturedOpts = opts;
+          return updateSwSpy;
+        },
+      }),
+      onNeedRefresh: () => {
+        needRefreshCount += 1;
+      },
+      onUpdateReady: (fn) => {
+        triggerFn = fn;
+      },
+      cooldownMs: 0,
+    });
+
+    // Wait microtasks for async registerSW resolution
+    await new Promise((r) => setTimeout(r, 10));
+    expect(capturedOpts?.immediate).toBe(true);
+    expect(needRefreshCount).toBe(0);
+
+    // 1. Existing active registration checks server for updates and detects resume visibility
+    const activeReg = {
+      waiting: null,
+      update: swUpdateSpy,
+    } as unknown as ServiceWorkerRegistration;
+    capturedOpts?.onRegisteredSW?.('/sw.js', activeReg);
+    expect(swUpdateSpy).toHaveBeenCalledTimes(1);
+    for (const fn of visibilityListeners) fn();
+    expect(swUpdateSpy).toHaveBeenCalledTimes(2);
+    expect(needRefreshCount).toBe(0);
+
+    // 2. When a genuine waiting worker appears -> onNeedRefresh displays Update Now banner
+    capturedOpts?.onNeedRefresh?.();
+    expect(needRefreshCount).toBe(1);
+
+    const bannerHtml = renderToStaticMarkup(
+      <PwaUpdateBanner onUpdateNow={() => void triggerFn?.(true)} />,
+    );
+    expect(bannerHtml).toContain('A newer version of Alaiamman Chit Fund is ready.');
+    expect(bannerHtml).toContain('Update Now');
+
+    // 3. Also detects an already-waiting worker on subsequent launch immediately
+    const waitingReg = {
+      waiting: {} as ServiceWorker,
+      update: vi.fn(async () => {}),
+    } as unknown as ServiceWorkerRegistration;
+    capturedOpts?.onRegisteredSW?.('/sw.js', waitingReg);
+    expect(needRefreshCount).toBe(2);
+
+    // 4. User confirmation triggers skipWaiting/reload
+    expect(triggerFn).not.toBeNull();
+    await triggerFn!(true);
+    expect(updateSwSpy).toHaveBeenCalledWith(true);
+
+    cleanup();
   });
 });
