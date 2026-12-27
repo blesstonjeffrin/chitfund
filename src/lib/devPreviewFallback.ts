@@ -1,6 +1,6 @@
 import { billingContact } from '../../shared/billing';
 import { BID_1L_STANDARD_SCHEDULE, BID_SCHEMES_DATA } from '@shared/bidChitData';
-import { FIXED_SCHEDULE_DATA, FIXED_SERIES_DATA } from '@shared/fixedChitData';
+import { FIXED_E_PLAN_LIST, FIXED_E_PLANS, FIXED_E_SERIES_META, FIXED_SCHEDULE_DATA, FIXED_SERIES_DATA } from '@shared/fixedChitData';
 import { generateFixedRegistrationPreview } from '@shared/fixedChitEngine';
 import { DEFAULT_KYC_CATEGORIES, evaluateCustomerKycStatus } from '@shared/kycEngine';
 
@@ -782,17 +782,30 @@ export function getDevPreviewFallbackResponse<T>(path: string, method = 'GET'): 
 
   if (cleanPath === '/api/fixed-chit/series') {
     return {
-      series: FIXED_SERIES_DATA.map((s) => ({
-        series_code: s.seriesCode,
-        name: s.name,
-        chit_value_paise: s.chitValuePaise,
-        payout_paise: s.payoutPaise,
-        company_cut_paise: s.companyCutPaise,
-        duration_months: s.durationMonths,
-        multiplier_from_a: s.multiplierFromA,
-      })),
+      series: [
+        ...FIXED_SERIES_DATA.map((s) => ({
+          series_code: s.seriesCode,
+          name: s.name,
+          chit_value_paise: s.chitValuePaise,
+          payout_paise: s.payoutPaise,
+          company_cut_paise: s.companyCutPaise,
+          duration_months: s.durationMonths,
+          multiplier_from_a: s.multiplierFromA,
+        })),
+        {
+          series_code: FIXED_E_SERIES_META.seriesCode,
+          name: FIXED_E_SERIES_META.name,
+          chit_value_paise: FIXED_E_SERIES_META.chitValuePaise,
+          payout_paise: FIXED_E_SERIES_META.payoutPaise,
+          company_cut_paise: FIXED_E_SERIES_META.companyCutPaise,
+          duration_months: FIXED_E_SERIES_META.durationMonths,
+          multiplier_from_a: FIXED_E_SERIES_META.multiplierFromA,
+        },
+      ],
       schedule: FIXED_SCHEDULE_DATA,
       consistency: { valid: true },
+      eSeriesMeta: FIXED_E_SERIES_META,
+      eSeriesPlans: FIXED_E_PLAN_LIST,
     } as T;
   }
 
@@ -842,9 +855,17 @@ export function getDevPreviewFallbackResponse<T>(path: string, method = 'GET'): 
   if (cleanPath === '/api/fixed-chit/preview') {
     const queryStr = path.split('?')[1] || '';
     const params = new URLSearchParams(queryStr);
-    const seriesCode = (params.get('seriesCode') || 'A') as 'A' | 'B' | 'C' | 'D';
+    const seriesCode = (params.get('seriesCode') || 'A') as 'A' | 'B' | 'C' | 'D' | 'E';
+    const planCode = params.get('planCode') === 'E25' ? 'E25' : 'E20';
     const withdrawalMonth = Number(params.get('withdrawalMonth') || 7);
-    const preview = generateFixedRegistrationPreview(seriesCode, withdrawalMonth, FIXED_SCHEDULE_DATA);
+    const preview = generateFixedRegistrationPreview(
+      seriesCode,
+      withdrawalMonth,
+      seriesCode === 'E'
+        ? FIXED_E_PLANS[planCode].initialSchedule.map((r) => ({ ...r, seriesCode: 'E' as const }))
+        : FIXED_SCHEDULE_DATA,
+      seriesCode === 'E' ? { durationMonths: FIXED_E_PLANS[planCode].minDurationMonths, planCode } : undefined,
+    );
     return { preview } as T;
   }
 

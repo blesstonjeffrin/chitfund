@@ -279,7 +279,9 @@ export function CustomerMonthlyPayments({
     setActionError(null);
     try {
       const statementPayload = await resolveStatementOverride();
-      await downloadMonthlyCustomerBillImage(details, schedule, month, statementPayload);
+      await downloadMonthlyCustomerBillImage(details, schedule, month, statementPayload, {
+        directMobileDownload: true,
+      });
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : t('Failed to generate monthly bill image.'),

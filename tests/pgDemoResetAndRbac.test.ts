@@ -442,7 +442,7 @@ describe('Phase 6B/Showcase Role-Based Admin, Developer Bulk Reset & Individual 
     expect(settings).toHaveLength(1);
 
     const series = await pgQuery<{ count: number }>('SELECT COUNT(*)::int AS count FROM fixed_series');
-    expect(series[0].count).toBe(4);
+    expect(series[0].count).toBe(5);
 
     expect(fs.existsSync(tempDemoKycFile)).toBe(false);
 

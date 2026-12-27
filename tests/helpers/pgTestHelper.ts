@@ -43,6 +43,8 @@ export async function resetSyntheticTestData(): Promise<void> {
       bid_group,
       fixed_dues,
       fixed_customers,
+      fixed_group_extension_logs,
+      fixed_group_schedule,
       fixed_groups,
       kyc_audit_logs,
       customer_documents,

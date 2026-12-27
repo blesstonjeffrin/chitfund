@@ -7,10 +7,10 @@ export interface AppLocation {
   bidSchemeParam: string | null;
 }
 
-const VALID_FIXED_SERIES = new Set<string>(['A', 'B', 'C', 'D']);
+const VALID_FIXED_SERIES = new Set<string>(['A', 'B', 'C', 'D', 'E']);
 
 /**
- * Normalizes a URL `:seriesId` segment to a canonical FixedSeriesCode (`A`-`D`),
+ * Normalizes a URL `:seriesId` segment to a canonical FixedSeriesCode (`A`-`E`),
  * returning `null` for unrecognized or malformed series identifiers.
  */
 export function normalizeFixedSeriesParam(raw: string | null | undefined): FixedSeriesCode | null {

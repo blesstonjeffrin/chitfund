@@ -144,7 +144,8 @@ export async function loadCustomerProfilePayload(id: number) {
     }
   >(
     `SELECT fc.*, fg.id as group_id, fg.group_name, fg.group_code, fg.status as group_status,
-            fg.start_date as group_start_date, fs.name as series_name, fs.chit_value_paise, fs.duration_months,
+            fg.plan_code, COALESCE(fg.duration_months, fs.duration_months) as duration_months, fg.member_capacity,
+            fg.start_date as group_start_date, fs.name as series_name, fs.chit_value_paise,
             fc.registration_date as joined_date,
             CASE WHEN fc.is_shared AND fc.secondary_customer_id = $1 THEN 2 ELSE 1 END as holder_position,
             CASE WHEN fc.is_shared AND fc.secondary_customer_id = $1 THEN fc.secondary_share_pct ELSE fc.primary_share_pct END as share_pct,

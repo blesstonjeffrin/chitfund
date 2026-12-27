@@ -1,6 +1,11 @@
 import { assertSafeIntegerPaise } from './money';
-import { FIXED_SCHEDULE_DATA, FIXED_SERIES_DATA } from './fixedChitData';
-import type { FixedScheduleRow, FixedSeries, FixedSeriesCode } from './types';
+import {
+  FIXED_E_PLANS,
+  FIXED_E_SERIES_META,
+  FIXED_SCHEDULE_DATA,
+  FIXED_SERIES_DATA,
+} from './fixedChitData';
+import type { FixedPlanCode, FixedScheduleRow, FixedSeries, FixedSeriesCode } from './types';
 
 export interface FixedMonthCalculation {
   monthNumber: number;
@@ -13,6 +18,8 @@ export interface FixedMonthCalculation {
 
 export interface FixedRegistrationPreview {
   series: FixedSeries;
+  planCode?: FixedPlanCode;
+  durationMonths: number;
   withdrawalMonth: number | null;
   payoutPaise: number;
   totalPayablePaise: number;
@@ -21,6 +28,9 @@ export interface FixedRegistrationPreview {
 }
 
 export function getFixedSeries(seriesCode: FixedSeriesCode): FixedSeries {
+  if (seriesCode === 'E') {
+    return FIXED_E_SERIES_META;
+  }
   const found = FIXED_SERIES_DATA.find((s) => s.seriesCode === seriesCode);
   if (!found) {
     throw new Error(`Unknown Fixed Chit series: ${seriesCode}`);
@@ -28,17 +38,20 @@ export function getFixedSeries(seriesCode: FixedSeriesCode): FixedSeries {
   return found;
 }
 
-export function validateWithdrawalMonth(withdrawalMonth: number | null): void {
+export function validateWithdrawalMonth(
+  withdrawalMonth: number | null,
+  maxMonths = 20,
+): void {
   if (withdrawalMonth === null) return;
-  if (!Number.isInteger(withdrawalMonth) || withdrawalMonth < 2 || withdrawalMonth > 20) {
+  if (!Number.isInteger(withdrawalMonth) || withdrawalMonth < 2 || withdrawalMonth > maxMonths) {
     throw new Error(
-      'Withdrawal month must be an integer between 2 and 20. Month 1 is reserved for the company.',
+      `Withdrawal month must be an integer between 2 and ${maxMonths}. Month 1 is reserved for the company.`,
     );
   }
 }
 
 /**
- * Core Fixed Chit calculation rule (Specification V1.1 Page 1):
+ * Core Fixed Chit calculation rule (Specification V1.1 Page 1, extended cleanly to Series E plans):
  * Monthly due = Before[series, month] if withdrawalMonth is not yet assigned or month < withdrawalMonth;
  * otherwise After[series, month].
  */
@@ -47,53 +60,84 @@ export function calculateFixedMonthlyDuePaise(
   monthNumber: number,
   withdrawalMonth: number | null,
   scheduleSource: FixedScheduleRow[] = FIXED_SCHEDULE_DATA,
-): { installmentType: 'BEFORE' | 'AFTER'; installmentPaise: number } {
-  if (!Number.isInteger(monthNumber) || monthNumber < 1 || monthNumber > 20) {
-    throw new Error(`Month number must be between 1 and 20, got ${monthNumber}`);
+  maxMonths = 20,
+): { installmentType: 'BEFORE' | 'AFTER'; installmentPaise: number; payoutAmountPaise?: number } {
+  if (!Number.isInteger(monthNumber) || monthNumber < 1 || monthNumber > maxMonths) {
+    throw new Error(`Month number must be between 1 and ${maxMonths}, got ${monthNumber}`);
   }
-  validateWithdrawalMonth(withdrawalMonth);
+  validateWithdrawalMonth(withdrawalMonth, maxMonths);
 
   const row = scheduleSource.find(
     (item) => item.seriesCode === seriesCode && item.monthNumber === monthNumber,
   );
   if (!row) {
-    throw new Error(`Missing schedule entry for Series ${seriesCode}, Month ${monthNumber}`);
+    throw new Error(
+      `Missing schedule entry for Series ${seriesCode}, Month ${monthNumber}. Configure the extension month schedule explicitly before use.`,
+    );
   }
 
   const isBefore = withdrawalMonth === null || monthNumber < withdrawalMonth;
   const installmentPaise = isBefore ? row.beforeAmountPaise : row.afterAmountPaise;
   assertSafeIntegerPaise(installmentPaise, `FixedDue(${seriesCode}, M${monthNumber})`);
+  if (row.payoutAmountPaise !== undefined) {
+    assertSafeIntegerPaise(row.payoutAmountPaise, `FixedPayout(${seriesCode}, M${monthNumber})`);
+  }
 
   return {
     installmentType: isBefore ? 'BEFORE' : 'AFTER',
     installmentPaise,
+    payoutAmountPaise: row.payoutAmountPaise,
   };
 }
 
 /**
- * Generates the complete 20-month preview and totals for a Fixed Chit customer registration.
+ * Generates the complete month-by-month preview and totals for a Fixed Chit customer registration.
  */
 export function generateFixedRegistrationPreview(
   seriesCode: FixedSeriesCode,
   withdrawalMonth: number | null = null,
   scheduleSource: FixedScheduleRow[] = FIXED_SCHEDULE_DATA,
+  options?: { durationMonths?: number; planCode?: FixedPlanCode },
 ): FixedRegistrationPreview {
-  validateWithdrawalMonth(withdrawalMonth);
-  const series = getFixedSeries(seriesCode);
+  const baseSeries = getFixedSeries(seriesCode);
+  const planCode =
+    options?.planCode ?? (seriesCode === 'E' ? 'E20' : 'STANDARD_20');
+  const minMonths =
+    planCode === 'E25'
+      ? FIXED_E_PLANS.E25.minDurationMonths
+      : planCode === 'E20'
+        ? FIXED_E_PLANS.E20.minDurationMonths
+        : baseSeries.durationMonths;
+  const durationMonths = options?.durationMonths ?? minMonths;
+
+  if (!Number.isInteger(durationMonths) || durationMonths < minMonths) {
+    throw new Error(`Duration must be at least ${minMonths} months for ${planCode}.`);
+  }
+
+  validateWithdrawalMonth(withdrawalMonth, durationMonths);
 
   const schedule: FixedMonthCalculation[] = [];
   let totalPayablePaise = 0;
+  let resolvedPayoutPaise = seriesCode === 'E' ? 0 : baseSeries.payoutPaise;
 
-  for (let month = 1; month <= series.durationMonths; month += 1) {
-    const { installmentType, installmentPaise } = calculateFixedMonthlyDuePaise(
+  for (let month = 1; month <= durationMonths; month += 1) {
+    const { installmentType, installmentPaise, payoutAmountPaise } = calculateFixedMonthlyDuePaise(
       seriesCode,
       month,
       withdrawalMonth,
       scheduleSource,
+      durationMonths,
     );
     const isWithdrawalMonth = withdrawalMonth !== null && month === withdrawalMonth;
     const isCompanyReservedMonth = month === 1;
-    const payoutInThisMonthPaise = isWithdrawalMonth ? series.payoutPaise : 0;
+    const payoutForMonth =
+      seriesCode === 'E'
+        ? payoutAmountPaise ?? 0
+        : baseSeries.payoutPaise;
+    if (isWithdrawalMonth) {
+      resolvedPayoutPaise = payoutForMonth;
+    }
+    const payoutInThisMonthPaise = isWithdrawalMonth ? payoutForMonth : 0;
 
     totalPayablePaise += installmentPaise;
     assertSafeIntegerPaise(totalPayablePaise, 'totalPayablePaise');
@@ -108,12 +152,18 @@ export function generateFixedRegistrationPreview(
     });
   }
 
-  const netPositionPaise = series.payoutPaise - totalPayablePaise;
+  const netPositionPaise = resolvedPayoutPaise - totalPayablePaise;
 
   return {
-    series,
+    series: {
+      ...baseSeries,
+      durationMonths,
+      payoutPaise: resolvedPayoutPaise > 0 ? resolvedPayoutPaise : baseSeries.payoutPaise,
+    },
+    planCode,
+    durationMonths,
     withdrawalMonth,
-    payoutPaise: series.payoutPaise,
+    payoutPaise: resolvedPayoutPaise,
     totalPayablePaise,
     netPositionPaise,
     schedule,
@@ -137,7 +187,7 @@ export function validateSeriesMultiplierConsistency(
     mapBySeriesMonth.set(`${row.seriesCode}-${row.monthNumber}`, row);
   }
 
-  const multipliers: Record<Exclude<FixedSeriesCode, 'A'>, number> = {
+  const multipliers: Record<Exclude<FixedSeriesCode, 'A' | 'E'>, number> = {
     B: 2,
     C: 5,
     D: 10,
@@ -150,7 +200,7 @@ export function validateSeriesMultiplierConsistency(
       continue;
     }
     for (const [seriesCode, mult] of Object.entries(multipliers) as Array<
-      [Exclude<FixedSeriesCode, 'A'>, number]
+      [Exclude<FixedSeriesCode, 'A' | 'E'>, number]
     >) {
       const target = mapBySeriesMonth.get(`${seriesCode}-${month}`);
       if (!target) {

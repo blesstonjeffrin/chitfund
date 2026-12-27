@@ -1,6 +1,8 @@
 import type { RoundingPolicy } from './money';
 
-export type FixedSeriesCode = 'A' | 'B' | 'C' | 'D';
+export type FixedSeriesCode = 'A' | 'B' | 'C' | 'D' | 'E';
+
+export type FixedPlanCode = 'STANDARD_20' | 'E20' | 'E25';
 
 export type UserRoleName = 'SUPER_ADMIN' | 'ADMIN' | 'developer_admin' | 'client_admin';
 
@@ -179,6 +181,8 @@ export interface FixedScheduleRow {
   monthNumber: number;
   beforeAmountPaise: number;
   afterAmountPaise: number;
+  payoutAmountPaise?: number;
+  isExtension?: boolean;
 }
 
 export interface FixedGroup {
@@ -186,6 +190,9 @@ export interface FixedGroup {
   groupCode: string;
   groupName: string;
   seriesCode: FixedSeriesCode;
+  planCode?: FixedPlanCode;
+  durationMonths?: number;
+  memberCapacity?: number;
   startDate: string;
   enforceUniqueWithdrawalMonth: boolean;
   status: 'ACTIVE' | 'COMPLETED' | 'ARCHIVED';

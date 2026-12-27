@@ -171,3 +171,150 @@ export const FIXED_SCHEDULE_DATA: FixedScheduleRow[] = [
     afterAmountPaise: afterInr * 100,
   })),
 ];
+
+export interface FixedEPlanScheduleRow {
+  monthNumber: number;
+  beforeAmountPaise: number;
+  afterAmountPaise: number;
+  payoutAmountPaise: number;
+  isExtension?: boolean;
+  notes?: string | null;
+}
+
+export interface FixedEPlanDefinition {
+  planCode: 'E20' | 'E25';
+  seriesCode: 'E';
+  label: string;
+  title: string;
+  chitValuePaise: number;
+  minDurationMonths: number;
+  minMemberCapacity: number;
+  monthlyInstallmentPaise: number;
+  payoutLabel: 'Sum Assured' | 'Bid Amount';
+  scheduleRuleNote: string;
+  datesInfo?: {
+    lotteryDay: number;
+    collectionWindow: string;
+    paymentDay: number;
+  };
+  initialSchedule: FixedEPlanScheduleRow[];
+}
+
+export const FIXED_E_SERIES_META: FixedSeries = {
+  id: 5,
+  seriesCode: 'E',
+  name: 'Series E (₹5 Lakh Expandable)',
+  chitValuePaise: 500_000 * 100,
+  payoutPaise: 500_000 * 100,
+  companyCutPaise: 0,
+  durationMonths: 20,
+  multiplierFromA: 5,
+};
+
+/**
+ * E-20 initial 20-month schedule (₹5,00,000 Chit, ₹21,000/month premium, Total initial premium ₹4,20,000).
+ * Dates: Lottery 6th | Premium collection 1st–15th | Sum-assured payment 16th.
+ */
+const E20_INITIAL_SUM_ASSURED_INR: ReadonlyArray<number> = [
+  320_000, // Month 1
+  320_000, // Month 2
+  325_000, // Month 3
+  330_000, // Month 4
+  330_000, // Month 5
+  335_000, // Month 6
+  340_000, // Month 7
+  345_000, // Month 8
+  350_000, // Month 9
+  360_000, // Month 10
+  370_000, // Month 11
+  380_000, // Month 12
+  390_000, // Month 13
+  400_000, // Month 14
+  420_000, // Month 15
+  440_000, // Month 16
+  460_000, // Month 17
+  480_000, // Month 18
+  490_000, // Month 19
+  500_000, // Month 20
+];
+
+/**
+ * E-25 initial 25-month schedule (₹5,00,000 Chit, ₹16,000/month Before & After lift).
+ */
+const E25_INITIAL_BID_AMOUNT_INR: ReadonlyArray<number> = [
+  310_000, // Month 1
+  312_000, // Month 2
+  314_000, // Month 3
+  317_000, // Month 4
+  320_000, // Month 5
+  324_000, // Month 6
+  328_000, // Month 7
+  333_000, // Month 8
+  338_000, // Month 9
+  345_000, // Month 10
+  352_000, // Month 11
+  359_000, // Month 12
+  366_000, // Month 13
+  374_000, // Month 14
+  382_000, // Month 15
+  390_000, // Month 16
+  398_000, // Month 17
+  406_000, // Month 18
+  413_000, // Month 19
+  423_000, // Month 20
+  433_000, // Month 21
+  444_000, // Month 22
+  460_000, // Month 23
+  475_000, // Month 24
+  500_000, // Month 25
+];
+
+export const FIXED_E_PLANS: Record<'E20' | 'E25', FixedEPlanDefinition> = {
+  E20: {
+    planCode: 'E20',
+    seriesCode: 'E',
+    label: 'E-20',
+    title: 'E-20 — Minimum 20 Months / 20 Members',
+    chitValuePaise: 500_000 * 100,
+    minDurationMonths: 20,
+    minMemberCapacity: 20,
+    monthlyInstallmentPaise: 21_000 * 100,
+    payoutLabel: 'Sum Assured',
+    scheduleRuleNote:
+      'Monthly premium ₹21,000 (initial 20 months = ₹4,20,000). Additional months require explicit schedule configuration.',
+    datesInfo: {
+      lotteryDay: 6,
+      collectionWindow: '1st–15th',
+      paymentDay: 16,
+    },
+    initialSchedule: E20_INITIAL_SUM_ASSURED_INR.map((sumAssuredInr, idx) => ({
+      monthNumber: idx + 1,
+      beforeAmountPaise: 21_000 * 100,
+      afterAmountPaise: 21_000 * 100,
+      payoutAmountPaise: sumAssuredInr * 100,
+      isExtension: false,
+    })),
+  },
+  E25: {
+    planCode: 'E25',
+    seriesCode: 'E',
+    label: 'E-25',
+    title: 'E-25 — Minimum 25 Months / 25 Members',
+    chitValuePaise: 500_000 * 100,
+    minDurationMonths: 25,
+    minMemberCapacity: 25,
+    monthlyInstallmentPaise: 16_000 * 100,
+    payoutLabel: 'Bid Amount',
+    scheduleRuleNote:
+      'Monthly contribution ₹16,000 before & after lift across initial 25 months. Additional months require explicit schedule configuration.',
+    initialSchedule: E25_INITIAL_BID_AMOUNT_INR.map((bidInr, idx) => ({
+      monthNumber: idx + 1,
+      beforeAmountPaise: 16_000 * 100,
+      afterAmountPaise: 16_000 * 100,
+      payoutAmountPaise: bidInr * 100,
+      isExtension: false,
+    })),
+  },
+};
+
+export const FIXED_E_PLAN_LIST: FixedEPlanDefinition[] = [FIXED_E_PLANS.E20, FIXED_E_PLANS.E25];

@@ -29,7 +29,7 @@ type Due = {
 };
 type Target = { member: Member; due: Due; allocation?: SharedHolderAllocation };
 type Props = {
-  group: { id: number; group_name: string; group_code: string; status: string };
+  group: { id: number; group_name: string; group_code: string; status: string; duration_months?: number };
   members: Member[];
   month: number;
   setMonth: (month: number) => void;
@@ -59,9 +59,9 @@ export function groupedCollections<M extends { id: number; customer_id: number }
   });
 }
 
-export function defaultCollectionMonth(start: string, today = businessNow().date) {
+export function defaultCollectionMonth(start: string, today = businessNow().date, maxMonths = 20) {
   const index = (s: string) => Number(s.slice(0, 4)) * 12 + Number(s.slice(5, 7));
-  return Math.max(1, Math.min(20, index(today) - index(start) + 1));
+  return Math.max(1, Math.min(Math.max(20, maxMonths), index(today) - index(start) + 1));
 }
 
 const dateLabel = (date: string) => formatDateDDMMYYYY(date);
@@ -174,6 +174,11 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
   }
 
   const imported = members.some(m => m.source_month_number != null);
+  const maxMonths = Math.max(
+    Number(group.duration_months || 20),
+    ...(dues?.map((d) => d.month_number) ?? []),
+    20,
+  );
   const rows = groupedCollections(members.filter(m => !m.source_month_number || m.source_month_number === month ||
     dues?.some(d => d.fixed_customer_id === m.id && d.month_number === month)), dues ?? [], month).filter(row => filter === 'ALL' || filter === row.status);
   const changeMonth = (n: number) => { setSaved(undefined); setMonth(n); };
@@ -190,13 +195,13 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
           <Button variant="secondary" aria-label={t('Previous month')} disabled={month === 1 || (imported && !members.some(m => m.source_month_number === month - 1) && !dues?.some(d => d.month_number === month - 1))} onClick={() => changeMonth(month - 1)}><ChevronLeft size={18}/></Button>
           <select id="collect-month" value={month} onChange={e => changeMonth(Number(e.target.value))}
             className="min-w-0 flex-1 sm:flex-initial min-h-10 rounded-lg border border-blue-300 text-blue-900 bg-blue-50 px-2.5 py-2 text-sm font-bold">
-            {Array.from({ length: 20 }, (_, i) => {
+            {Array.from({ length: maxMonths }, (_, i) => {
               const date = dues?.find(d => d.month_number === i + 1)?.due_date;
               if (imported && !date && !members.some(m => m.source_month_number === i + 1)) return null;
               return <option key={i} value={i + 1}>{t('Month')} {i + 1}{date && ' · ' + dateLabel(date)}</option>;
             })}
           </select>
-          <Button variant="secondary" aria-label={t('Next month')} disabled={month === 20 || (imported && !members.some(m => m.source_month_number === month + 1) && !dues?.some(d => d.month_number === month + 1))} onClick={() => changeMonth(month + 1)}><ChevronRight size={18}/></Button>
+          <Button variant="secondary" aria-label={t('Next month')} disabled={month >= maxMonths || (imported && !members.some(m => m.source_month_number === month + 1) && !dues?.some(d => d.month_number === month + 1))} onClick={() => changeMonth(month + 1)}><ChevronRight size={18}/></Button>
         </div>
       </div>
       {error && !pay && <ErrorBanner message={error} onRetry={close}/>}

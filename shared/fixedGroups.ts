@@ -1,7 +1,17 @@
-import type { FixedSeriesCode } from './types';
+import type { FixedPlanCode, FixedSeriesCode } from './types';
 
 export const FIXED_CAPACITY = 20;
 export const MIN_SUGGESTED_GROUPS = 20;
+
+export function getMinimumPlanDuration(planCode?: FixedPlanCode | null): number {
+  if (planCode === 'E25') return 25;
+  return 20;
+}
+
+export function getMinimumPlanCapacity(planCode?: FixedPlanCode | null): number {
+  if (planCode === 'E25') return 25;
+  return 20;
+}
 
 export function parseFixedGroupNumber(groupName: string, series?: FixedSeriesCode): number {
   if (series && !groupName.startsWith(series)) return 0;

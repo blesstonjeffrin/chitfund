@@ -1,5 +1,7 @@
 import {
   FIXED_CAPACITY,
+  getMinimumPlanCapacity,
+  getMinimumPlanDuration,
   sortFixedGroupsNaturally,
   unusedGroupName,
 } from '../../shared/fixedGroups';
@@ -13,12 +15,13 @@ import {
   pgQueryOne,
   runPgTransaction,
 } from '../db/postgres';
+import { FIXED_E_PLAN_LIST, FIXED_E_PLANS, FIXED_E_SERIES_META } from '../../shared/fixedChitData';
 import {
   computeMonthlyDueDate15th,
   generateFixedRegistrationPreview,
   validateSeriesMultiplierConsistency,
 } from '../../shared/fixedChitEngine';
-import type { FixedScheduleRow, FixedSeriesCode } from '../../shared/types';
+import type { FixedPlanCode, FixedScheduleRow, FixedSeriesCode } from '../../shared/types';
 import {
   getActorUserId,
   recordAuditLog,
@@ -67,11 +70,70 @@ async function loadScheduleFromDb(client?: PoolClient): Promise<FixedScheduleRow
   }));
 }
 
+async function loadGroupScheduleFromDb(
+  groupId: number,
+  seriesCode: FixedSeriesCode,
+  planCode: FixedPlanCode,
+  client?: PoolClient,
+): Promise<FixedScheduleRow[]> {
+  if (seriesCode !== 'E') {
+    return loadScheduleFromDb(client);
+  }
+  const rows = await pgQuery<{
+    id: number;
+    month_number: number;
+    before_amount_paise: number;
+    after_amount_paise: number;
+    payout_amount_paise: number;
+    is_extension: boolean;
+  }>(
+    `SELECT id, month_number, before_amount_paise, after_amount_paise, payout_amount_paise, is_extension
+     FROM fixed_group_schedule
+     WHERE fixed_group_id = $1
+     ORDER BY month_number ASC`,
+    [groupId],
+    client,
+  );
+  if (rows.length > 0) {
+    return rows.map((r) => ({
+      id: r.id,
+      seriesCode: 'E',
+      monthNumber: r.month_number,
+      beforeAmountPaise: Number(r.before_amount_paise),
+      afterAmountPaise: Number(r.after_amount_paise),
+      payoutAmountPaise: Number(r.payout_amount_paise),
+      isExtension: Boolean(r.is_extension),
+    }));
+  }
+  const plan = FIXED_E_PLANS[planCode === 'E25' ? 'E25' : 'E20'];
+  return plan.initialSchedule.map((row) => ({ ...row, seriesCode: 'E' as const }));
+}
+
+const extensionScheduleItemSchema = z.object({
+  monthNumber: z.number().int().min(21),
+  beforeAmountPaise: z.number().int().positive().refine((v) => v % 100 === 0, {
+    message: 'Before-lift amount must be in whole rupees.',
+  }),
+  afterAmountPaise: z.number().int().positive().refine((v) => v % 100 === 0, {
+    message: 'After-lift amount must be in whole rupees.',
+  }),
+  payoutAmountPaise: z.number().int().positive().refine((v) => v % 100 === 0, {
+    message: 'Payout (Sum Assured / Bid Amount) must be in whole rupees.',
+  }),
+  notes: z.string().trim().max(300).optional().nullable(),
+});
+
 fixedChitRouter.get('/series', requireAuth, requirePermission('fixed_chit.view'), async (_req, res) => {
   const series = await pgQuery('SELECT * FROM fixed_series ORDER BY multiplier_from_a ASC');
   const schedule = await loadScheduleFromDb();
   const consistency = validateSeriesMultiplierConsistency(schedule);
-  res.json({ series, schedule, consistency });
+  res.json({
+    series,
+    schedule,
+    consistency,
+    eSeriesMeta: FIXED_E_SERIES_META,
+    eSeriesPlans: FIXED_E_PLAN_LIST,
+  });
 });
 
 fixedChitRouter.get('/groups', requireAuth, requirePermission('fixed_chit.view'), async (_req, res) => {
@@ -95,18 +157,72 @@ fixedChitRouter.post(
   requirePermission('fixed_chit.manage'),
   async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
-      seriesCode: z.enum(['A', 'B', 'C', 'D']),
+      seriesCode: z.enum(['A', 'B', 'C', 'D', 'E']),
+      planCode: z.enum(['STANDARD_20', 'E20', 'E25']).optional(),
       groupNumber: z.number().int().positive().optional(),
       startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       enforceUniqueWithdrawalMonth: z.boolean().default(false),
+      durationMonths: z.number().int().min(20).optional(),
+      memberCapacity: z.number().int().min(20).optional(),
+      extensionReason: z.string().trim().max(500).optional(),
+      extensionSchedules: z.array(extensionScheduleItemSchema).optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid Fixed Chit group details', issues: parsed.error.issues });
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Fixed Chit group details', issues: parsed.error.issues });
       return;
     }
 
     const d = parsed.data;
+    const planCode: FixedPlanCode = d.seriesCode === 'E' ? (d.planCode as FixedPlanCode) : 'STANDARD_20';
+    if (d.seriesCode === 'E' && planCode !== 'E20' && planCode !== 'E25') {
+      res.status(400).json({ error: 'Series E requires selecting planCode E20 or E25.' });
+      return;
+    }
+    if (d.seriesCode !== 'E' && d.planCode && d.planCode !== 'STANDARD_20') {
+      res.status(400).json({ error: `Series ${d.seriesCode} uses STANDARD_20 plan only.` });
+      return;
+    }
+
+    const minDuration = getMinimumPlanDuration(planCode);
+    const minCapacity = getMinimumPlanCapacity(planCode);
+    const durationMonths = d.durationMonths ?? minDuration;
+    const memberCapacity = d.memberCapacity ?? minCapacity;
+
+    if (d.seriesCode !== 'E' && (durationMonths !== 20 || memberCapacity !== 20)) {
+      res.status(400).json({ error: `Series ${d.seriesCode} has a fixed 20-month duration and 20-member capacity.` });
+      return;
+    }
+    if (durationMonths < minDuration) {
+      res.status(400).json({ error: `${planCode} requires at least ${minDuration} months.` });
+      return;
+    }
+    if (memberCapacity < minCapacity) {
+      res.status(400).json({ error: `${planCode} requires a capacity of at least ${minCapacity} members.` });
+      return;
+    }
+
+    const extMap = new Map<number, z.infer<typeof extensionScheduleItemSchema>>();
+    for (const item of d.extensionSchedules ?? []) {
+      if (extMap.has(item.monthNumber)) {
+        res.status(400).json({ error: `Duplicate schedule entry for Month ${item.monthNumber}.` });
+        return;
+      }
+      extMap.set(item.monthNumber, item);
+    }
+
+    if (durationMonths > minDuration) {
+      for (let m = minDuration + 1; m <= durationMonths; m++) {
+        if (!extMap.has(m)) {
+          res.status(400).json({
+            error: `Explicit monthly installment and payout configuration is required for Month ${m}. Extended months never auto-copy the previous final month.`,
+          });
+          return;
+        }
+      }
+    }
+
+    const actorUserId = getActorUserId(req.user);
     const group = await runPgTransaction(async (client) => {
       // Lock the series row to serialize group-slot allocation cleanly within the series.
       await pgQueryOne(
@@ -129,12 +245,97 @@ fixedChitRouter.post(
       const groupCode = `FX-${d.seriesCode}-${String(createdId).padStart(3, '0')}`;
 
       const created = await pgQueryOne(
-        `INSERT INTO fixed_groups (id, group_code, group_name, series_code, start_date, enforce_unique_withdrawal_month)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         RETURNING *`,
-        [createdId, groupCode, name, d.seriesCode, d.startDate, d.enforceUniqueWithdrawalMonth],
+        `INSERT INTO fixed_groups (
+          id, group_code, group_name, series_code, plan_code, duration_months, member_capacity, start_date, enforce_unique_withdrawal_month
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        RETURNING *`,
+        [
+          createdId,
+          groupCode,
+          name,
+          d.seriesCode,
+          planCode,
+          durationMonths,
+          memberCapacity,
+          d.startDate,
+          d.enforceUniqueWithdrawalMonth,
+        ],
         client,
       );
+
+      if (d.seriesCode === 'E') {
+        const basePlan = FIXED_E_PLANS[planCode === 'E25' ? 'E25' : 'E20'];
+        for (const baseRow of basePlan.initialSchedule) {
+          await client.query(
+            `INSERT INTO fixed_group_schedule (
+              fixed_group_id, month_number, before_amount_paise, after_amount_paise, payout_amount_paise, is_extension, notes, created_by
+            ) VALUES ($1, $2, $3, $4, $5, FALSE, $6, $7)`,
+            [
+              createdId,
+              baseRow.monthNumber,
+              baseRow.beforeAmountPaise,
+              baseRow.afterAmountPaise,
+              baseRow.payoutAmountPaise ?? 0,
+              `${planCode} standard schedule`,
+              actorUserId,
+            ],
+          );
+        }
+        for (let m = minDuration + 1; m <= durationMonths; m++) {
+          const ext = extMap.get(m)!;
+          await client.query(
+            `INSERT INTO fixed_group_schedule (
+              fixed_group_id, month_number, before_amount_paise, after_amount_paise, payout_amount_paise, is_extension, notes, created_by
+            ) VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7)`,
+            [
+              createdId,
+              m,
+              ext.beforeAmountPaise,
+              ext.afterAmountPaise,
+              ext.payoutAmountPaise,
+              ext.notes ?? d.extensionReason ?? 'Initial extended month schedule',
+              actorUserId,
+            ],
+          );
+          await client.query(
+            `INSERT INTO fixed_group_extension_logs (
+              fixed_group_id, action_type, previous_duration_months, new_duration_months,
+              previous_capacity, new_capacity, month_number, before_amount_paise,
+              after_amount_paise, payout_amount_paise, reason, changed_by
+            ) VALUES ($1, 'EXTEND_MONTH', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+            [
+              createdId,
+              minDuration,
+              durationMonths,
+              minCapacity,
+              memberCapacity,
+              m,
+              ext.beforeAmountPaise,
+              ext.afterAmountPaise,
+              ext.payoutAmountPaise,
+              d.extensionReason || `Initial group creation with Month ${m}`,
+              actorUserId,
+            ],
+          );
+        }
+        if (durationMonths === minDuration && memberCapacity > minCapacity) {
+          await client.query(
+            `INSERT INTO fixed_group_extension_logs (
+              fixed_group_id, action_type, previous_duration_months, new_duration_months,
+              previous_capacity, new_capacity, reason, changed_by
+            ) VALUES ($1, 'EXTEND_CAPACITY', $2, $3, $4, $5, $6, $7)`,
+            [
+              createdId,
+              minDuration,
+              durationMonths,
+              minCapacity,
+              memberCapacity,
+              d.extensionReason || `Initial group creation with ${memberCapacity} member capacity`,
+              actorUserId,
+            ],
+          );
+        }
+      }
 
       await recordAuditLog(
         {
@@ -142,7 +343,14 @@ fixedChitRouter.post(
           action: 'FIXED_GROUP_CREATED',
           entityType: 'fixed_groups',
           entityId: createdId,
-          details: { groupCode, seriesCode: d.seriesCode, groupName: name },
+          details: {
+            groupCode,
+            seriesCode: d.seriesCode,
+            planCode,
+            durationMonths,
+            memberCapacity,
+            groupName: name,
+          },
           ipAddress: req.ip,
         },
         client,
@@ -157,6 +365,526 @@ fixedChitRouter.post(
       return;
     }
     res.status(201).json({ group });
+  },
+);
+
+fixedChitRouter.get('/groups/:id/schedule', requireAuth, requirePermission('fixed_chit.view'), async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid Fixed Chit group ID.' });
+    return;
+  }
+
+  const group = await pgQueryOne<{
+    id: number;
+    group_code: string;
+    group_name: string;
+    series_code: FixedSeriesCode;
+    plan_code: FixedPlanCode;
+    duration_months: number;
+    member_capacity: number;
+    start_date: string;
+    status: string;
+  }>(
+    `SELECT fg.*, fs.name as series_name, fs.chit_value_paise
+     FROM fixed_groups fg
+     JOIN fixed_series fs ON fs.series_code = fg.series_code
+     WHERE fg.id = $1`,
+    [id],
+  );
+
+  if (!group) {
+    res.status(404).json({ error: 'Fixed Chit group not found.' });
+    return;
+  }
+
+  if (group.series_code === 'E') {
+    const schedule = await loadGroupScheduleFromDb(group.id, 'E', group.plan_code);
+    const extensionLogs = await pgQuery(
+      `SELECT l.*, u.full_name as changed_by_name
+       FROM fixed_group_extension_logs l
+       LEFT JOIN users u ON u.id = l.changed_by
+       WHERE l.fixed_group_id = $1
+       ORDER BY l.id DESC`,
+      [id],
+    );
+    res.json({
+      group,
+      plan: FIXED_E_PLANS[group.plan_code === 'E25' ? 'E25' : 'E20'],
+      schedule,
+      extensionLogs,
+    });
+    return;
+  }
+
+  const allSchedule = await loadScheduleFromDb();
+  const schedule = allSchedule.filter((r) => r.seriesCode === group.series_code);
+  res.json({ group, plan: null, schedule, extensionLogs: [] });
+});
+
+fixedChitRouter.post(
+  '/groups/:id/extend',
+  requireAuth,
+  requirePermission('fixed_chit.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid Fixed Chit group ID.' });
+      return;
+    }
+
+    const schema = z.object({
+      newDurationMonths: z.number().int().min(20).optional(),
+      newMemberCapacity: z.number().int().min(20).optional(),
+      extensionSchedules: z.array(extensionScheduleItemSchema).optional(),
+      applyToExistingActiveMembers: z.boolean().default(false),
+      reason: z.string().trim().min(5, 'Enter an audit reason (min 5 characters) for this extension.').max(500),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid extension details.' });
+      return;
+    }
+
+    const d = parsed.data;
+    const actorUserId = getActorUserId(req.user);
+
+    const outcome = await runPgTransaction(async (client) => {
+      const group = await pgQueryOne<{
+        id: number;
+        group_code: string;
+        group_name: string;
+        series_code: FixedSeriesCode;
+        plan_code: FixedPlanCode;
+        duration_months: number;
+        member_capacity: number;
+        start_date: string;
+      }>('SELECT * FROM fixed_groups WHERE id = $1 FOR UPDATE', [id], client);
+
+      if (!group) {
+        return { errorStatus: 404, error: 'Fixed Chit group not found.' };
+      }
+      if (group.series_code !== 'E') {
+        return { errorStatus: 400, error: 'Only Series E groups (E-20 and E-25) support duration and capacity expansion.' };
+      }
+
+      const prevDuration = Number(group.duration_months);
+      const prevCapacity = Number(group.member_capacity);
+      const nextDuration = d.newDurationMonths ?? prevDuration;
+      const nextCapacity = d.newMemberCapacity ?? prevCapacity;
+
+      if (nextDuration < prevDuration) {
+        return { errorStatus: 400, error: `Duration cannot be reduced below current ${prevDuration} months.` };
+      }
+      if (nextCapacity < prevCapacity) {
+        return { errorStatus: 400, error: `Member capacity cannot be reduced below current ${prevCapacity} members.` };
+      }
+      if (nextDuration === prevDuration && nextCapacity === prevCapacity) {
+        return { errorStatus: 400, error: 'Specify a higher duration or higher member capacity to expand this group.' };
+      }
+
+      const extMap = new Map<number, z.infer<typeof extensionScheduleItemSchema>>();
+      for (const item of d.extensionSchedules ?? []) {
+        if (item.monthNumber <= prevDuration || item.monthNumber > nextDuration) {
+          return {
+            errorStatus: 400,
+            error: `Extension schedule Month ${item.monthNumber} is outside newly added months ${prevDuration + 1}..${nextDuration}.`,
+          };
+        }
+        if (extMap.has(item.monthNumber)) {
+          return { errorStatus: 400, error: `Duplicate schedule entry for Month ${item.monthNumber}.` };
+        }
+        extMap.set(item.monthNumber, item);
+      }
+
+      if (nextDuration > prevDuration) {
+        for (let m = prevDuration + 1; m <= nextDuration; m++) {
+          if (!extMap.has(m)) {
+            return {
+              errorStatus: 400,
+              error: `Explicit before/after installment and payout figures are required for added Month ${m}. Never auto-copy the previous final month.`,
+            };
+          }
+        }
+      }
+
+      const updatedGroup = await pgQueryOne(
+        `UPDATE fixed_groups
+         SET duration_months = $1,
+             member_capacity = $2,
+             updated_at = NOW()
+         WHERE id = $3
+         RETURNING *`,
+        [nextDuration, nextCapacity, id],
+        client,
+      );
+
+      for (let m = prevDuration + 1; m <= nextDuration; m++) {
+        const ext = extMap.get(m)!;
+        await client.query(
+          `INSERT INTO fixed_group_schedule (
+            fixed_group_id, month_number, before_amount_paise, after_amount_paise, payout_amount_paise, is_extension, notes, created_by
+          ) VALUES ($1, $2, $3, $4, $5, TRUE, $6, $7)`,
+          [
+            id,
+            m,
+            ext.beforeAmountPaise,
+            ext.afterAmountPaise,
+            ext.payoutAmountPaise,
+            ext.notes ?? d.reason,
+            actorUserId,
+          ],
+        );
+
+        await client.query(
+          `INSERT INTO fixed_group_extension_logs (
+            fixed_group_id, action_type, previous_duration_months, new_duration_months,
+            previous_capacity, new_capacity, month_number, before_amount_paise,
+            after_amount_paise, payout_amount_paise, reason, changed_by
+          ) VALUES ($1, 'EXTEND_MONTH', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [
+            id,
+            prevDuration,
+            nextDuration,
+            prevCapacity,
+            nextCapacity,
+            m,
+            ext.beforeAmountPaise,
+            ext.afterAmountPaise,
+            ext.payoutAmountPaise,
+            d.reason,
+            actorUserId,
+          ],
+        );
+      }
+
+      if (nextCapacity > prevCapacity) {
+        await client.query(
+          `INSERT INTO fixed_group_extension_logs (
+            fixed_group_id, action_type, previous_duration_months, new_duration_months,
+            previous_capacity, new_capacity, reason, changed_by
+          ) VALUES ($1, 'EXTEND_CAPACITY', $2, $3, $4, $5, $6, $7)`,
+          [id, prevDuration, nextDuration, prevCapacity, nextCapacity, d.reason, actorUserId],
+        );
+      }
+
+      let updatedActiveMembersCount = 0;
+      if (nextDuration > prevDuration && d.applyToExistingActiveMembers) {
+        const activeMembers = await pgQuery<{
+          id: number;
+          customer_id: number;
+          slot_holder_name: string | null;
+          secondary_customer_id: number | null;
+          secondary_slot_holder_name: string | null;
+          is_shared: boolean;
+          primary_share_pct: number;
+          withdrawal_month: number | null;
+          total_payable_paise: number;
+        }>(
+          `SELECT id, customer_id, slot_holder_name, secondary_customer_id, secondary_slot_holder_name,
+                  is_shared, primary_share_pct, withdrawal_month, total_payable_paise
+           FROM fixed_customers
+           WHERE group_id = $1 AND membership_status = 'ACTIVE'
+           FOR UPDATE`,
+          [id],
+          client,
+        );
+
+        for (const mem of activeMembers) {
+          let addedPaise = 0;
+          for (let m = prevDuration + 1; m <= nextDuration; m++) {
+            const existsDue = await pgQueryOne<{ id: number }>(
+              'SELECT id FROM fixed_dues WHERE fixed_customer_id = $1 AND month_number = $2',
+              [mem.id, m],
+              client,
+            );
+            if (existsDue) continue;
+            const ext = extMap.get(m)!;
+            const isAfter = mem.withdrawal_month !== null && m >= mem.withdrawal_month;
+            const installmentPaise = isAfter ? ext.afterAmountPaise : ext.beforeAmountPaise;
+            const installmentType = isAfter ? 'AFTER' : 'BEFORE';
+            const dueDate = computeMonthlyDueDate15th(group.start_date, m);
+            const insertedDue = await pgQueryOne<{ id: number }>(
+              `INSERT INTO fixed_dues (
+                fixed_customer_id, customer_id, series_code, month_number, due_date,
+                installment_type, installment_paise, amount_paid_paise, status, is_withdrawal_month
+              ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 'PENDING', $8)
+              RETURNING id`,
+              [
+                mem.id,
+                mem.customer_id,
+                group.series_code,
+                m,
+                dueDate,
+                installmentType,
+                installmentPaise,
+                mem.withdrawal_month === m,
+              ],
+              client,
+            );
+            if (mem.is_shared && mem.secondary_customer_id && insertedDue) {
+              await upsertSharedDueAllocationsInTx({
+                client,
+                chitCategory: 'FIXED',
+                dueId: insertedDue.id,
+                totalInstallmentPaise: installmentPaise,
+                primaryCustomerId: mem.customer_id,
+                primarySlotHolderName: mem.slot_holder_name,
+                secondaryCustomerId: mem.secondary_customer_id,
+                secondarySlotHolderName: mem.secondary_slot_holder_name,
+                primarySharePct: mem.primary_share_pct,
+                status: 'PENDING',
+              });
+            }
+            addedPaise += installmentPaise;
+          }
+          if (addedPaise > 0) {
+            await client.query(
+              `UPDATE fixed_customers SET total_payable_paise = total_payable_paise + $1, updated_at = NOW() WHERE id = $2`,
+              [addedPaise, mem.id],
+            );
+            updatedActiveMembersCount += 1;
+          }
+        }
+      }
+
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'FIXED_GROUP_EXTENDED',
+          entityType: 'fixed_groups',
+          entityId: id,
+          details: {
+            groupCode: group.group_code,
+            planCode: group.plan_code,
+            previousDurationMonths: prevDuration,
+            newDurationMonths: nextDuration,
+            previousCapacity: prevCapacity,
+            newCapacity: nextCapacity,
+            applyToExistingActiveMembers: d.applyToExistingActiveMembers,
+            updatedActiveMembersCount,
+            reason: d.reason,
+          },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+
+      const schedule = await loadGroupScheduleFromDb(id, 'E', group.plan_code, client);
+      return { group: updatedGroup, schedule, updatedActiveMembersCount };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome);
+  },
+);
+
+fixedChitRouter.patch(
+  '/groups/:id/schedule/:monthNumber',
+  requireAuth,
+  requirePermission('fixed_chit.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    const monthNumber = Number(req.params.monthNumber);
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(monthNumber) || monthNumber < 21) {
+      res.status(400).json({ error: 'Invalid group ID or extension month number.' });
+      return;
+    }
+
+    const schema = z.object({
+      beforeAmountPaise: z.number().int().positive().refine((v) => v % 100 === 0, {
+        message: 'Before-lift amount must be in whole rupees.',
+      }),
+      afterAmountPaise: z.number().int().positive().refine((v) => v % 100 === 0, {
+        message: 'After-lift amount must be in whole rupees.',
+      }),
+      payoutAmountPaise: z.number().int().positive().refine((v) => v % 100 === 0, {
+        message: 'Payout amount must be in whole rupees.',
+      }),
+      reason: z.string().trim().min(5, 'Enter an audit reason (min 5 characters).').max(500),
+      notes: z.string().trim().max(300).optional().nullable(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid extension schedule details.' });
+      return;
+    }
+
+    const d = parsed.data;
+    const actorUserId = getActorUserId(req.user);
+
+    const outcome = await runPgTransaction(async (client) => {
+      const group = await pgQueryOne<{
+        id: number;
+        series_code: FixedSeriesCode;
+        plan_code: FixedPlanCode;
+        duration_months: number;
+        member_capacity: number;
+      }>('SELECT id, series_code, plan_code, duration_months, member_capacity FROM fixed_groups WHERE id = $1 FOR UPDATE', [id], client);
+
+      if (!group) {
+        return { errorStatus: 404, error: 'Fixed Chit group not found.' };
+      }
+      if (group.series_code !== 'E') {
+        return { errorStatus: 400, error: 'Only Series E extension schedules can be edited.' };
+      }
+
+      const scheduleRow = await pgQueryOne<{ id: number; is_extension: boolean }>(
+        'SELECT id, is_extension FROM fixed_group_schedule WHERE fixed_group_id = $1 AND month_number = $2 FOR UPDATE',
+        [id, monthNumber],
+        client,
+      );
+      if (!scheduleRow) {
+        return { errorStatus: 404, error: `Schedule entry for Month ${monthNumber} not found.` };
+      }
+      if (!scheduleRow.is_extension) {
+        return { errorStatus: 400, error: 'Standard initial plan months cannot be altered; only added extension months can be edited.' };
+      }
+
+      const paidPayoutConflict = await pgQueryOne<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM fixed_customers
+         WHERE group_id = $1 AND withdrawal_month = $2 AND payout_status = 'PAID'`,
+        [id, monthNumber],
+        client,
+      );
+      if ((paidPayoutConflict?.cnt ?? 0) > 0) {
+        return {
+          errorStatus: 409,
+          error: `Cannot alter Month ${monthNumber} payout schedule because a payout for Month ${monthNumber} has already been disbursed.`,
+        };
+      }
+
+      const affectedDues = await pgQuery<{
+        id: number;
+        fixed_customer_id: number;
+        customer_id: number;
+        installment_type: string;
+        installment_paise: number;
+        amount_paid_paise: number;
+        slot_holder_name: string | null;
+        secondary_customer_id: number | null;
+        secondary_slot_holder_name: string | null;
+        is_shared: boolean;
+        primary_share_pct: number;
+      }>(
+        `SELECT fd.id, fd.fixed_customer_id, fd.customer_id, fd.installment_type, fd.installment_paise, fd.amount_paid_paise,
+                fc.slot_holder_name, fc.secondary_customer_id, fc.secondary_slot_holder_name, fc.is_shared, fc.primary_share_pct
+         FROM fixed_dues fd
+         JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
+         WHERE fc.group_id = $1 AND fd.month_number = $2
+         FOR UPDATE`,
+        [id, monthNumber],
+        client,
+      );
+
+      for (const due of affectedDues) {
+        const nextInst = due.installment_type === 'AFTER' ? d.afterAmountPaise : d.beforeAmountPaise;
+        if (due.amount_paid_paise > nextInst) {
+          return {
+            errorStatus: 409,
+            error: `Cannot reduce Month ${monthNumber} installment below ₹${(due.amount_paid_paise / 100).toLocaleString('en-IN')} already collected.`,
+          };
+        }
+      }
+
+      await client.query(
+        `UPDATE fixed_group_schedule
+         SET before_amount_paise = $1,
+             after_amount_paise = $2,
+             payout_amount_paise = $3,
+             notes = COALESCE($4, notes),
+             updated_at = NOW()
+         WHERE id = $5`,
+        [d.beforeAmountPaise, d.afterAmountPaise, d.payoutAmountPaise, d.notes ?? null, scheduleRow.id],
+      );
+
+      for (const due of affectedDues) {
+        const nextInst = due.installment_type === 'AFTER' ? d.afterAmountPaise : d.beforeAmountPaise;
+        const delta = nextInst - Number(due.installment_paise);
+        const nextStatus = due.amount_paid_paise >= nextInst ? 'PAID' : due.amount_paid_paise > 0 ? 'PARTIALLY_PAID' : 'PENDING';
+        await client.query(
+          `UPDATE fixed_dues SET installment_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+          [nextInst, nextStatus, due.id],
+        );
+        if (due.is_shared && due.secondary_customer_id && due.amount_paid_paise === 0) {
+          await upsertSharedDueAllocationsInTx({
+            client,
+            chitCategory: 'FIXED',
+            dueId: due.id,
+            totalInstallmentPaise: nextInst,
+            primaryCustomerId: due.customer_id,
+            primarySlotHolderName: due.slot_holder_name,
+            secondaryCustomerId: due.secondary_customer_id,
+            secondarySlotHolderName: due.secondary_slot_holder_name,
+            primarySharePct: due.primary_share_pct,
+            status: nextStatus,
+          });
+        }
+        if (delta !== 0) {
+          await client.query(
+            `UPDATE fixed_customers SET total_payable_paise = total_payable_paise + $1, updated_at = NOW() WHERE id = $2`,
+            [delta, due.fixed_customer_id],
+          );
+        }
+      }
+
+      await client.query(
+        `UPDATE fixed_customers
+         SET payout_amount_paise = $1, updated_at = NOW()
+         WHERE group_id = $2 AND withdrawal_month = $3 AND payout_status != 'PAID'`,
+        [d.payoutAmountPaise, id, monthNumber],
+      );
+
+      await client.query(
+        `INSERT INTO fixed_group_extension_logs (
+          fixed_group_id, action_type, previous_duration_months, new_duration_months,
+          previous_capacity, new_capacity, month_number, before_amount_paise,
+          after_amount_paise, payout_amount_paise, reason, changed_by
+        ) VALUES ($1, 'UPDATE_EXTENSION_SCHEDULE', $2, $2, $3, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          id,
+          group.duration_months,
+          group.member_capacity,
+          monthNumber,
+          d.beforeAmountPaise,
+          d.afterAmountPaise,
+          d.payoutAmountPaise,
+          d.reason,
+          actorUserId,
+        ],
+      );
+
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'FIXED_GROUP_EXTENSION_SCHEDULE_UPDATED',
+          entityType: 'fixed_group_schedule',
+          entityId: scheduleRow.id,
+          details: {
+            groupId: id,
+            monthNumber,
+            beforeAmountPaise: d.beforeAmountPaise,
+            afterAmountPaise: d.afterAmountPaise,
+            payoutAmountPaise: d.payoutAmountPaise,
+            reason: d.reason,
+          },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+
+      const schedule = await loadGroupScheduleFromDb(id, 'E', group.plan_code, client);
+      return { schedule };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome);
   },
 );
 
@@ -183,14 +911,47 @@ fixedChitRouter.get('/groups/:id/dues', requireAuth, requirePermission('fixed_ch
 
 fixedChitRouter.get('/preview', requireAuth, requirePermission('fixed_chit.view'), async (req, res) => {
   const seriesCode = String(req.query.seriesCode || 'A') as FixedSeriesCode;
+  const planCode = req.query.planCode ? (String(req.query.planCode) as FixedPlanCode) : undefined;
+  const groupId = req.query.groupId ? Number(req.query.groupId) : null;
   const rawMonth = req.query.withdrawalMonth;
   const withdrawalMonth =
     rawMonth === undefined || rawMonth === '' || rawMonth === 'null' ? null : Number(rawMonth);
   const startDate = String(req.query.startDate || businessNow().date);
 
   try {
-    const scheduleDb = await loadScheduleFromDb();
-    const preview = generateFixedRegistrationPreview(seriesCode, withdrawalMonth, scheduleDb);
+    let scheduleDb: FixedScheduleRow[];
+    let durationMonths: number | undefined;
+    let resolvedSeries = seriesCode;
+    let resolvedPlan = planCode;
+
+    if (groupId && Number.isSafeInteger(groupId) && groupId > 0) {
+      const group = await pgQueryOne<{
+        id: number;
+        series_code: FixedSeriesCode;
+        plan_code: FixedPlanCode;
+        duration_months: number;
+      }>('SELECT id, series_code, plan_code, duration_months FROM fixed_groups WHERE id = $1', [groupId]);
+      if (!group) {
+        res.status(404).json({ error: 'Fixed Chit group not found' });
+        return;
+      }
+      resolvedSeries = group.series_code;
+      resolvedPlan = group.plan_code;
+      durationMonths = Number(group.duration_months);
+      scheduleDb = await loadGroupScheduleFromDb(group.id, group.series_code, group.plan_code);
+    } else if (seriesCode === 'E') {
+      const selectedPlan = planCode === 'E25' ? 'E25' : 'E20';
+      resolvedPlan = selectedPlan;
+      durationMonths = req.query.durationMonths ? Number(req.query.durationMonths) : getMinimumPlanDuration(selectedPlan);
+      scheduleDb = FIXED_E_PLANS[selectedPlan].initialSchedule.map((r) => ({ ...r, seriesCode: 'E' as const }));
+    } else {
+      scheduleDb = await loadScheduleFromDb();
+    }
+
+    const preview = generateFixedRegistrationPreview(resolvedSeries, withdrawalMonth, scheduleDb, {
+      durationMonths,
+      planCode: resolvedPlan,
+    });
     const datedSchedule = preview.schedule.map((row) => ({
       ...row,
       dueDate: computeMonthlyDueDate15th(startDate, row.monthNumber),
@@ -227,7 +988,7 @@ fixedChitRouter.get('/memberships', requireAuth, requirePermission('fixed_chit.v
     `SELECT fc.*, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
             COALESCE(fc.secondary_slot_holder_name, c2.full_name) as secondary_customer_name,
             c2.customer_code as secondary_customer_code, c2.mobile as secondary_customer_mobile,
-            fg.group_name, fg.group_code, fs.chit_value_paise,
+            fg.group_name, fg.group_code, fg.plan_code, fg.duration_months, fg.member_capacity, fs.chit_value_paise,
             COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
             COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as remaining_paise,
             COALESCE((SELECT COUNT(*) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status = 'PAID'), 0) as paid_installments,
@@ -278,8 +1039,7 @@ fixedChitRouter.post(
       withdrawalMonth: z
         .number()
         .int()
-        .min(2, 'Month 1 is reserved for the company. Choose Month 2–20 or leave unassigned.')
-        .max(20)
+        .min(2, 'Month 1 is reserved for the company. Choose Month 2+ or leave unassigned.')
         .nullable()
         .optional(),
       registrationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -315,6 +1075,9 @@ fixedChitRouter.post(
           group_code: string;
           group_name: string;
           series_code: FixedSeriesCode;
+          plan_code: FixedPlanCode;
+          duration_months: number;
+          member_capacity: number;
           start_date: string;
           enforce_unique_withdrawal_month: boolean | number;
           status: string;
@@ -333,6 +1096,8 @@ fixedChitRouter.post(
           throw new EnrollmentValidationError('Fixed Chit group is not active.', 400);
         }
 
+        const groupCapacity = Number(group.member_capacity || FIXED_CAPACITY);
+        const groupDuration = Number(group.duration_months || 20);
         const seats = await pgQueryOne<{ used: number }>(
           `SELECT COUNT(*) AS used
            FROM fixed_customers WHERE group_id = $1 AND membership_status != 'CANCELLED'`,
@@ -341,14 +1106,20 @@ fixedChitRouter.post(
         );
         const usedSeats = seats?.used ?? 0;
 
-        if (usedSeats >= FIXED_CAPACITY) {
+        if (usedSeats >= groupCapacity) {
           throw new EnrollmentValidationError(
-            group.group_name + ' is full. Open the next group in this series.',
+            `${group.group_name} is full (${usedSeats}/${groupCapacity} members). Expand member capacity or open another group.`,
             409,
           );
         }
 
         const withdrawalMonth = d.withdrawalMonth ?? null;
+        if (withdrawalMonth !== null && (withdrawalMonth < 2 || withdrawalMonth > groupDuration)) {
+          throw new EnrollmentValidationError(
+            `Month 1 is reserved for the company. Choose Month 2–${groupDuration} or leave unassigned.`,
+            400,
+          );
+        }
 
         const resolvedCustomer = await resolveOrCreateCustomerInTx({
           client,
@@ -380,8 +1151,11 @@ fixedChitRouter.post(
           ipAddress: req.ip,
         });
 
-        const scheduleDb = await loadScheduleFromDb(client);
-        const preview = generateFixedRegistrationPreview(group.series_code, withdrawalMonth, scheduleDb);
+        const scheduleDb = await loadGroupScheduleFromDb(group.id, group.series_code, group.plan_code, client);
+        const preview = generateFixedRegistrationPreview(group.series_code, withdrawalMonth, scheduleDb, {
+          durationMonths: groupDuration,
+          planCode: group.plan_code,
+        });
 
         const fcId = await nextPgSequenceId('fixed_customers', 'id', client);
         const membershipCode = `FXM-${group.series_code}-${String(fcId).padStart(4, '0')}`;
@@ -484,6 +1258,9 @@ fixedChitRouter.post(
             group_name: group.group_name,
             group_code: group.group_code,
             series_code: group.series_code,
+            plan_code: group.plan_code,
+            duration_months: groupDuration,
+            member_capacity: groupCapacity,
           },
         };
 
@@ -516,7 +1293,7 @@ fixedChitRouter.get('/memberships/:id', requireAuth, requirePermission('fixed_ch
     `SELECT fc.*, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
             COALESCE(fc.secondary_slot_holder_name, c2.full_name) as secondary_customer_name,
             c2.customer_code as secondary_customer_code, c2.mobile as secondary_customer_mobile,
-            fg.group_name, fg.group_code, fs.chit_value_paise, fs.company_cut_paise,
+            fg.group_name, fg.group_code, fg.plan_code, fg.duration_months, fg.member_capacity, fs.chit_value_paise, fs.company_cut_paise,
             COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
             COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as remaining_paise
      FROM fixed_customers fc
@@ -599,14 +1376,13 @@ fixedChitRouter.patch(
       withdrawalMonth: z
         .number()
         .int()
-        .min(2, 'Month 1 is reserved for the company. Choose Month 2–20 or leave unassigned.')
-        .max(20)
+        .min(2, 'Month 1 is reserved for the company. Choose Month 2+ or leave unassigned.')
         .nullable(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({
-        error: parsed.error.issues[0]?.message || 'Withdrawal month must be Month 2–20 or unassigned.',
+        error: parsed.error.issues[0]?.message || 'Withdrawal month must be Month 2 or later, or unassigned.',
       });
       return;
     }
@@ -615,6 +1391,7 @@ fixedChitRouter.patch(
     const outcome = await runPgTransaction(async (client) => {
       const membership = await pgQueryOne<{
         id: number;
+        group_id: number;
         customer_id: number;
         slot_holder_name: string | null;
         secondary_customer_id: number | null;
@@ -637,8 +1414,31 @@ fixedChitRouter.patch(
         };
       }
 
-      const scheduleDb = await loadScheduleFromDb(client);
-      const preview = generateFixedRegistrationPreview(membership.series_code, nextMonth, scheduleDb);
+      const group = await pgQueryOne<{
+        id: number;
+        series_code: FixedSeriesCode;
+        plan_code: FixedPlanCode;
+        duration_months: number;
+      }>('SELECT id, series_code, plan_code, duration_months FROM fixed_groups WHERE id = $1', [membership.group_id], client);
+
+      const durationMonths = Number(group?.duration_months || 20);
+      if (nextMonth !== null && nextMonth > durationMonths) {
+        return {
+          errorStatus: 400,
+          error: `Month 1 is reserved for the company. Choose Month 2–${durationMonths} or leave unassigned.`,
+        };
+      }
+
+      const scheduleDb = await loadGroupScheduleFromDb(
+        membership.group_id,
+        membership.series_code,
+        group?.plan_code || 'STANDARD_20',
+        client,
+      );
+      const preview = generateFixedRegistrationPreview(membership.series_code, nextMonth, scheduleDb, {
+        durationMonths,
+        planCode: group?.plan_code,
+      });
 
       const existingDues = await pgQuery<{
         id: number;
@@ -695,14 +1495,21 @@ fixedChitRouter.patch(
         }
       }
 
+      let recomputedTotalPayablePaise = 0;
+      for (const existing of existingDues) {
+        const matched = preview.schedule.find((r) => r.monthNumber === existing.month_number);
+        recomputedTotalPayablePaise += matched ? matched.installmentPaise : 0;
+      }
+
       const updatedMembership = await pgQueryOne(
         `UPDATE fixed_customers
          SET withdrawal_month = $1,
-             total_payable_paise = $2,
+             payout_amount_paise = $2,
+             total_payable_paise = $3,
              updated_at = NOW()
-         WHERE id = $3
+         WHERE id = $4
          RETURNING *`,
-        [nextMonth, preview.totalPayablePaise, id],
+        [nextMonth, preview.payoutPaise, recomputedTotalPayablePaise || preview.totalPayablePaise, id],
         client,
       );
 
@@ -747,7 +1554,7 @@ fixedChitRouter.patch(
 
     const schema = z.object({
       primarySharePct: z.number().int().min(1).max(99),
-      effectiveFromMonth: z.number().int().min(1).max(20),
+      effectiveFromMonth: z.number().int().min(1),
       reason: z.string().trim().min(5, 'Enter a short reason (min 5 characters) for the audit trail.').max(500),
     });
     const parsed = schema.safeParse(req.body);
@@ -1021,6 +1828,8 @@ fixedChitRouter.delete(
         };
       }
 
+      await client.query('DELETE FROM fixed_group_extension_logs WHERE fixed_group_id = $1', [id]);
+      await client.query('DELETE FROM fixed_group_schedule WHERE fixed_group_id = $1', [id]);
       await client.query('DELETE FROM fixed_groups WHERE id = $1', [id]);
       await recordAuditLog(
         {

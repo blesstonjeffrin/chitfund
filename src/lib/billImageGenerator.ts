@@ -110,6 +110,7 @@ function formatChitLakhLabel(chitValuePaise?: number | null, groupName?: string)
   if (upper.startsWith('B')) return '2-LAKH';
   if (upper.startsWith('C')) return '5-LAKH';
   if (upper.startsWith('D')) return '10-LAKH';
+  if (upper.startsWith('E')) return '5-LAKH';
   return '-';
 }
 
@@ -1148,6 +1149,7 @@ export async function downloadMonthlyCustomerBillImage(
     CumulativeMonthlyStatementResult,
     'carriedForwardMonths' | 'currentMonthItems' | 'summary'
   > & { generatedDate?: string } | null,
+  options?: { directMobileDownload?: boolean },
 ): Promise<void> {
   const model = buildReferenceBillFromMonthlySchedule(details, schedule, month, statementOverride);
   const canvas = renderReferenceBillToCanvas(model);
@@ -1157,6 +1159,7 @@ export async function downloadMonthlyCustomerBillImage(
       blob,
       model.filenamePng || `Bill-${details.customer.customer_code}-${month}.png`,
       'image/png',
+      options?.directMobileDownload ? { directOnMobile: true } : undefined,
     );
   } finally {
     canvas.width = 0;

@@ -1305,7 +1305,8 @@ paymentRouter.get('/bills/:category/:id', requireAuth, requirePermission('receip
     `SELECT d.customer_id, d.month_number, d.due_date, (d.installment_paise - d.amount_paid_paise) AS amount_paise,
             d.installment_paise, d.amount_paid_paise,
             m.id AS membership_id, m.membership_code, g.group_name, g.group_code,
-            g.start_date::text AS group_start_date, s.chit_value_paise, s.duration_months,
+            g.start_date::text AS group_start_date, s.chit_value_paise,
+            ${fixed ? 'COALESCE(g.duration_months, s.duration_months)' : 's.duration_months'} AS duration_months,
             ${fixed ? 'm.withdrawal_month, m.payout_status' : "m.won_month AS withdrawal_month, CASE WHEN m.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status"},
             COALESCE(m.slot_holder_name, c.full_name) AS customer_name, m.slot_holder_name, c.customer_code, c.mobile AS customer_mobile
      FROM ${
@@ -1354,7 +1355,7 @@ paymentRouter.get('/receipts/:id', requireAuth, requirePermission('receipts.view
     `SELECT r.*, COALESCE(sda.slot_holder_name, CASE WHEN p.shared_due_allocation_id IS NULL THEN COALESCE(fc.slot_holder_name, bm.slot_holder_name) END, c.full_name) as customer_name,
             COALESCE(sda.slot_holder_name, CASE WHEN p.shared_due_allocation_id IS NULL THEN COALESCE(fc.slot_holder_name, bm.slot_holder_name) END) as slot_holder_name, c.customer_code, c.mobile as customer_mobile, c.address as customer_address,
             p.payment_code, p.payment_status, p.shared_due_allocation_id, COALESCE(p.fixed_customer_id, p.bid_member_id) AS membership_id,
-            GREATEST(0, COALESCE(fs.duration_months, bs.duration_months) - r.month_number) AS remaining_months,
+            GREATEST(0, COALESCE(fg.duration_months, fs.duration_months, bs.duration_months) - r.month_number) AS remaining_months,
             COALESCE(fc.membership_code, bm.membership_code) as membership_code,
             COALESCE(fg.group_code, bg.group_code) as group_code,
             COALESCE(fg.start_date, bg.start_date)::text as group_start_date,
@@ -1451,7 +1452,7 @@ paymentRouter.get(
       const dues = await pgQuery<CumulativeDueInput>(
         `SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id, fc.membership_code,
                 fc.slot_holder_name, fg.group_name, fg.group_code,
-                fg.start_date::text AS group_start_date, fs.chit_value_paise, fs.duration_months,
+                fg.start_date::text AS group_start_date, fs.chit_value_paise, COALESCE(fg.duration_months, fs.duration_months) AS duration_months,
                 fc.withdrawal_month, fc.payout_status, NULL::boolean AS has_won,
                 FALSE AS is_shared, 100::smallint AS share_pct, fd.installment_paise AS shared_total_paise,
                 NULL::bigint AS shared_due_allocation_id, NULL::bigint AS max_collectible_paise,
@@ -1467,7 +1468,7 @@ paymentRouter.get(
          UNION ALL
          SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id, fc.membership_code,
                 sda.slot_holder_name, fg.group_name, fg.group_code,
-                fg.start_date::text AS group_start_date, fs.chit_value_paise, fs.duration_months,
+                fg.start_date::text AS group_start_date, fs.chit_value_paise, COALESCE(fg.duration_months, fs.duration_months) AS duration_months,
                 fc.withdrawal_month, fc.payout_status, NULL::boolean AS has_won,
                 TRUE AS is_shared, sda.share_pct, fd.installment_paise AS shared_total_paise,
                 sda.id AS shared_due_allocation_id,

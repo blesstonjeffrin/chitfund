@@ -411,6 +411,16 @@ export async function executeDemoDataReset(params: {
       [],
       client,
     );
+    await pgExecute(
+      `DELETE FROM fixed_group_extension_logs WHERE fixed_group_id IN (SELECT id FROM fixed_groups WHERE is_demo = TRUE)`,
+      [],
+      client,
+    );
+    await pgExecute(
+      `DELETE FROM fixed_group_schedule WHERE fixed_group_id IN (SELECT id FROM fixed_groups WHERE is_demo = TRUE)`,
+      [],
+      client,
+    );
     await pgExecute(`DELETE FROM fixed_groups WHERE is_demo = TRUE`, [], client);
     await pgExecute(
       `DELETE FROM enrollment_idempotency_keys
@@ -699,6 +709,8 @@ export async function executeWorkspaceDataReset(params: {
     await pgExecute(`DELETE FROM bid_group`, [], client);
     await pgExecute(`DELETE FROM fixed_dues`, [], client);
     await pgExecute(`DELETE FROM fixed_customers`, [], client);
+    await pgExecute(`DELETE FROM fixed_group_extension_logs`, [], client);
+    await pgExecute(`DELETE FROM fixed_group_schedule`, [], client);
     await pgExecute(`DELETE FROM fixed_groups`, [], client);
     await pgExecute(`DELETE FROM enrollment_idempotency_keys`, [], client);
     await pgExecute(`DELETE FROM notifications`, [], client);

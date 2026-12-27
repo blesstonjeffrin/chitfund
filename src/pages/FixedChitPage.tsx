@@ -2,23 +2,31 @@ import { PaymentStatusFilter, type PaymentFilter } from '@/components/PaymentSta
 import { FixedCollections, defaultCollectionMonth } from '@/components/FixedCollections';
 import {
   FIXED_CAPACITY,
+  getMinimumPlanCapacity,
+  getMinimumPlanDuration,
   parseFixedGroupNumber,
   sortFixedGroupsNaturally,
   unusedGroupName,
 } from '@shared/fixedGroups';
+import { FIXED_E_PLANS, type FixedEPlanDefinition } from '@shared/fixedChitData';
 import { t as tr } from '@/lib/language';
 import { normalizeFixedSeriesParam } from '@/lib/routing';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Calendar,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Layers,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
   Search,
+  SlidersHorizontal,
   Trash2,
   Wallet,
 } from 'lucide-react';
@@ -51,7 +59,7 @@ import {
 } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
 import { formatINR } from '@shared/money';
-import type { FixedSeriesCode } from '@shared/types';
+import type { FixedPlanCode, FixedScheduleRow, FixedSeriesCode } from '@shared/types';
 
 export interface FixedSeriesSummaryRow {
   series_code: FixedSeriesCode;
@@ -68,6 +76,9 @@ export interface FixedGroupSummaryRow {
   group_code: string;
   group_name: string;
   series_code: FixedSeriesCode;
+  plan_code?: FixedPlanCode;
+  duration_months?: number;
+  member_capacity?: number;
   series_name: string;
   chit_value_paise: number;
   payout_paise: number;
@@ -111,6 +122,9 @@ export interface FixedMembershipRow {
   group_code?: string;
   group_name: string;
   series_code: FixedSeriesCode;
+  plan_code?: FixedPlanCode;
+  duration_months?: number;
+  member_capacity?: number;
   chit_value_paise: number;
   withdrawal_month: number | null;
   payout_amount_paise: number;
@@ -144,6 +158,7 @@ export function FixedSeriesCards({
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
       {seriesList.map((s) => {
         const seriesGroupCount = groups.filter((g) => g.series_code === s.series_code).length;
+        const isSeriesE = s.series_code === 'E';
         return (
           <button
             key={s.series_code}
@@ -152,8 +167,15 @@ export function FixedSeriesCards({
             className="group min-w-0 text-left bg-white rounded-xl p-5 sm:px-6 shadow-card transition-all cursor-pointer border border-[#E2E8F0] hover:border-[#3676B8] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3676B8]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Badge tone="navy"><span className="text-base font-semibold">{tr("Series")} {s.series_code}</span></Badge>
-              <span className="text-sm text-slate-600">{s.duration_months} {tr("Months")}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge tone="navy"><span className="text-base font-semibold">{tr("Series")} {s.series_code}</span></Badge>
+                {isSeriesE && (
+                  <Badge tone="warning">{tr("E-20 & E-25 Expandable")}</Badge>
+                )}
+              </div>
+              <span className="text-sm text-slate-600">
+                {isSeriesE ? tr("Min 20 / 25+ Months") : `${s.duration_months} ${tr("Months")}`}
+              </span>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 mt-3">
               <div className="text-2xl font-bold text-[#182230] tabular-nums">
@@ -161,20 +183,39 @@ export function FixedSeriesCards({
               </div>
               <span className="text-sm font-semibold text-[#1D5A9A]">{tr("Groups")} · {seriesGroupCount}</span>
             </div>
-            <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap gap-x-2 justify-between text-sm">
-              <span className="text-slate-600">{tr("Payout (96%)")}</span>
-              <span className="font-semibold text-[#16865C]">
-                <CurrencyText paise={s.payout_paise} />
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-x-2 justify-between text-sm mt-1.5">
-              <span className="text-slate-600">{tr("Company Cut (4%)")}</span>
-              <span className="font-medium text-[#182230]">
-                <CurrencyText paise={s.company_cut_paise} />
-              </span>
-            </div>
+            {isSeriesE ? (
+              <>
+                <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap gap-x-2 justify-between text-sm">
+                  <span className="text-slate-600">{tr("E-20 Plan")}</span>
+                  <span className="font-semibold text-[#16865C]">
+                    {tr("Min 20 Mo · ₹21,000/mo")}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-2 justify-between text-sm mt-1.5">
+                  <span className="text-slate-600">{tr("E-25 Plan")}</span>
+                  <span className="font-medium text-[#182230]">
+                    {tr("Min 25 Mo · ₹16,000/mo")}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap gap-x-2 justify-between text-sm">
+                  <span className="text-slate-600">{tr("Payout (96%)")}</span>
+                  <span className="font-semibold text-[#16865C]">
+                    <CurrencyText paise={s.payout_paise} />
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-x-2 justify-between text-sm mt-1.5">
+                  <span className="text-slate-600">{tr("Company Cut (4%)")}</span>
+                  <span className="font-medium text-[#182230]">
+                    <CurrencyText paise={s.company_cut_paise} />
+                  </span>
+                </div>
+              </>
+            )}
             <div className="mt-3 pt-2.5 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-[#1D5A9A]">
-              <span>{tr("View Groups")}</span>
+              <span>{isSeriesE ? tr("Choose E-20 or E-25 Plan") : tr("View Groups")}</span>
               <ChevronRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
             </div>
           </button>
@@ -188,26 +229,49 @@ export function FixedSeriesGroupList({
   series,
   groups,
   canManage,
+  selectedPlanFilter,
   onOpenMembers,
   onCreateGroup,
+  onExpandGroup,
 }: {
   series: FixedSeriesSummaryRow;
   groups: FixedGroupSummaryRow[];
   canManage: boolean;
+  selectedPlanFilter?: 'E20' | 'E25';
   onOpenMembers: (groupId: number, startDate?: string) => void;
   onCreateGroup: () => void;
+  onExpandGroup?: (group: FixedGroupSummaryRow) => void;
 }) {
+  const isSeriesE = series.series_code === 'E';
   const tableRows = sortFixedGroupsNaturally(
-    groups.filter((group) => group.series_code === series.series_code),
+    groups.filter((group) => {
+      if (group.series_code !== series.series_code) return false;
+      if (isSeriesE && selectedPlanFilter) {
+        return (group.plan_code || 'E20') === selectedPlanFilter;
+      }
+      return true;
+    }),
   );
 
+  const listTitle = isSeriesE && selectedPlanFilter
+    ? `${tr("Series")} E (${selectedPlanFilter === 'E20' ? 'E-20' : 'E-25'}) · ${tr("Fixed Chit Groups")}`
+    : `${tr("Series")} ${series.series_code} · ${tr("Fixed Chit Groups")}`;
+
   return (
-    <Card title={`${tr("Series")} ${series.series_code} · ${tr("Fixed Chit Groups")}`} noPadding>
+    <Card title={listTitle} noPadding>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm whitespace-nowrap">
           <thead className="bg-slate-50 text-xs text-slate-600">
             <tr>
-              {['Group Name', 'Members', 'Available seats', 'Group start date', 'Status', 'Actions'].map((h) => (
+              {[
+                'Group Name',
+                ...(isSeriesE ? ['Plan & Duration'] : []),
+                'Members',
+                'Available seats',
+                'Group start date',
+                'Status',
+                'Actions',
+              ].map((h) => (
                 <th className="px-3 py-3" key={h}>{tr(h)}</th>
               ))}
             </tr>
@@ -215,12 +279,14 @@ export function FixedSeriesGroupList({
           <tbody className="divide-y divide-slate-100">
             {!tableRows.length && (
               <tr>
-                <td colSpan={6} className="p-8 text-center text-slate-600">
+                <td colSpan={isSeriesE ? 7 : 6} className="p-8 text-center text-slate-600">
                   <div>{tr('No groups created in this series yet.')}</div>
                   {canManage && (
                     <div className="mt-3">
                       <Button size="sm" variant="secondary" icon={<Plus className="w-3.5 h-3.5" />} onClick={onCreateGroup}>
-                        {tr("New Fixed Group")}
+                        {isSeriesE && selectedPlanFilter
+                          ? `${tr("New")} ${selectedPlanFilter === 'E20' ? 'E-20' : 'E-25'} ${tr("Group")}`
+                          : tr("New Fixed Group")}
                       </Button>
                     </div>
                   )}
@@ -229,7 +295,10 @@ export function FixedSeriesGroupList({
             )}
             {tableRows.map((group) => {
               const used = group.member_count;
-              const full = used >= FIXED_CAPACITY;
+              const capacity = Number(group.member_capacity || FIXED_CAPACITY);
+              const duration = Number(group.duration_months || series.duration_months || 20);
+              const minDur = group.plan_code === 'E25' ? 25 : 20;
+              const full = used >= capacity;
               return (
                 <tr key={group.id} className="hover:bg-slate-50">
                   <td className="px-3 py-3 font-semibold text-[#14243A]">
@@ -237,14 +306,41 @@ export function FixedSeriesGroupList({
                       {group.group_name}
                     </button>
                   </td>
-                  <td className="px-3 tabular-nums">{used > FIXED_CAPACITY ? used : `${used} / ${FIXED_CAPACITY}`}</td>
-                  <td className="px-3">{group?.status === 'ACTIVE' ? Math.max(0, FIXED_CAPACITY - used) : '—'}</td>
+                  {isSeriesE && (
+                    <td className="px-3">
+                      <div className="flex items-center gap-1.5">
+                        <Badge tone={group.plan_code === 'E25' ? 'warning' : 'navy'}>
+                          {group.plan_code === 'E25' ? 'E-25' : 'E-20'}
+                        </Badge>
+                        <span className="text-xs font-medium text-slate-700 tabular-nums">
+                          {duration} {tr("Mo")}
+                        </span>
+                        {duration > minDur && (
+                          <Badge tone="success">+{duration - minDur} {tr("Ext")}</Badge>
+                        )}
+                      </div>
+                    </td>
+                  )}
+                  <td className="px-3 tabular-nums">{`${used} / ${capacity}`}</td>
+                  <td className="px-3 tabular-nums">{group?.status === 'ACTIVE' ? Math.max(0, capacity - used) : '—'}</td>
                   <td className="px-3">{group?.start_date ? formatDateDDMMYYYY(group.start_date) : '—'}</td>
                   <td className="px-3">{group.status === 'ACTIVE' && full ? tr('Full') : statusBadge(group.status)}</td>
                   <td className="px-3 py-2">
-                    <Button size="sm" variant="secondary" onClick={() => onOpenMembers(group.id, group.start_date)}>
-                      {tr('View Members')}
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => onOpenMembers(group.id, group.start_date)}>
+                        {tr('View Members')}
+                      </Button>
+                      {isSeriesE && onExpandGroup && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<SlidersHorizontal className="w-3.5 h-3.5" />}
+                          onClick={() => onExpandGroup(group)}
+                        >
+                          {canManage ? tr('Schedule & Expand') : tr('Schedule')}
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );
@@ -296,6 +392,9 @@ export function FixedChitPage({
   const [memberSearch, setMemberSearch] = useState('');
   const [memberStatusFilter, setMemberStatusFilter] = useState<PaymentFilter>('ALL');
   const [seriesList, setSeriesList] = useState<FixedSeriesRow[]>([]);
+  const [eSeriesPlans, setESeriesPlans] = useState<FixedEPlanDefinition[]>([FIXED_E_PLANS.E20, FIXED_E_PLANS.E25]);
+  const [selectedEPlan, setSelectedEPlan] = useState<'E20' | 'E25'>('E20');
+  const [showEPlanSchedule, setShowEPlanSchedule] = useState(false);
   const [groups, setGroups] = useState<FixedGroupRow[]>([]);
   const [memberships, setMemberships] = useState<FixedMembershipRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -341,14 +440,84 @@ export function FixedChitPage({
 
   // Create Group Modal
   const [groupModalOpen, setGroupModalOpen] = useState(false);
-  const [groupForm, setGroupForm] = useState({
-    seriesCode: 'A' as FixedSeriesCode,
+  const [groupForm, setGroupForm] = useState<{
+    seriesCode: FixedSeriesCode;
+    planCode: FixedPlanCode;
+    groupNumber: number;
+    startDate: string;
+    enforceUniqueWithdrawalMonth: boolean;
+    durationMonths: number;
+    memberCapacity: number;
+    extensionReason: string;
+    extensionRows: Array<{
+      monthNumber: number;
+      beforeRupees: string;
+      afterRupees: string;
+      payoutRupees: string;
+      notes: string;
+    }>;
+  }>({
+    seriesCode: 'A',
+    planCode: 'STANDARD_20',
     groupNumber: 1,
     startDate: businessNow().date,
     enforceUniqueWithdrawalMonth: false,
+    durationMonths: 20,
+    memberCapacity: 20,
+    extensionReason: '',
+    extensionRows: [],
   });
   const [groupSaving, setGroupSaving] = useState(false);
   const [groupError, setGroupError] = useState<string | null>(null);
+
+  // Expand / Schedule Modal (Series E)
+  const [expandGroup, setExpandGroup] = useState<FixedGroupRow | null>(null);
+  const [expandSchedule, setExpandSchedule] = useState<Array<FixedScheduleRow & { notes?: string | null }>>([]);
+  const [expandLogs, setExpandLogs] = useState<Array<{
+    id: number;
+    action_type: string;
+    previous_duration_months: number;
+    new_duration_months: number;
+    previous_capacity: number;
+    new_capacity: number;
+    month_number: number | null;
+    before_amount_paise: number | null;
+    after_amount_paise: number | null;
+    payout_amount_paise: number | null;
+    reason: string;
+    changed_by_name?: string | null;
+    created_at: string;
+  }>>([]);
+  const [expandLoading, setExpandLoading] = useState(false);
+  const [expandSaving, setExpandSaving] = useState(false);
+  const [expandError, setExpandError] = useState<string | null>(null);
+  const [expandSuccessMsg, setExpandSuccessMsg] = useState<string | null>(null);
+  const [expandForm, setExpandForm] = useState<{
+    newDurationMonths: number;
+    newMemberCapacity: number;
+    applyToExistingActiveMembers: boolean;
+    reason: string;
+    extensionRows: Array<{
+      monthNumber: number;
+      beforeRupees: string;
+      afterRupees: string;
+      payoutRupees: string;
+      notes: string;
+    }>;
+  }>({
+    newDurationMonths: 20,
+    newMemberCapacity: 20,
+    applyToExistingActiveMembers: false,
+    reason: '',
+    extensionRows: [],
+  });
+  const [editExtMonthDraft, setEditExtMonthDraft] = useState<{
+    monthNumber: number;
+    beforeRupees: string;
+    afterRupees: string;
+    payoutRupees: string;
+    reason: string;
+  } | null>(null);
 
   // Member selection
   const [regModalOpen, setRegModalOpen] = useState(false);
@@ -392,11 +561,15 @@ export function FixedChitPage({
       const [seriesRes, groupsRes, memRes] = await Promise.all([
         api.get<{
           series: FixedSeriesRow[];
+          eSeriesPlans?: FixedEPlanDefinition[];
         }>('/api/fixed-chit/series'),
         api.get<{ groups: FixedGroupRow[] }>('/api/fixed-chit/groups'),
         api.get<{ memberships: FixedMembershipRow[] }>('/api/fixed-chit/memberships'),
       ]);
       setSeriesList(seriesRes.series);
+      if (seriesRes.eSeriesPlans?.length) {
+        setESeriesPlans(seriesRes.eSeriesPlans);
+      }
       setGroups(groupsRes.groups);
       setMemberships(memRes.memberships);
     } catch (err) {
@@ -443,6 +616,33 @@ export function FixedChitPage({
     setMemberStatusFilter('ALL');
   }, [activeSeriesParam, resolvedSeriesCode]);
 
+  const syncExtensionRowsForTarget = (
+    minDuration: number,
+    targetDuration: number,
+    existing: Array<{
+      monthNumber: number;
+      beforeRupees: string;
+      afterRupees: string;
+      payoutRupees: string;
+      notes: string;
+    }>,
+  ) => {
+    const map = new Map(existing.map((r) => [r.monthNumber, r]));
+    const rows: typeof existing = [];
+    for (let m = minDuration + 1; m <= targetDuration; m++) {
+      rows.push(
+        map.get(m) ?? {
+          monthNumber: m,
+          beforeRupees: '',
+          afterRupees: '',
+          payoutRupees: '',
+          notes: '',
+        },
+      );
+    }
+    return rows;
+  };
+
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
     const num = Number(groupForm.groupNumber);
@@ -455,23 +655,250 @@ export function FixedChitPage({
       setGroupError(`${proposedName} ${tr('already exists in this series. Choose another number.')}`);
       return;
     }
+    const isSeriesE = groupForm.seriesCode === 'E';
+    const planCode: FixedPlanCode = isSeriesE ? (groupForm.planCode === 'E25' ? 'E25' : 'E20') : 'STANDARD_20';
+    const minDuration = getMinimumPlanDuration(planCode);
+    const minCapacity = getMinimumPlanCapacity(planCode);
+    const durationMonths = isSeriesE ? Number(groupForm.durationMonths) : 20;
+    const memberCapacity = isSeriesE ? Number(groupForm.memberCapacity) : 20;
+
+    if (!Number.isSafeInteger(durationMonths) || durationMonths < minDuration) {
+      setGroupError(`${planCode} requires at least ${minDuration} months.`);
+      return;
+    }
+    if (!Number.isSafeInteger(memberCapacity) || memberCapacity < minCapacity) {
+      setGroupError(`${planCode} requires a capacity of at least ${minCapacity} members.`);
+      return;
+    }
+
+    const extensionSchedules: Array<{
+      monthNumber: number;
+      beforeAmountPaise: number;
+      afterAmountPaise: number;
+      payoutAmountPaise: number;
+      notes?: string;
+    }> = [];
+    if (isSeriesE && durationMonths > minDuration) {
+      for (const row of groupForm.extensionRows) {
+        const beforeR = Number(row.beforeRupees);
+        const afterR = Number(row.afterRupees);
+        const payoutR = Number(row.payoutRupees);
+        if (
+          !Number.isInteger(beforeR) || beforeR <= 0 ||
+          !Number.isInteger(afterR) || afterR <= 0 ||
+          !Number.isInteger(payoutR) || payoutR <= 0
+        ) {
+          setGroupError(`Enter whole-rupee Before Lift, After Lift, and Payout amounts for Month ${row.monthNumber}.`);
+          return;
+        }
+        extensionSchedules.push({
+          monthNumber: row.monthNumber,
+          beforeAmountPaise: beforeR * 100,
+          afterAmountPaise: afterR * 100,
+          payoutAmountPaise: payoutR * 100,
+          notes: row.notes.trim() || undefined,
+        });
+      }
+    }
+
     setGroupError(null);
     setGroupSaving(true);
     try {
       const target = (await api.post<{ group: FixedGroupRow }>('/api/fixed-chit/groups', {
-        ...groupForm,
+        seriesCode: groupForm.seriesCode,
+        planCode,
         groupNumber: num,
+        startDate: groupForm.startDate,
+        enforceUniqueWithdrawalMonth: groupForm.enforceUniqueWithdrawalMonth,
+        ...(isSeriesE
+          ? {
+              durationMonths,
+              memberCapacity,
+              extensionReason: groupForm.extensionReason.trim() || undefined,
+              extensionSchedules,
+            }
+          : {}),
       })).group;
+      if (isSeriesE && (planCode === 'E20' || planCode === 'E25')) {
+        setSelectedEPlan(planCode);
+      }
       setGroupModalOpen(false);
       pendingGroupOpenRef.current = { seriesCode: groupForm.seriesCode, groupId: target.id };
       selectSeries(groupForm.seriesCode);
-      openMembers(target.id, target.start_date);
+      openMembers(target.id, target.start_date, target.duration_months);
       await loadAll();
-
     } catch (err) {
       setGroupError(err instanceof Error ? err.message : tr("Failed to create group"));
     } finally {
       setGroupSaving(false);
+    }
+  };
+
+  const openExpandModal = async (target: FixedGroupRow) => {
+    const curDuration = Number(target.duration_months || 20);
+    const curCapacity = Number(target.member_capacity || 20);
+    setExpandGroup(target);
+    setExpandError(null);
+    setExpandSuccessMsg(null);
+    setEditExtMonthDraft(null);
+    setExpandForm({
+      newDurationMonths: curDuration,
+      newMemberCapacity: curCapacity,
+      applyToExistingActiveMembers: false,
+      reason: '',
+      extensionRows: [],
+    });
+    setExpandLoading(true);
+    try {
+      const res = await api.get<{
+        group: FixedGroupRow;
+        schedule: Array<FixedScheduleRow & { notes?: string | null }>;
+        extensionLogs: typeof expandLogs;
+      }>(`/api/fixed-chit/groups/${target.id}/schedule`);
+      setExpandGroup(res.group);
+      setExpandSchedule(res.schedule);
+      setExpandLogs(res.extensionLogs || []);
+      const d = Number(res.group.duration_months || curDuration);
+      const c = Number(res.group.member_capacity || curCapacity);
+      setExpandForm({
+        newDurationMonths: d,
+        newMemberCapacity: c,
+        applyToExistingActiveMembers: false,
+        reason: '',
+        extensionRows: [],
+      });
+    } catch (err) {
+      setExpandError(err instanceof Error ? err.message : tr('Failed to load group schedule.'));
+    } finally {
+      setExpandLoading(false);
+    }
+  };
+
+  const handleExpandGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!expandGroup || expandSaving) return;
+    const curDuration = Number(expandGroup.duration_months || 20);
+    const curCapacity = Number(expandGroup.member_capacity || 20);
+    const nextDuration = Number(expandForm.newDurationMonths);
+    const nextCapacity = Number(expandForm.newMemberCapacity);
+
+    if (!Number.isSafeInteger(nextDuration) || nextDuration < curDuration) {
+      setExpandError(`New duration must be at least current ${curDuration} months.`);
+      return;
+    }
+    if (!Number.isSafeInteger(nextCapacity) || nextCapacity < curCapacity) {
+      setExpandError(`New member capacity must be at least current ${curCapacity} members.`);
+      return;
+    }
+    if (nextDuration === curDuration && nextCapacity === curCapacity) {
+      setExpandError(tr('Increase either Duration (Months) or Member Capacity to apply an expansion.'));
+      return;
+    }
+    if (expandForm.reason.trim().length < 5) {
+      setExpandError(tr('Enter an audit reason (minimum 5 characters) explaining this expansion.'));
+      return;
+    }
+
+    const extensionSchedules: Array<{
+      monthNumber: number;
+      beforeAmountPaise: number;
+      afterAmountPaise: number;
+      payoutAmountPaise: number;
+      notes?: string;
+    }> = [];
+    if (nextDuration > curDuration) {
+      for (const row of expandForm.extensionRows) {
+        const beforeR = Number(row.beforeRupees);
+        const afterR = Number(row.afterRupees);
+        const payoutR = Number(row.payoutRupees);
+        if (
+          !Number.isInteger(beforeR) || beforeR <= 0 ||
+          !Number.isInteger(afterR) || afterR <= 0 ||
+          !Number.isInteger(payoutR) || payoutR <= 0
+        ) {
+          setExpandError(`Month ${row.monthNumber} requires whole-rupee Before Lift, After Lift, and Sum Assured / Bid Payout amounts.`);
+          return;
+        }
+        extensionSchedules.push({
+          monthNumber: row.monthNumber,
+          beforeAmountPaise: beforeR * 100,
+          afterAmountPaise: afterR * 100,
+          payoutAmountPaise: payoutR * 100,
+          notes: row.notes.trim() || undefined,
+        });
+      }
+    }
+
+    setExpandError(null);
+    setExpandSuccessMsg(null);
+    setExpandSaving(true);
+    try {
+      const res = await api.post<{
+        group: FixedGroupRow;
+        schedule: Array<FixedScheduleRow & { notes?: string | null }>;
+        updatedActiveMembersCount: number;
+      }>(`/api/fixed-chit/groups/${expandGroup.id}/extend`, {
+        newDurationMonths: nextDuration,
+        newMemberCapacity: nextCapacity,
+        extensionSchedules,
+        applyToExistingActiveMembers: expandForm.applyToExistingActiveMembers,
+        reason: expandForm.reason.trim(),
+      });
+      setExpandGroup(res.group);
+      setExpandSchedule(res.schedule);
+      await loadAll();
+      await openExpandModal(res.group);
+      setExpandSuccessMsg(
+        nextDuration > curDuration
+          ? `${tr('Group expanded to')} ${nextDuration} ${tr('Months')} / ${nextCapacity} ${tr('Members')}.${
+              res.updatedActiveMembersCount > 0
+                ? ` ${res.updatedActiveMembersCount} ${tr('active member schedule(s) updated.')}`
+                : ''
+            }`
+          : `${tr('Member capacity expanded to')} ${nextCapacity} ${tr('members.')}`,
+      );
+    } catch (err) {
+      setExpandError(err instanceof Error ? err.message : tr('Failed to expand group.'));
+    } finally {
+      setExpandSaving(false);
+    }
+  };
+
+  const handleSaveExtensionMonth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!expandGroup || !editExtMonthDraft || expandSaving) return;
+    const beforeR = Number(editExtMonthDraft.beforeRupees);
+    const afterR = Number(editExtMonthDraft.afterRupees);
+    const payoutR = Number(editExtMonthDraft.payoutRupees);
+    if (
+      !Number.isInteger(beforeR) || beforeR <= 0 ||
+      !Number.isInteger(afterR) || afterR <= 0 ||
+      !Number.isInteger(payoutR) || payoutR <= 0
+    ) {
+      setExpandError(tr('Enter valid whole-rupee amounts for Before Lift, After Lift, and Payout.'));
+      return;
+    }
+    if (editExtMonthDraft.reason.trim().length < 5) {
+      setExpandError(tr('Enter an audit reason (min 5 characters).'));
+      return;
+    }
+    setExpandError(null);
+    setExpandSaving(true);
+    try {
+      await api.patch(`/api/fixed-chit/groups/${expandGroup.id}/schedule/${editExtMonthDraft.monthNumber}`, {
+        beforeAmountPaise: beforeR * 100,
+        afterAmountPaise: afterR * 100,
+        payoutAmountPaise: payoutR * 100,
+        reason: editExtMonthDraft.reason.trim(),
+      });
+      setEditExtMonthDraft(null);
+      await loadAll();
+      await openExpandModal(expandGroup);
+      setExpandSuccessMsg(`${tr('Month')} ${editExtMonthDraft.monthNumber} ${tr('extension schedule updated.')}`);
+    } catch (err) {
+      setExpandError(err instanceof Error ? err.message : tr('Unable to update extension month.'));
+    } finally {
+      setExpandSaving(false);
     }
   };
 
@@ -637,9 +1064,11 @@ export function FixedChitPage({
     [groups, resolvedSeriesCode],
   );
 
-  function openMembers(id: number, start = groups.find(g => g.id === id)?.start_date) {
+  function openMembers(id: number, start = groups.find(g => g.id === id)?.start_date, durationOverride?: number) {
+    const grp = groups.find((g) => g.id === id);
+    const dur = Number(durationOverride ?? grp?.duration_months ?? 20);
     const sheetMonths = memberships.filter(m => m.group_id === id && m.source_month_number).map(m => m.source_month_number!);
-    setCollectionMonth(sheetMonths.length ? Math.min(...sheetMonths) : defaultCollectionMonth(start || businessNow().date));
+    setCollectionMonth(sheetMonths.length ? Math.min(...sheetMonths) : defaultCollectionMonth(start || businessNow().date, businessNow().date, dur));
 
     setSelectedGroupId(id);
     setMemberSearch('');
@@ -647,9 +1076,22 @@ export function FixedChitPage({
     setEnrollSuccess(null);
   }
 
-  function openGroupForm(seriesCode: FixedSeriesCode) {
+  function openGroupForm(seriesCode: FixedSeriesCode, planOverride?: 'E20' | 'E25') {
     const name = unusedGroupName(seriesCode, names);
-    setGroupForm({ seriesCode, groupNumber: Number(name.slice(1)), startDate: businessNow().date, enforceUniqueWithdrawalMonth: false });
+    const planCode: FixedPlanCode = seriesCode === 'E' ? (planOverride ?? selectedEPlan) : 'STANDARD_20';
+    const minDuration = getMinimumPlanDuration(planCode);
+    const minCapacity = getMinimumPlanCapacity(planCode);
+    setGroupForm({
+      seriesCode,
+      planCode,
+      groupNumber: Number(name.slice(1)),
+      startDate: businessNow().date,
+      enforceUniqueWithdrawalMonth: false,
+      durationMonths: minDuration,
+      memberCapacity: minCapacity,
+      extensionReason: '',
+      extensionRows: [],
+    });
     setGroupError(null);
     setGroupModalOpen(true);
   }
@@ -684,8 +1126,9 @@ export function FixedChitPage({
       .map((x) => Number(x)),
   );
 
+  const selectedGroupCapacity = Number(selectedGroup?.member_capacity || FIXED_CAPACITY);
   const needsSharedMonth = Boolean(selectedGroup?.enforce_unique_withdrawal_month)
-    && selectedGroup?.member_count === FIXED_CAPACITY - 1 && takenMonths.size === FIXED_CAPACITY - 1;
+    && selectedGroup?.member_count === selectedGroupCapacity - 1 && takenMonths.size === selectedGroupCapacity - 1;
 
   const today = businessNow().date;
   const activeMemberForPayout = memberDetail?.membership ?? null;
@@ -851,23 +1294,35 @@ export function FixedChitPage({
             </div>
           </div>
 
-          {hasPermission('fixed_chit.manage') && (
-            <Button
-              size="sm"
-              variant="danger"
-              icon={<Trash2 className="w-3.5 h-3.5" />}
-              onClick={() => {
-                setDeleteError(null);
-                setDeleteTarget({
-                  kind: 'group',
-                  id: activeGroup.id,
-                  label: `${activeGroup.group_name} (${activeGroup.group_code})`,
-                });
-              }}
-            >
-              {tr('Delete Group')}
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {activeGroup.series_code === 'E' && (
+              <Button
+                size="sm"
+                variant="secondary"
+                icon={<SlidersHorizontal className="w-3.5 h-3.5" />}
+                onClick={() => void openExpandModal(activeGroup)}
+              >
+                {hasPermission('fixed_chit.manage') ? tr('Schedule & Expand') : tr('View Schedule')}
+              </Button>
+            )}
+            {hasPermission('fixed_chit.manage') && (
+              <Button
+                size="sm"
+                variant="danger"
+                icon={<Trash2 className="w-3.5 h-3.5" />}
+                onClick={() => {
+                  setDeleteError(null);
+                  setDeleteTarget({
+                    kind: 'group',
+                    id: activeGroup.id,
+                    label: `${activeGroup.group_name} (${activeGroup.group_code})`,
+                  });
+                }}
+              >
+                {tr('Delete Group')}
+              </Button>
+            )}
+          </div>
         </div>
 
         {/* Group Summary Strip */}
@@ -875,7 +1330,14 @@ export function FixedChitPage({
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 text-xs">
             <div>
               <div className="text-[#758195]">{tr("Group Name & ID")}</div>
-              <div className="font-bold text-sm text-[#14243A] mt-0.5">{activeGroup.group_name}</div>
+              <div className="font-bold text-sm text-[#14243A] mt-0.5 flex flex-wrap items-center gap-1.5">
+                <span>{activeGroup.group_name}</span>
+                {activeGroup.series_code === 'E' && (
+                  <Badge tone={activeGroup.plan_code === 'E25' ? 'warning' : 'navy'}>
+                    {activeGroup.plan_code === 'E25' ? 'E-25' : 'E-20'}
+                  </Badge>
+                )}
+              </div>
               <div className="text-[11px] text-[#758195]">{activeGroup.group_code}</div>
             </div>
             <div>
@@ -883,11 +1345,15 @@ export function FixedChitPage({
               <div className="font-bold text-sm text-[#182230] mt-0.5">
                 <CurrencyText paise={activeGroup.chit_value_paise} />
               </div>
-              <div className="text-[11px] text-[#758195]">{tr("Series")} {activeGroup.series_code}</div>
+              <div className="text-[11px] text-[#758195]">
+                {tr("Series")} {activeGroup.series_code} · {activeGroup.duration_months ?? 20} {tr("Months")}
+              </div>
             </div>
             <div>
               <div className="text-[#758195]">{tr("Total Enrolled")}</div>
-              <div className="font-bold text-sm text-[#182230] mt-0.5">{totalGroupMembers}</div>
+              <div className="font-bold text-sm text-[#182230] mt-0.5 tabular-nums">
+                {totalGroupMembers} / {activeGroup.member_capacity ?? FIXED_CAPACITY}
+              </div>
             </div>
             <div>
               <div className="text-[#758195]">{tr("Active Members")}</div>
@@ -934,7 +1400,7 @@ export function FixedChitPage({
         {/* Group Members Search, Filters & Table */}
         <Card
           title={activeGroup.group_name + ' · ' + tr('Members')}
-          action={hasPermission('fixed_chit.manage') && activeGroup.status === 'ACTIVE' && activeGroup.member_count < FIXED_CAPACITY && (
+          action={hasPermission('fixed_chit.manage') && activeGroup.status === 'ACTIVE' && activeGroup.member_count < Number(activeGroup.member_capacity || FIXED_CAPACITY) && (
             <Button size="sm" icon={<Plus size={16}/>} onClick={() => handleOpenEnrollModal(activeGroup)}>
               {tr('Add Member')}
             </Button>
@@ -1053,9 +1519,14 @@ export function FixedChitPage({
                     variant="secondary"
                     size="sm"
                     icon={<Plus className="w-3.5 h-3.5" />}
-                    onClick={() => openGroupForm(activeSeriesObj.series_code)}
+                    onClick={() => openGroupForm(
+                      activeSeriesObj.series_code,
+                      activeSeriesObj.series_code === 'E' ? selectedEPlan : undefined,
+                    )}
                   >
-                    {tr("New Fixed Group")}
+                    {activeSeriesObj.series_code === 'E'
+                      ? `${tr("New")} ${selectedEPlan === 'E20' ? 'E-20' : 'E-25'} ${tr("Group")}`
+                      : tr("New Fixed Group")}
                   </Button>
                 </div>
               )}
@@ -1068,40 +1539,198 @@ export function FixedChitPage({
                     {tr("Fixed Chit")} / {tr("Series")} {activeSeriesObj.series_code}
                   </h2>
                   <p className="text-xs text-[#64748B] mt-0.5">
-                    {activeSeriesObj.name} · {activeSeriesObj.duration_months} {tr("Months")}
+                    {activeSeriesObj.series_code === 'E'
+                      ? tr("Expandable ₹5 Lakh Fixed Chit · Select E-20 or E-25 Plan")
+                      : `${activeSeriesObj.name} · ${activeSeriesObj.duration_months} ${tr("Months")}`}
                   </p>
                 </div>
                 <Badge tone="navy">
                   {activeSeriesGroups.length} {activeSeriesGroups.length === 1 ? tr("Group") : tr("Groups")}
                 </Badge>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-                <div>
-                  <div className="text-[#758195]">{tr("Chit Value")}</div>
-                  <div className="font-bold text-sm text-[#14243A] mt-0.5">
-                    <CurrencyText paise={activeSeriesObj.chit_value_paise} />
+              {activeSeriesObj.series_code === 'E' ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {eSeriesPlans.map((plan) => {
+                    const isSelected = selectedEPlan === plan.planCode;
+                    const planGroupCount = activeSeriesGroups.filter(
+                      (g) => (g.plan_code || 'E20') === plan.planCode,
+                    ).length;
+                    return (
+                      <div
+                        key={plan.planCode}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setSelectedEPlan(plan.planCode)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedEPlan(plan.planCode);
+                          }
+                        }}
+                        className={`rounded-xl border-2 p-4 transition-all cursor-pointer ${
+                          isSelected
+                            ? 'border-[#1D5A9A] bg-blue-50/40 shadow-sm'
+                            : 'border-[#E2E8F0] bg-white hover:border-[#93C5FD]'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <Badge tone={isSelected ? 'navy' : 'neutral'}>
+                              <span className="text-sm font-bold">{plan.label}</span>
+                            </Badge>
+                            <span className="text-xs font-semibold text-slate-600">
+                              {tr("Min")} {plan.minDurationMonths} {tr("Mo")} / {plan.minMemberCapacity} {tr("Members")}
+                            </span>
+                          </div>
+                          <Badge tone={isSelected ? 'success' : 'neutral'}>
+                            {isSelected ? tr('Selected Plan') : `${planGroupCount} ${tr('Groups')}`}
+                          </Badge>
+                        </div>
+
+                        <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2">
+                          <div className="text-base font-bold text-[#14243A]">{plan.title}</div>
+                          <span className="text-xs font-semibold text-[#1D5A9A]">{planGroupCount} {tr('Groups')}</span>
+                        </div>
+
+                        <div className="mt-2 space-y-1 text-xs text-slate-700">
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-500">{tr("Monthly Installment")}:</span>
+                            <span className="font-semibold tabular-nums">
+                              {plan.planCode === 'E20'
+                                ? `${formatINR(plan.monthlyInstallmentPaise)}/${tr('mo')} (${formatINR(42000000)} ${tr('20-Mo Total')})`
+                                : `${tr('Before')}: ${formatINR(plan.monthlyInstallmentPaise)} · ${tr('After')}: ${formatINR(plan.monthlyInstallmentPaise)}`}
+                            </span>
+                          </div>
+                          {plan.datesInfo ? (
+                            <div className="flex items-center gap-1.5 text-[11px] text-slate-600 pt-1">
+                              <Calendar className="w-3.5 h-3.5 text-[#1D5A9A] shrink-0" />
+                              <span>
+                                {tr('Lottery')}: {plan.datesInfo.lotteryDay}th · {tr('Collection')}: {plan.datesInfo.collectionWindow} · {tr('Payout')}: {plan.datesInfo.paymentDay}th
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-slate-600 pt-1">
+                              {plan.scheduleRuleNote}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="mt-3 pt-2.5 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedEPlan(plan.planCode);
+                              setShowEPlanSchedule((prev) => (isSelected ? !prev : true));
+                            }}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D5A9A] hover:underline cursor-pointer"
+                          >
+                            {isSelected && showEPlanSchedule ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                            <span>
+                              {plan.planCode === 'E20'
+                                ? tr('Sum Assured Schedule (M1–M20)')
+                                : tr('Bid Amount Schedule (M1–M25)')}
+                            </span>
+                          </button>
+                          {hasPermission('fixed_chit.manage') && (
+                            <Button
+                              size="sm"
+                              variant={isSelected ? 'primary' : 'secondary'}
+                              icon={<Plus className="w-3.5 h-3.5" />}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedEPlan(plan.planCode);
+                                openGroupForm('E', plan.planCode);
+                              }}
+                            >
+                              {tr("New")} {plan.label} {tr("Group")}
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+                  <div>
+                    <div className="text-[#758195]">{tr("Chit Value")}</div>
+                    <div className="font-bold text-sm text-[#14243A] mt-0.5">
+                      <CurrencyText paise={activeSeriesObj.chit_value_paise} />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#758195]">{tr("Payout (96%)")}</div>
+                    <div className="font-bold text-sm text-[#16865C] mt-0.5">
+                      <CurrencyText paise={activeSeriesObj.payout_paise} />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#758195]">{tr("Company Cut (4%)")}</div>
+                    <div className="font-semibold text-sm text-[#14243A] mt-0.5">
+                      <CurrencyText paise={activeSeriesObj.company_cut_paise} />
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[#758195]">{tr("Active Groups")}</div>
+                    <div className="font-bold text-sm text-[#14243A] mt-0.5">
+                      {activeSeriesGroups.filter((g) => g.status === 'ACTIVE').length} / {activeSeriesGroups.length}
+                    </div>
                   </div>
                 </div>
-                <div>
-                  <div className="text-[#758195]">{tr("Payout (96%)")}</div>
-                  <div className="font-bold text-sm text-[#16865C] mt-0.5">
-                    <CurrencyText paise={activeSeriesObj.payout_paise} />
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[#758195]">{tr("Company Cut (4%)")}</div>
-                  <div className="font-semibold text-sm text-[#14243A] mt-0.5">
-                    <CurrencyText paise={activeSeriesObj.company_cut_paise} />
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[#758195]">{tr("Active Groups")}</div>
-                  <div className="font-bold text-sm text-[#14243A] mt-0.5">
-                    {activeSeriesGroups.filter((g) => g.status === 'ACTIVE').length} / {activeSeriesGroups.length}
-                  </div>
-                </div>
-              </div>
+              )}
             </Card>
+
+            {activeSeriesObj.series_code === 'E' && showEPlanSchedule && (() => {
+              const activePlanDef = eSeriesPlans.find((p) => p.planCode === selectedEPlan) ?? FIXED_E_PLANS[selectedEPlan];
+              return (
+                <Card
+                  title={`${activePlanDef.label} · ${activePlanDef.payoutLabel} ${tr('Reference Schedule')} (${tr('Months')} 1–${activePlanDef.minDurationMonths})`}
+                  subtitle={activePlanDef.datesInfo
+                    ? `${tr('Lottery')}: ${activePlanDef.datesInfo.lotteryDay}th · ${tr('Collection')}: ${activePlanDef.datesInfo.collectionWindow} · ${tr('Payment')}: ${activePlanDef.datesInfo.paymentDay}th · ${tr('Month 1 reserved for Company')}`
+                    : activePlanDef.scheduleRuleNote}
+                  action={
+                    <Button size="sm" variant="secondary" onClick={() => setShowEPlanSchedule(false)}>
+                      {tr('Hide Schedule')}
+                    </Button>
+                  }
+                  noPadding
+                >
+                  <div className="overflow-x-auto max-h-80">
+                    <table className="w-full text-left text-xs whitespace-nowrap">
+                      <thead className="bg-slate-50 text-slate-600 sticky top-0">
+                        <tr>
+                          <th className="px-3 py-2.5">{tr('Month')}</th>
+                          <th className="px-3 py-2.5">{tr('Before Lift')}</th>
+                          <th className="px-3 py-2.5">{tr('After Lift')}</th>
+                          <th className="px-3 py-2.5">{activePlanDef.payoutLabel}</th>
+                          <th className="px-3 py-2.5">{tr('Allocation Rule')}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {activePlanDef.initialSchedule.map((row) => (
+                          <tr key={row.monthNumber} className={row.monthNumber === 1 ? 'bg-amber-50/70' : 'hover:bg-slate-50'}>
+                            <td className="px-3 py-2 font-semibold tabular-nums">{tr('Month')} {row.monthNumber}</td>
+                            <td className="px-3 py-2 tabular-nums"><CurrencyText paise={row.beforeAmountPaise} /></td>
+                            <td className="px-3 py-2 tabular-nums"><CurrencyText paise={row.afterAmountPaise} /></td>
+                            <td className="px-3 py-2 font-semibold text-[#16865C] tabular-nums">
+                              <CurrencyText paise={row.payoutAmountPaise ?? 0} />
+                            </td>
+                            <td className="px-3 py-2">
+                              {row.monthNumber === 1 ? (
+                                <Badge tone="warning">{tr('Company Reserved (1st Month)')}</Badge>
+                              ) : (
+                                <span className="text-slate-600">{tr('Customer Eligible')}</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </Card>
+              );
+            })()}
 
             {enrollSuccess && (
               <div className="p-3.5 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] flex flex-wrap items-center justify-between gap-2">
@@ -1130,8 +1759,15 @@ export function FixedChitPage({
               series={activeSeriesObj}
               groups={groups}
               canManage={hasPermission('fixed_chit.manage')}
+              selectedPlanFilter={activeSeriesObj.series_code === 'E' ? selectedEPlan : undefined}
               onOpenMembers={openMembers}
-              onCreateGroup={() => openGroupForm(activeSeriesObj.series_code)}
+              onCreateGroup={() =>
+                openGroupForm(
+                  activeSeriesObj.series_code,
+                  activeSeriesObj.series_code === 'E' ? selectedEPlan : undefined,
+                )
+              }
+              onExpandGroup={activeSeriesObj.series_code === 'E' ? (g) => void openExpandModal(g) : undefined}
             />
           </div>
         )
@@ -1280,7 +1916,7 @@ export function FixedChitPage({
         open={groupModalOpen}
         onClose={() => setGroupModalOpen(false)}
         title={tr("Create Fixed Chit Group")}
-        size="sm"
+        size={groupForm.seriesCode === 'E' && groupForm.durationMonths > getMinimumPlanDuration(groupForm.planCode) ? 'lg' : 'sm'}
       >
         <form onSubmit={handleCreateGroup} className="space-y-4">
           {groupError && <ErrorBanner message={groupError} />}
@@ -1289,11 +1925,19 @@ export function FixedChitPage({
             value={groupForm.seriesCode}
             onChange={e => {
               const seriesCode = e.target.value as FixedSeriesCode;
+              const nextPlan: FixedPlanCode = seriesCode === 'E' ? selectedEPlan : 'STANDARD_20';
+              const minD = getMinimumPlanDuration(nextPlan);
+              const minC = getMinimumPlanCapacity(nextPlan);
               setGroupError(null);
               setGroupForm({
                 ...groupForm,
                 seriesCode,
+                planCode: nextPlan,
                 groupNumber: parseFixedGroupNumber(unusedGroupName(seriesCode, names), seriesCode) || 1,
+                durationMonths: minD,
+                memberCapacity: minC,
+                extensionReason: '',
+                extensionRows: [],
               });
             }}
           >
@@ -1301,6 +1945,127 @@ export function FixedChitPage({
               {tr('Series')} {s.series_code} · {formatINR(s.chit_value_paise)}
             </option>)}
           </SelectField>
+          {groupForm.seriesCode === 'E' && (
+            <>
+              <SelectField
+                label={tr('E-Series Plan')}
+                value={groupForm.planCode}
+                onChange={(e) => {
+                  const nextPlan = (e.target.value === 'E25' ? 'E25' : 'E20') as FixedPlanCode;
+                  const minD = getMinimumPlanDuration(nextPlan);
+                  const minC = getMinimumPlanCapacity(nextPlan);
+                  setGroupError(null);
+                  setGroupForm({
+                    ...groupForm,
+                    planCode: nextPlan,
+                    durationMonths: minD,
+                    memberCapacity: minC,
+                    extensionRows: [],
+                  });
+                }}
+              >
+                <option value="E20">{tr('E-20 — Min 20 Months / Min 20 Members (₹21,000/mo)')}</option>
+                <option value="E25">{tr('E-25 — Min 25 Months / Min 25 Members (₹16,000/mo)')}</option>
+              </SelectField>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <InputField
+                  label={`${tr('Duration (Months)')} (Min ${getMinimumPlanDuration(groupForm.planCode)})`}
+                  type="number"
+                  min={getMinimumPlanDuration(groupForm.planCode)}
+                  step="1"
+                  required
+                  value={groupForm.durationMonths || ''}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    const minD = getMinimumPlanDuration(groupForm.planCode);
+                    setGroupError(null);
+                    setGroupForm((prev) => ({
+                      ...prev,
+                      durationMonths: val,
+                      extensionRows:
+                        Number.isFinite(val) && val > minD
+                          ? syncExtensionRowsForTarget(minD, val, prev.extensionRows)
+                          : [],
+                    }));
+                  }}
+                />
+                <InputField
+                  label={`${tr('Member Capacity')} (Min ${getMinimumPlanCapacity(groupForm.planCode)})`}
+                  type="number"
+                  min={getMinimumPlanCapacity(groupForm.planCode)}
+                  step="1"
+                  required
+                  value={groupForm.memberCapacity || ''}
+                  onChange={(e) => {
+                    setGroupError(null);
+                    setGroupForm({ ...groupForm, memberCapacity: Number(e.target.value) });
+                  }}
+                />
+              </div>
+              {groupForm.durationMonths > getMinimumPlanDuration(groupForm.planCode) && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3 space-y-2.5">
+                  <div className="text-xs font-bold text-amber-900">
+                    {tr('Explicit Extension Month Schedule')} ({tr('Months')} {getMinimumPlanDuration(groupForm.planCode) + 1}–{groupForm.durationMonths})
+                  </div>
+                  <p className="text-[11px] text-amber-800">
+                    {tr('Enter exact whole-rupee Before-Lift, After-Lift, and Payout amounts for each extended month. Extended months never auto-copy the previous final month.')}
+                  </p>
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    {groupForm.extensionRows.map((row, idx) => (
+                      <div key={row.monthNumber} className="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-white rounded border border-amber-200 p-2">
+                        <div className="text-xs font-bold text-[#14243A] flex items-center">{tr('Month')} {row.monthNumber}</div>
+                        <InputField
+                          label={tr('Before Lift (₹)')}
+                          type="number"
+                          min="1"
+                          step="1"
+                          required
+                          value={row.beforeRupees}
+                          onChange={(e) => {
+                            const next = [...groupForm.extensionRows];
+                            next[idx] = { ...row, beforeRupees: e.target.value };
+                            setGroupForm({ ...groupForm, extensionRows: next });
+                          }}
+                        />
+                        <InputField
+                          label={tr('After Lift (₹)')}
+                          type="number"
+                          min="1"
+                          step="1"
+                          required
+                          value={row.afterRupees}
+                          onChange={(e) => {
+                            const next = [...groupForm.extensionRows];
+                            next[idx] = { ...row, afterRupees: e.target.value };
+                            setGroupForm({ ...groupForm, extensionRows: next });
+                          }}
+                        />
+                        <InputField
+                          label={tr('Payout (₹)')}
+                          type="number"
+                          min="1"
+                          step="1"
+                          required
+                          value={row.payoutRupees}
+                          onChange={(e) => {
+                            const next = [...groupForm.extensionRows];
+                            next[idx] = { ...row, payoutRupees: e.target.value };
+                            setGroupForm({ ...groupForm, extensionRows: next });
+                          }}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                  <InputField
+                    label={tr('Extension Note / Reason')}
+                    value={groupForm.extensionReason}
+                    onChange={(e) => setGroupForm({ ...groupForm, extensionReason: e.target.value })}
+                    placeholder={tr('Optional audit note for extended months')}
+                  />
+                </div>
+              )}
+            </>
+          )}
           <div className="space-y-1.5">
             <InputField
               label={tr('Series Group Number')}
@@ -1344,7 +2109,9 @@ export function FixedChitPage({
             onChange={(e) => setGroupForm({ ...groupForm, startDate: e.target.value })}
           />
           <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5 text-xs text-slate-600">
-            {tr('Month 1 is reserved for the company. Multiple customers can collect in any Month 2–20, and withdrawal months can be set or edited anytime.')}
+            {groupForm.seriesCode === 'E'
+              ? `${tr('Month 1 is reserved for the company. Months 2–')}${groupForm.durationMonths || getMinimumPlanDuration(groupForm.planCode)} ${tr('are open for customer collection and expansion anytime with no maximum limit.')}`
+              : tr('Month 1 is reserved for the company. Multiple customers can collect in any Month 2–20, and withdrawal months can be set or edited anytime.')}
           </div>
           <div className="flex flex-wrap justify-end gap-2 pt-2">
             <Button type="button" variant="secondary" onClick={() => setGroupModalOpen(false)}>
@@ -1419,19 +2186,19 @@ export function FixedChitPage({
                 }}
               />
               <SelectField
-                label={tr("Withdrawal Month (Optional · Month 2–20)")}
+                label={`${tr("Withdrawal Month")} (${tr("Optional")} · ${tr("Month")} 2–${selectedGroup?.duration_months ?? 20})`}
                 value={regForm.withdrawalMonth || ''}
                 onChange={(e) => setRegForm({ ...regForm, withdrawalMonth: Number(e.target.value) || 0 })}
               >
                 <option value="">{tr('Assign later (Optional — Admin can set anytime)')}</option>
-                {Array.from({ length: 19 }, (_, i) => i + 2).map((m) => (
+                {Array.from({ length: Math.max(1, Number(selectedGroup?.duration_months ?? 20) - 1) }, (_, i) => i + 2).map((m) => (
                   <option key={m} value={m}>
                     {tr("Month")} {m}
                   </option>
                 ))}
               </SelectField>
               <p className="text-[11px] text-[#758195]">
-                {tr('Month 1 is reserved for the company. Any number of customers can collect in any Month 2–20, and withdrawal month can be edited anytime.')}
+                {tr('Month 1 is reserved for the company. Any number of customers can collect in any Month')} 2–{selectedGroup?.duration_months ?? 20}{tr(', and withdrawal month can be edited anytime.')}
               </p>
               <div className="flex flex-wrap justify-end gap-2">
                 <Button type="button" variant="secondary" disabled={regSaving} onClick={() => setRegModalOpen(false)}>
@@ -1461,14 +2228,19 @@ export function FixedChitPage({
             onChange={(e) => setEditMonthDraft(e.target.value)}
           >
             <option value="">{tr('Not assigned yet (BEFORE schedule applies)')}</option>
-            {Array.from({ length: 19 }, (_, i) => i + 2).map((m) => (
+            {Array.from({
+              length: Math.max(
+                1,
+                Number(memberDetail?.membership.duration_months || activeGroup?.duration_months || 20) - 1,
+              ),
+            }, (_, i) => i + 2).map((m) => (
               <option key={m} value={m}>
                 {tr('Month')} {m}
               </option>
             ))}
           </SelectField>
           <p className="text-[11px] text-[#758195]">
-            {tr('Any number of customers can collect during Months 2–20. Unpaid installments adjust automatically.')}
+            {tr('Any number of customers can collect during Months')} 2–{Number(memberDetail?.membership.duration_months || activeGroup?.duration_months || 20)}. {tr('Unpaid installments adjust automatically.')}
           </p>
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" disabled={editMonthSaving} onClick={() => setEditMonthOpen(false)}>
@@ -1479,6 +2251,303 @@ export function FixedChitPage({
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Series E Schedule & Expansion Modal */}
+      <Modal
+        open={Boolean(expandGroup)}
+        onClose={() => { if (!expandSaving) setExpandGroup(null); }}
+        title={expandGroup ? `${expandGroup.group_name} · ${tr('Schedule & Expansion')}` : tr('Schedule & Expansion')}
+        subtitle={
+          expandGroup
+            ? `${expandGroup.plan_code === 'E25' ? 'E-25' : 'E-20'} · ${expandGroup.duration_months ?? 20} ${tr('Months')} · ${expandGroup.member_capacity ?? 20} ${tr('Members Capacity')}`
+            : undefined
+        }
+        size="xl"
+      >
+        {expandLoading ? (
+          <LoadingState label={tr('Loading group schedule...')} />
+        ) : expandGroup ? (
+          <div className="space-y-5 text-xs">
+            {expandError && <ErrorBanner message={expandError} />}
+            {expandSuccessMsg && (
+              <div className="p-3 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-[#106344] font-semibold">
+                {expandSuccessMsg}
+              </div>
+            )}
+
+            {hasPermission('fixed_chit.manage') && (
+              <form onSubmit={handleExpandGroup} className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                <div className="font-bold text-sm text-[#14243A]">
+                  {tr('Expand Duration & Member Capacity (No Maximum Cap)')}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <InputField
+                    label={`${tr('New Duration (Months)')} (${tr('Current')}: ${expandGroup.duration_months ?? 20})`}
+                    type="number"
+                    min={expandGroup.duration_months ?? 20}
+                    step="1"
+                    required
+                    value={expandForm.newDurationMonths}
+                    onChange={(e) => {
+                      const nextDur = Number(e.target.value);
+                      const curDur = Number(expandGroup.duration_months ?? 20);
+                      setExpandError(null);
+                      setExpandForm((prev) => ({
+                        ...prev,
+                        newDurationMonths: nextDur,
+                        extensionRows:
+                          Number.isFinite(nextDur) && nextDur > curDur
+                            ? syncExtensionRowsForTarget(curDur, nextDur, prev.extensionRows)
+                            : [],
+                      }));
+                    }}
+                  />
+                  <InputField
+                    label={`${tr('New Member Capacity')} (${tr('Current')}: ${expandGroup.member_capacity ?? 20})`}
+                    type="number"
+                    min={expandGroup.member_capacity ?? 20}
+                    step="1"
+                    required
+                    value={expandForm.newMemberCapacity}
+                    onChange={(e) => {
+                      setExpandError(null);
+                      setExpandForm((prev) => ({ ...prev, newMemberCapacity: Number(e.target.value) }));
+                    }}
+                  />
+                </div>
+
+                {expandForm.newDurationMonths > Number(expandGroup.duration_months ?? 20) && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-3 space-y-2.5">
+                    <div className="font-bold text-amber-900">
+                      {tr('Configure Extended Months')} ({Number(expandGroup.duration_months ?? 20) + 1}–{expandForm.newDurationMonths})
+                    </div>
+                    <p className="text-[11px] text-amber-800">
+                      {tr('Specify exact Before-Lift, After-Lift, and Payout amounts for every newly added month. Existing months, payments, and paid payouts remain completely preserved.')}
+                    </p>
+                    <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                      {expandForm.extensionRows.map((row, idx) => (
+                        <div key={row.monthNumber} className="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-white rounded border border-amber-200 p-2">
+                          <div className="font-bold text-[#14243A] flex items-center">{tr('Month')} {row.monthNumber}</div>
+                          <InputField
+                            label={tr('Before Lift (₹)')}
+                            type="number"
+                            min="1"
+                            step="1"
+                            required
+                            value={row.beforeRupees}
+                            onChange={(e) => {
+                              const next = [...expandForm.extensionRows];
+                              next[idx] = { ...row, beforeRupees: e.target.value };
+                              setExpandForm({ ...expandForm, extensionRows: next });
+                            }}
+                          />
+                          <InputField
+                            label={tr('After Lift (₹)')}
+                            type="number"
+                            min="1"
+                            step="1"
+                            required
+                            value={row.afterRupees}
+                            onChange={(e) => {
+                              const next = [...expandForm.extensionRows];
+                              next[idx] = { ...row, afterRupees: e.target.value };
+                              setExpandForm({ ...expandForm, extensionRows: next });
+                            }}
+                          />
+                          <InputField
+                            label={expandGroup.plan_code === 'E25' ? tr('Bid Amount (₹)') : tr('Sum Assured (₹)')}
+                            type="number"
+                            min="1"
+                            step="1"
+                            required
+                            value={row.payoutRupees}
+                            onChange={(e) => {
+                              const next = [...expandForm.extensionRows];
+                              next[idx] = { ...row, payoutRupees: e.target.value };
+                              setExpandForm({ ...expandForm, extensionRows: next });
+                            }}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <label className="flex items-start gap-2 pt-1 cursor-pointer text-[11px] text-slate-700">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5 rounded border-slate-300"
+                        checked={expandForm.applyToExistingActiveMembers}
+                        onChange={(e) =>
+                          setExpandForm({ ...expandForm, applyToExistingActiveMembers: e.target.checked })
+                        }
+                      />
+                      <span>
+                        {tr('Also append newly added months to existing active members\' future dues (historical dues, past payments, and disbursed payouts are never modified).')}
+                      </span>
+                    </label>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
+                  <div className="flex-1">
+                    <InputField
+                      label={tr('Audit Reason (Required)')}
+                      value={expandForm.reason}
+                      onChange={(e) => setExpandForm({ ...expandForm, reason: e.target.value })}
+                      placeholder={tr('e.g. Client approved expanding E-20 group by 2 months and 2 member slots')}
+                      required
+                    />
+                  </div>
+                  <Button type="submit" loading={expandSaving} disabled={expandSaving}>
+                    {tr('Apply Expansion')}
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            {editExtMonthDraft && (
+              <form onSubmit={handleSaveExtensionMonth} className="rounded-lg border border-blue-200 bg-blue-50/50 p-3 space-y-2.5">
+                <div className="font-bold text-[#14243A]">
+                  {tr('Edit Extension Month')} {editExtMonthDraft.monthNumber}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <InputField
+                    label={tr('Before Lift (₹)')}
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    value={editExtMonthDraft.beforeRupees}
+                    onChange={(e) => setEditExtMonthDraft({ ...editExtMonthDraft, beforeRupees: e.target.value })}
+                  />
+                  <InputField
+                    label={tr('After Lift (₹)')}
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    value={editExtMonthDraft.afterRupees}
+                    onChange={(e) => setEditExtMonthDraft({ ...editExtMonthDraft, afterRupees: e.target.value })}
+                  />
+                  <InputField
+                    label={tr('Payout (₹)')}
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    value={editExtMonthDraft.payoutRupees}
+                    onChange={(e) => setEditExtMonthDraft({ ...editExtMonthDraft, payoutRupees: e.target.value })}
+                  />
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2 sm:items-end">
+                  <div className="flex-1">
+                    <InputField
+                      label={tr('Reason for Change (Required)')}
+                      required
+                      value={editExtMonthDraft.reason}
+                      onChange={(e) => setEditExtMonthDraft({ ...editExtMonthDraft, reason: e.target.value })}
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="button" variant="secondary" onClick={() => setEditExtMonthDraft(null)}>
+                      {tr('Cancel')}
+                    </Button>
+                    <Button type="submit" loading={expandSaving}>
+                      {tr('Save Month')}
+                    </Button>
+                  </div>
+                </div>
+              </form>
+            )}
+
+            <div className="rounded-lg border border-slate-200 overflow-hidden">
+              <div className="bg-slate-50 px-3 py-2 font-bold text-[#14243A] border-b border-slate-200">
+                {tr('Group Schedule')} ({expandSchedule.length} {tr('Months')})
+              </div>
+              <div className="overflow-x-auto max-h-64">
+                <table className="w-full text-left text-xs whitespace-nowrap">
+                  <thead className="bg-slate-50 text-slate-600 sticky top-0">
+                    <tr>
+                      <th className="px-3 py-2">{tr('Month')}</th>
+                      <th className="px-3 py-2">{tr('Before Lift')}</th>
+                      <th className="px-3 py-2">{tr('After Lift')}</th>
+                      <th className="px-3 py-2">{expandGroup.plan_code === 'E25' ? tr('Bid Amount') : tr('Sum Assured')}</th>
+                      <th className="px-3 py-2">{tr('Type')}</th>
+                      {hasPermission('fixed_chit.manage') && <th className="px-3 py-2">{tr('Actions')}</th>}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {expandSchedule.map((row) => (
+                      <tr key={row.monthNumber} className={row.monthNumber === 1 ? 'bg-amber-50/70' : row.isExtension ? 'bg-emerald-50/40' : ''}>
+                        <td className="px-3 py-2 font-semibold tabular-nums">{tr('Month')} {row.monthNumber}</td>
+                        <td className="px-3 py-2 tabular-nums"><CurrencyText paise={row.beforeAmountPaise} /></td>
+                        <td className="px-3 py-2 tabular-nums"><CurrencyText paise={row.afterAmountPaise} /></td>
+                        <td className="px-3 py-2 font-semibold text-[#16865C] tabular-nums">
+                          <CurrencyText paise={row.payoutAmountPaise ?? 0} />
+                        </td>
+                        <td className="px-3 py-2">
+                          {row.monthNumber === 1 ? (
+                            <Badge tone="warning">{tr('Company Reserved')}</Badge>
+                          ) : row.isExtension ? (
+                            <Badge tone="success">{tr('Extended')}</Badge>
+                          ) : (
+                            <Badge tone="neutral">{tr('Standard')}</Badge>
+                          )}
+                        </td>
+                        {hasPermission('fixed_chit.manage') && (
+                          <td className="px-3 py-1.5">
+                            {row.isExtension ? (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                icon={<Pencil className="w-3 h-3" />}
+                                onClick={() =>
+                                  setEditExtMonthDraft({
+                                    monthNumber: row.monthNumber,
+                                    beforeRupees: String(Math.round(row.beforeAmountPaise / 100)),
+                                    afterRupees: String(Math.round(row.afterAmountPaise / 100)),
+                                    payoutRupees: String(Math.round((row.payoutAmountPaise ?? 0) / 100)),
+                                    reason: '',
+                                  })
+                                }
+                              >
+                                {tr('Edit')}
+                              </Button>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {expandLogs.length > 0 && (
+              <div className="rounded-lg border border-slate-200 overflow-hidden">
+                <div className="bg-slate-50 px-3 py-2 font-bold text-[#14243A] border-b border-slate-200">
+                  {tr('Extension Audit History')}
+                </div>
+                <div className="divide-y divide-slate-100 max-h-40 overflow-y-auto">
+                  {expandLogs.map((log) => (
+                    <div key={log.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div>
+                        <span className="font-bold text-[#14243A]">{log.action_type}</span>
+                        {log.month_number ? ` · ${tr('Month')} ${log.month_number}` : ''}
+                        {' · '}
+                        <span>{log.reason}</span>
+                      </div>
+                      <div className="text-slate-500">
+                        {log.previous_duration_months}→{log.new_duration_months} {tr('Mo')} · {log.previous_capacity}→{log.new_capacity} {tr('Seats')} · {log.changed_by_name || tr('Admin')}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : null}
       </Modal>
 
       <Modal
