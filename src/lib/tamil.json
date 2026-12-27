@@ -882,5 +882,6 @@
   "From Month": "தொடங்கும் மாதம்",
   "Holder": "உறுப்பினர்",
   "Second Member": "இரண்டாவது உறுப்பினர்",
+  "Second member holder cannot be the same as the first holder.": "இரண்டாவது உறுப்பினர் முதல் உறுப்பினராக இருக்க முடியாது.",
   "Bal": "மீதி"
 }

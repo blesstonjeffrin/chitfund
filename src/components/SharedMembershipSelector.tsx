@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { parseValidFirstSharePct } from '@shared/sharedMembership';
 import { t } from '@/lib/language';
 import { IndirectSlotSelector, type SlotSelectionMode } from './IndirectSlotSelector';
@@ -40,6 +41,8 @@ export function SharedMembershipSelector({
   disabled?: boolean;
   onChange: (next: SharedMembershipFormState) => void;
 }) {
+  const [selectionError, setSelectionError] = useState<string | null>(null);
+
   if (!primaryCustomerId) return null;
 
   const parsed = parseValidFirstSharePct(state.primarySharePctInput);
@@ -48,7 +51,10 @@ export function SharedMembershipSelector({
   const pctError = state.isShared && !parsed.ok ? parsed.error : null;
 
   return (
-    <div className="rounded-lg border border-slate-200 bg-white p-3 space-y-3 text-xs">
+    <div
+      data-testid="shared-membership-section"
+      className="rounded-lg border border-slate-200 bg-white p-3 space-y-3 text-xs"
+    >
       <label className="flex items-center gap-2 cursor-pointer font-semibold text-[#14243A]">
         <input
           type="checkbox"
@@ -56,6 +62,7 @@ export function SharedMembershipSelector({
           disabled={disabled}
           onChange={(e) => {
             const checked = e.target.checked;
+            setSelectionError(null);
             onChange({
               ...state,
               isShared: checked,
@@ -87,33 +94,33 @@ export function SharedMembershipSelector({
               kind={kind}
               groupId={groupId}
               selected={state.secondaryCustomerId}
+              selectedCustomer={state.secondaryCustomerObj}
               excludeCustomerId={primaryCustomerId}
-              onSelect={(id) => {
+              onSelect={(id, customer) => {
                 if (disabled) return;
+                if (id !== null && Number(id) === Number(primaryCustomerId)) {
+                  setSelectionError(
+                    t('Second member holder cannot be the same as the first holder.'),
+                  );
+                  return;
+                }
+                setSelectionError(null);
                 onChange({
                   ...state,
                   secondaryCustomerId: id,
-                  ...(id === null
-                    ? {
-                        secondaryCustomerObj: null,
-                        secondarySlotMode: 'direct',
-                        secondaryIndirectCustomerId: '',
-                        secondaryNewIndirectName: '',
-                      }
-                    : {}),
-                });
-              }}
-              onSelectCustomer={(c) => {
-                if (disabled) return;
-                onChange({
-                  ...state,
-                  secondaryCustomerObj: c,
+                  secondaryCustomerObj: customer ?? null,
                   secondarySlotMode: 'direct',
-                  secondaryIndirectCustomerId: c?.indirect_customers?.[0]?.id ?? '',
+                  secondaryIndirectCustomerId: customer?.indirect_customers?.[0]?.id ?? '',
                   secondaryNewIndirectName: '',
                 });
               }}
             />
+
+            {selectionError && (
+              <p className="text-[11px] font-medium text-[#B91C1C] bg-red-50 border border-red-200 rounded px-2.5 py-1.5">
+                {selectionError}
+              </p>
+            )}
 
             {state.secondaryCustomerId !== null && (
               <IndirectSlotSelector

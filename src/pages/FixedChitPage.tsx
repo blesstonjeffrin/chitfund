@@ -1366,14 +1366,33 @@ export function FixedChitPage({
       >
         <form onSubmit={handleRegisterMember} className="space-y-4">
           {regError && <ErrorBanner message={regError} />}
-          <MemberPicker kind="fixed" groupId={regForm.groupId} selected={selectedCustomerId}
-            onSelect={id => { if (!regSaving) { setSelectedCustomerId(id); setRegError(null); } }}
-            onSelectCustomer={c => {
-              if (!regSaving) {
-                setSelectedCustomerObj(c);
-                setSlotMode('direct');
-                setIndirectCustomerId(c?.indirect_customers?.[0]?.id ?? '');
-                setNewIndirectName('');
+          <MemberPicker
+            kind="fixed"
+            groupId={regForm.groupId}
+            selected={selectedCustomerId}
+            selectedCustomer={selectedCustomerObj}
+            onSelect={(id, c) => {
+              if (regSaving) return;
+              setSelectedCustomerId(id);
+              setSelectedCustomerObj(c ?? null);
+              setSlotMode('direct');
+              setIndirectCustomerId(c?.indirect_customers?.[0]?.id ?? '');
+              setNewIndirectName('');
+              setRegError(null);
+              if (id === null) {
+                setSharedState(createInitialSharedMembershipState());
+              } else if (
+                sharedState.secondaryCustomerId !== null &&
+                Number(id) === Number(sharedState.secondaryCustomerId)
+              ) {
+                setSharedState((prev) => ({
+                  ...prev,
+                  secondaryCustomerId: null,
+                  secondaryCustomerObj: null,
+                  secondarySlotMode: 'direct',
+                  secondaryIndirectCustomerId: '',
+                  secondaryNewIndirectName: '',
+                }));
               }
             }}
           />

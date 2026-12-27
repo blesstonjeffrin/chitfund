@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Server } from 'node:http';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -11,6 +13,7 @@ vi.mock('../src/context/AuthContext', () => ({
 }));
 import { CustomerMonthlyPayments, type ScheduledDue } from '../src/components/CustomerMonthlyPayments';
 import { MemberInstallmentManager } from '../src/components/MemberInstallmentManager';
+import { MemberPicker, type MemberPickerCustomer } from '../src/components/MemberPicker';
 import { SharedMembershipSelector, createInitialSharedMembershipState } from '../src/components/SharedMembershipSelector';
 import { buildReferenceBillFromMonthlySchedule, buildReferenceBillFromReceiptPayload } from '../src/lib/billImageGenerator';
 import {
@@ -709,5 +712,78 @@ describe('Shared Membership PostgreSQL Integration (Fixed Chit & Bid Chit)', () 
     expect(mgrHtml).toContain('80%');
     expect(mgrHtml).toContain('20%');
     expect(pgExecute).toBeDefined();
+  });
+
+  it('prevents stale-state second-holder overwrites, closes dropdown on selection, and supports search & indirect holders', () => {
+    const selectorSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src', 'components', 'SharedMembershipSelector.tsx'),
+      'utf8',
+    );
+    const pickerSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src', 'components', 'MemberPicker.tsx'),
+      'utf8',
+    );
+
+    expect(selectorSrc).toContain('onSelect={(id, customer) =>');
+    expect(selectorSrc).not.toContain('onSelectCustomer={');
+    expect(selectorSrc).toContain('Second member holder cannot be the same as the first holder.');
+
+    expect(pickerSrc).toContain('pointer-events-none');
+    expect(pickerSrc).toContain('min-h-[44px]');
+    expect(pickerSrc).toContain('Number(c.id) !== Number(excludeCustomerId)');
+    expect(pickerSrc).toContain('selected-member-card');
+
+    const chosenSecondary: MemberPickerCustomer = {
+      id: 22,
+      customer_code: 'CUS-0022',
+      full_name: 'Priya Secondary',
+      mobile: '9876522222',
+      indirect_customers: [
+        {
+          id: 'ind-1',
+          indirectName: 'Lakshmi',
+          fullName: 'Priya Secondary/Lakshmi',
+          createdAt: '2026-10-01T00:00:00.000Z',
+        },
+      ],
+    };
+
+    const selectedHtml = renderToStaticMarkup(
+      React.createElement(SharedMembershipSelector, {
+        kind: 'fixed',
+        groupId: '1',
+        primaryCustomerId: 11,
+        state: {
+          ...createInitialSharedMembershipState(),
+          isShared: true,
+          secondaryCustomerId: 22,
+          secondaryCustomerObj: chosenSecondary,
+          primarySharePctInput: '70',
+        },
+        onChange: () => {},
+      }),
+    );
+
+    expect(selectedHtml).not.toContain('data-testid="member-picker-list"');
+    expect(selectedHtml).not.toContain('Search by name, mobile, or customer ID...');
+    expect(selectedHtml).toContain('data-testid="selected-member-card"');
+    expect(selectedHtml).toContain('Priya Secondary');
+    expect(selectedHtml).toContain('CUS-0022');
+    expect(selectedHtml).toContain('Change');
+    expect(selectedHtml).toContain('Second Member Slot Holder');
+    expect(selectedHtml).toContain('30%');
+
+    const reopenedHtml = renderToStaticMarkup(
+      React.createElement(MemberPicker, {
+        kind: 'fixed',
+        groupId: '1',
+        selected: null,
+        selectedCustomer: null,
+        excludeCustomerId: 11,
+        onSelect: () => {},
+      }),
+    );
+    expect(reopenedHtml).toContain('Search by name, mobile, or customer ID...');
+    expect(reopenedHtml).toContain('data-testid="member-picker-list"');
   });
 });

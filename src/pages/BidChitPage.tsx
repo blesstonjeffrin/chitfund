@@ -956,13 +956,34 @@ export function BidChitPage({
         <form onSubmit={handleAddMember} className="space-y-4">
           {addMemberError && <ErrorBanner message={addMemberError} />}
 
-          <MemberPicker kind="bid" groupId={enrollBidGroupId} selected={selectedCustomerId}
-            onSelect={id => { setSelectedCustomerId(id); setAddMemberError(null); }}
-            onSelectCustomer={c => {
-              setSelectedCustomerObj(c);
+          <MemberPicker
+            kind="bid"
+            groupId={enrollBidGroupId}
+            selected={selectedCustomerId}
+            selectedCustomer={selectedCustomerObj}
+            onSelect={(id, c) => {
+              if (addMemberSaving) return;
+              setSelectedCustomerId(id);
+              setSelectedCustomerObj(c ?? null);
               setSlotMode('direct');
               setIndirectCustomerId(c?.indirect_customers?.[0]?.id ?? '');
               setNewIndirectName('');
+              setAddMemberError(null);
+              if (id === null) {
+                setSharedState(createInitialSharedMembershipState());
+              } else if (
+                sharedState.secondaryCustomerId !== null &&
+                Number(id) === Number(sharedState.secondaryCustomerId)
+              ) {
+                setSharedState((prev) => ({
+                  ...prev,
+                  secondaryCustomerId: null,
+                  secondaryCustomerObj: null,
+                  secondarySlotMode: 'direct',
+                  secondaryIndirectCustomerId: '',
+                  secondaryNewIndirectName: '',
+                }));
+              }
             }}
           />
 
