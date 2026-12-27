@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../src/lib/api';
 import { OfflineBanner } from '../src/components/OfflineBanner';
 import {
+  applyPwaUpdate,
   PwaUpdateBanner,
   startPwaUpdateMonitor,
   type RegisterSwCallbacks,
@@ -238,5 +239,72 @@ describe('Phase 6 PWA Manifest, Icons, Offline Guard & Admin Login Install Place
     expect(updateSwSpy).toHaveBeenCalledWith(true);
 
     cleanup();
+  });
+
+  it('applyPwaUpdate sends SKIP_WAITING, reloads once on controllerchange, and handles already-activated updates', async () => {
+    const controllerListeners = new Set<() => void>();
+    const swMock = {
+      controller: null as ServiceWorker | null,
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'controllerchange') controllerListeners.add(fn);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'controllerchange') controllerListeners.delete(fn);
+      },
+      getRegistration: vi.fn(async () => undefined),
+    };
+    vi.stubGlobal('navigator', { onLine: true, userAgent: 'Mozilla/5.0', serviceWorker: swMock });
+
+    // Case 1: waiting worker receives SKIP_WAITING and controllerchange triggers single reload
+    const postMessageSpy = vi.fn();
+    const stateListeners = new Set<() => void>();
+    const waitingWorker = {
+      state: 'installed',
+      postMessage: postMessageSpy,
+      addEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'statechange') stateListeners.add(fn);
+      },
+      removeEventListener: (ev: string, fn: () => void) => {
+        if (ev === 'statechange') stateListeners.delete(fn);
+      },
+    } as unknown as ServiceWorker;
+    const regWithWaiting = {
+      waiting: waitingWorker,
+      installing: null,
+    } as unknown as ServiceWorkerRegistration;
+
+    const updateSwSpy = vi.fn(async () => {});
+    const reloadSpy = vi.fn();
+
+    await applyPwaUpdate({
+      updateSW: updateSwSpy,
+      registration: regWithWaiting,
+      reload: reloadSpy,
+      fallbackTimeoutMs: 5000,
+    });
+
+    expect(updateSwSpy).toHaveBeenCalledWith(true);
+    expect(postMessageSpy).toHaveBeenCalledWith({ type: 'SKIP_WAITING' });
+    expect(reloadSpy).not.toHaveBeenCalled();
+
+    // controllerchange fires -> reload triggers exactly once even if fired twice
+    for (const fn of [...controllerListeners]) fn();
+    for (const fn of [...controllerListeners]) fn();
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+
+    // Case 2: waiting already null (activated in another tab / uncontrolled load) -> reloads immediately
+    const reloadSpy2 = vi.fn();
+    await applyPwaUpdate({
+      updateSW: updateSwSpy,
+      registration: { waiting: null, installing: null } as unknown as ServiceWorkerRegistration,
+      reload: reloadSpy2,
+    });
+    expect(reloadSpy2).toHaveBeenCalledTimes(1);
+
+    // Case 3: vite.config.ts preserves prompt mode and NetworkOnly protections alongside clientsClaim: true
+    const viteCfg = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
+    expect(viteCfg).toContain("registerType: 'prompt'");
+    expect(viteCfg).toContain('skipWaiting: false');
+    expect(viteCfg).toContain('clientsClaim: true');
   });
 });

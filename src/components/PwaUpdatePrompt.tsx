@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/Primitives';
 
 const UPDATE_CHECK_COOLDOWN_MS = 60_000;
 const PERIODIC_UPDATE_CHECK_MS = 60 * 60 * 1000;
+const ACTIVATION_RELOAD_FALLBACK_MS = 2_500;
 
 export interface RegisterSwCallbacks {
   immediate?: boolean;
@@ -17,13 +18,145 @@ export type RegisterSwFn = (
 ) => (reloadPage?: boolean) => Promise<void>;
 
 /**
+ * Applies a waiting (or already-activated) service worker update after explicit user
+ * confirmation and reliably triggers a single page reload once the new controller takes over.
+ */
+export async function applyPwaUpdate(params: {
+  updateSW?: ((reloadPage?: boolean) => Promise<void>) | null;
+  registration?: ServiceWorkerRegistration | null;
+  reload?: () => void;
+  fallbackTimeoutMs?: number;
+}): Promise<void> {
+  const reloadFn =
+    params.reload ??
+    (() => {
+      if (typeof window !== 'undefined' && window.location) {
+        window.location.reload();
+      }
+    });
+
+  const swContainer =
+    typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+      ? navigator.serviceWorker
+      : undefined;
+
+  let didReload = false;
+  let fallbackTimer: number | null = null;
+  let waitingWorker: ServiceWorker | null = null;
+  let installingWorker: ServiceWorker | null = null;
+
+  let onControllerChange: (() => void) | null = null;
+  let onWorkerStateChange: (() => void) | null = null;
+
+  const cleanup = () => {
+    if (fallbackTimer !== null && typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (swContainer && onControllerChange) {
+      swContainer.removeEventListener('controllerchange', onControllerChange);
+    }
+    if (waitingWorker && onWorkerStateChange) {
+      waitingWorker.removeEventListener('statechange', onWorkerStateChange);
+    }
+    if (installingWorker && onWorkerStateChange) {
+      installingWorker.removeEventListener('statechange', onWorkerStateChange);
+    }
+  };
+
+  const triggerReloadOnce = () => {
+    if (didReload) return;
+    didReload = true;
+    cleanup();
+    reloadFn();
+  };
+
+  if (swContainer) {
+    onControllerChange = () => {
+      triggerReloadOnce();
+    };
+    swContainer.addEventListener('controllerchange', onControllerChange);
+  }
+
+  let reg = params.registration ?? null;
+  if (!reg && swContainer && typeof swContainer.getRegistration === 'function') {
+    reg = (await swContainer.getRegistration().catch(() => undefined)) ?? null;
+  }
+
+  waitingWorker = reg?.waiting ?? null;
+  installingWorker = reg?.installing ?? null;
+
+  if (waitingWorker) {
+    onWorkerStateChange = () => {
+      if (waitingWorker?.state === 'activated') {
+        if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+          window.setTimeout(() => triggerReloadOnce(), 150);
+        } else {
+          triggerReloadOnce();
+        }
+      }
+    };
+    waitingWorker.addEventListener('statechange', onWorkerStateChange);
+
+    const timeoutMs = params.fallbackTimeoutMs ?? ACTIVATION_RELOAD_FALLBACK_MS;
+    if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      fallbackTimer = window.setTimeout(() => {
+        triggerReloadOnce();
+      }, timeoutMs);
+    }
+
+    if (params.updateSW) {
+      await params.updateSW(true).catch(() => {});
+    }
+    // Always post SKIP_WAITING directly to the current registration.waiting worker in case
+    // workbox-window skipped binding or held an older registration reference.
+    if (waitingWorker.state === 'installed' || waitingWorker.state === 'installing') {
+      waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    }
+    return;
+  }
+
+  if (installingWorker) {
+    onWorkerStateChange = () => {
+      if (installingWorker?.state === 'installed') {
+        installingWorker.postMessage({ type: 'SKIP_WAITING' });
+      } else if (installingWorker?.state === 'activated') {
+        triggerReloadOnce();
+      }
+    };
+    installingWorker.addEventListener('statechange', onWorkerStateChange);
+    const timeoutMs = params.fallbackTimeoutMs ?? ACTIVATION_RELOAD_FALLBACK_MS;
+    if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      fallbackTimer = window.setTimeout(() => {
+        triggerReloadOnce();
+      }, timeoutMs);
+    }
+    if (params.updateSW) {
+      await params.updateSW(true).catch(() => {});
+    }
+    return;
+  }
+
+  // No waiting or installing worker remains (e.g., already activated in another tab or
+  // uncontrolled first-load activation): invoke updateSW if present and reload immediately
+  // so the updated shell/assets are fetched.
+  if (params.updateSW) {
+    await params.updateSW(true).catch(() => {});
+  }
+  triggerReloadOnce();
+}
+
+/**
  * Registers the Workbox service worker in prompt mode and monitors for waiting updates
  * immediately, on visibility resume, and on a periodic interval.
  */
 export function startPwaUpdateMonitor(params: {
   loadRegisterSw: () => Promise<{ registerSW: RegisterSwFn }>;
   onNeedRefresh: () => void;
-  onUpdateReady: (trigger: (reloadPage?: boolean) => Promise<void>) => void;
+  onUpdateReady: (
+    trigger: (reloadPage?: boolean) => Promise<void>,
+    registration?: ServiceWorkerRegistration,
+  ) => void;
   cooldownMs?: number;
   intervalMs?: number;
 }): () => void {
@@ -31,6 +164,7 @@ export function startPwaUpdateMonitor(params: {
   let cleanupVisibility: (() => void) | null = null;
   let intervalId: number | null = null;
   let lastCheckedAt = 0;
+  let latestRegistration: ServiceWorkerRegistration | undefined;
   const cooldownMs = params.cooldownMs ?? UPDATE_CHECK_COOLDOWN_MS;
   const intervalMs = params.intervalMs ?? PERIODIC_UPDATE_CHECK_MS;
 
@@ -58,6 +192,8 @@ export function startPwaUpdateMonitor(params: {
         },
         onRegisteredSW(_swUrl, registration) {
           if (!registration || cancelled) return;
+          latestRegistration = registration;
+          params.onUpdateReady(updateSW, registration);
           if (typeof document !== 'undefined') {
             const onVisibility = () => {
               if (document.visibilityState === 'visible') {
@@ -76,7 +212,7 @@ export function startPwaUpdateMonitor(params: {
           triggerUpdateCheck(registration);
         },
       });
-      params.onUpdateReady(updateSW);
+      params.onUpdateReady(updateSW, latestRegistration);
     })
     .catch(() => {
       // Non-fatal if browser blocks service worker registration
@@ -91,7 +227,13 @@ export function startPwaUpdateMonitor(params: {
   };
 }
 
-export function PwaUpdateBanner({ onUpdateNow }: { onUpdateNow: () => void }) {
+export function PwaUpdateBanner({
+  onUpdateNow,
+  updating = false,
+}: {
+  onUpdateNow: () => void;
+  updating?: boolean;
+}) {
   return (
     <div
       role="status"
@@ -103,10 +245,12 @@ export function PwaUpdateBanner({ onUpdateNow }: { onUpdateNow: () => void }) {
         type="button"
         size="sm"
         variant="secondary"
+        loading={updating}
+        disabled={updating}
         icon={<RefreshCw className="w-3.5 h-3.5" />}
         onClick={onUpdateNow}
       >
-        {tr('Update Now')}
+        {tr(updating ? 'Updating...' : 'Update Now')}
       </Button>
     </div>
   );
@@ -114,7 +258,9 @@ export function PwaUpdateBanner({ onUpdateNow }: { onUpdateNow: () => void }) {
 
 export function PwaUpdatePrompt() {
   const [needRefresh, setNeedRefresh] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const updateSwRef = useRef<((reloadPage?: boolean) => Promise<void>) | null>(null);
+  const registrationRef = useRef<ServiceWorkerRegistration | undefined>(undefined);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -123,13 +269,23 @@ export function PwaUpdatePrompt() {
     return startPwaUpdateMonitor({
       loadRegisterSw: () => import('virtual:pwa-register'),
       onNeedRefresh: () => setNeedRefresh(true),
-      onUpdateReady: (trigger) => {
+      onUpdateReady: (trigger, registration) => {
         updateSwRef.current = trigger;
+        if (registration) registrationRef.current = registration;
       },
     });
   }, []);
 
   if (!needRefresh) return null;
 
-  return <PwaUpdateBanner onUpdateNow={() => void updateSwRef.current?.(true)} />;
+  const handleUpdateNow = () => {
+    if (updating) return;
+    setUpdating(true);
+    void applyPwaUpdate({
+      updateSW: updateSwRef.current,
+      registration: registrationRef.current,
+    });
+  };
+
+  return <PwaUpdateBanner updating={updating} onUpdateNow={handleUpdateNow} />;
 }

@@ -15,7 +15,7 @@ export default defineConfig({
       includeAssets: ['manifest.webmanifest'],
       workbox: {
         cleanupOutdatedCaches: true,
-        clientsClaim: false,
+        clientsClaim: true,
         skipWaiting: false,
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [/^\/api\//],
