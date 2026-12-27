@@ -35,10 +35,21 @@ import {
 import {
   MemberInstallmentManager,
   type InstallmentDueItem,
+  type SharedMembershipShareHistoryRow,
+  type SharedPayoutAllocation,
 } from '@/components/MemberInstallmentManager';
 import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
 import { MemberPicker, type MemberPickerCustomer } from '@/components/MemberPicker';
 import { IndirectSlotSelector, type SlotSelectionMode } from '@/components/IndirectSlotSelector';
+import {
+  SharedMembershipSelector,
+  createInitialSharedMembershipState,
+  type SharedMembershipFormState,
+} from '@/components/SharedMembershipSelector';
+import {
+  splitAmountBySharePct,
+  validateSharedMembershipInput,
+} from '@shared/sharedMembership';
 import { api } from '@/lib/api';
 import {
   Badge,
@@ -97,6 +108,7 @@ interface BidMemberRow {
   membership_code: string;
   customer_id: number;
   customer_name: string;
+  slot_holder_name?: string | null;
   customer_code: string;
   customer_mobile: string;
   slot_number: number;
@@ -105,6 +117,14 @@ interface BidMemberRow {
   total_paid_paise: number;
   outstanding_paise: number;
   status: string;
+  is_shared?: boolean | number;
+  secondary_customer_id?: number | null;
+  secondary_customer_name?: string | null;
+  secondary_customer_code?: string | null;
+  secondary_customer_mobile?: string | null;
+  secondary_slot_holder_name?: string | null;
+  primary_share_pct?: number | null;
+  secondary_share_pct?: number | null;
   paid_installments?: number;
   pending_installments?: number;
   overdue_installments?: number;
@@ -347,6 +367,29 @@ export function BidChitPage({
     member: BidMemberProfileDetail;
     dues: InstallmentDueItem[];
     upcomingMonths: Array<{ month_number: number; due_date: string }>;
+    shareHistory?: Array<{
+      id: number;
+      previous_primary_pct: number;
+      previous_secondary_pct: number;
+      new_primary_pct: number;
+      new_secondary_pct: number;
+      effective_from_month?: number | null;
+      effective_date?: string | null;
+      reason?: string | null;
+      created_at?: string | null;
+    }>;
+    payoutAllocations?: Array<{
+      id: number;
+      holder_position: 1 | 2;
+      customer_id: number;
+      customer_name?: string;
+      customer_code?: string;
+      slot_holder_name?: string | null;
+      share_pct: number;
+      entitlement_paise: number;
+      payout_status?: string;
+      payout_date?: string | null;
+    }>;
   } | null>(null);
 
   // Create Bid Group Modal
@@ -371,6 +414,9 @@ export function BidChitPage({
   const [slotMode, setSlotMode] = useState<SlotSelectionMode>('direct');
   const [indirectCustomerId, setIndirectCustomerId] = useState('');
   const [newIndirectName, setNewIndirectName] = useState('');
+  const [sharedState, setSharedState] = useState<SharedMembershipFormState>(() =>
+    createInitialSharedMembershipState(),
+  );
   const [enrollWithdrawalMonth, setEnrollWithdrawalMonth] = useState('');
   const [addMemberIdempotencyKey, setAddMemberIdempotencyKey] = useState('');
   const [addMemberError, setAddMemberError] = useState<string | null>(null);
@@ -475,6 +521,8 @@ export function BidChitPage({
         member: BidMemberProfileDetail;
         dues: InstallmentDueItem[];
         upcomingMonths: Array<{ month_number: number; due_date: string }>;
+        shareHistory?: SharedMembershipShareHistoryRow[];
+        payoutAllocations?: SharedPayoutAllocation[];
       }>(`/api/bid-chit/members/${memberId}`);
       setMemberDetail(res);
     } catch (err) {
@@ -494,7 +542,7 @@ export function BidChitPage({
         return false;
       }
       if (q) {
-        const hay = `${m.customer_name} ${m.customer_mobile ?? ''} ${m.membership_code} ${m.customer_code}`.toLowerCase();
+        const hay = `${m.customer_name} ${m.customer_mobile ?? ''} ${m.membership_code} ${m.customer_code} ${m.secondary_customer_name ?? ''} ${m.secondary_customer_code ?? ''} ${m.secondary_customer_mobile ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -601,6 +649,7 @@ export function BidChitPage({
     setSlotMode('direct');
     setIndirectCustomerId('');
     setNewIndirectName('');
+    setSharedState(createInitialSharedMembershipState());
     setEnrollWithdrawalMonth('');
     setAddMemberIdempotencyKey(`BD-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     setEnrollBidGroupId(
@@ -653,6 +702,27 @@ export function BidChitPage({
       setAddMemberError(tr('Please enter an indirect customer name (at least 2 characters).'));
       return;
     }
+    if (sharedState.isShared) {
+      const sharedCheck = validateSharedMembershipInput({
+        isShared: true,
+        primaryCustomerId: selectedCustomerId,
+        secondaryCustomerId: sharedState.secondaryCustomerId,
+        firstSharePctInput: sharedState.primarySharePctInput,
+      });
+      if (!sharedCheck.ok) {
+        setAddMemberError(tr(sharedCheck.error));
+        return;
+      }
+      if (
+        sharedState.secondarySlotMode === 'new_indirect' &&
+        sharedState.secondaryNewIndirectName.trim().length < 2
+      ) {
+        setAddMemberError(
+          tr('Please enter a secondary indirect customer name (at least 2 characters).'),
+        );
+        return;
+      }
+    }
     const targetGroup = groups.find((g) => g.id === targetGroupId);
     if (targetGroup && targetGroup.enrolled_members >= targetGroup.duration_months) {
       setAddMemberError(tr('This chit group has reached its maximum member capacity.'));
@@ -673,6 +743,21 @@ export function BidChitPage({
         joinedDate: businessNow().date,
         withdrawalMonth: enrollWithdrawalMonth ? Number(enrollWithdrawalMonth) : null,
         idempotencyKey: addMemberIdempotencyKey,
+        ...(sharedState.isShared
+          ? {
+              isShared: true,
+              secondaryCustomerId: sharedState.secondaryCustomerId,
+              secondaryIndirectCustomerId:
+                sharedState.secondarySlotMode === 'existing_indirect'
+                  ? sharedState.secondaryIndirectCustomerId
+                  : null,
+              secondaryIndirectName:
+                sharedState.secondarySlotMode === 'new_indirect'
+                  ? sharedState.secondaryNewIndirectName.trim()
+                  : null,
+              primarySharePct: Number(sharedState.primarySharePctInput.trim()),
+            }
+          : {}),
       });
       setAddMemberOpen(false);
       setEnrollSuccess({
@@ -892,6 +977,17 @@ export function BidChitPage({
                 onChangeIndirectCustomerId={setIndirectCustomerId}
                 onChangeNewIndirectName={setNewIndirectName}
               />
+              <SharedMembershipSelector
+                kind="bid"
+                groupId={enrollBidGroupId || String(selectedGroupId || '')}
+                primaryCustomerId={selectedCustomerId}
+                state={sharedState}
+                disabled={addMemberSaving}
+                onChange={(next) => {
+                  setSharedState(next);
+                  setAddMemberError(null);
+                }}
+              />
               <SelectField
                 label={tr('Collection / Withdrawal Month (Optional)')}
                 value={enrollWithdrawalMonth}
@@ -973,7 +1069,10 @@ export function BidChitPage({
         <MemberInstallmentManager
           info={{
             chitCategory: 'BID',
+            membershipId: bm.id,
+            customerId: bm.customer_id,
             customerName: bm.customer_name,
+            slotHolderName: bm.slot_holder_name ?? null,
             customerCode: bm.customer_code,
             customerMobile: bm.customer_mobile || '',
             memberNumber: bm.membership_code,
@@ -987,8 +1086,19 @@ export function BidChitPage({
             slotNumber: bm.slot_number,
             hasWon: bm.has_won,
             wonMonth: bm.won_month,
+            isShared: Boolean(bm.is_shared),
+            primarySharePct: bm.primary_share_pct ?? null,
+            secondarySharePct: bm.secondary_share_pct ?? null,
+            secondaryCustomerId: bm.secondary_customer_id ?? null,
+            secondaryCustomerName: bm.secondary_customer_name ?? null,
+            secondaryCustomerCode: bm.secondary_customer_code ?? null,
+            secondaryCustomerMobile: bm.secondary_customer_mobile ?? null,
+            secondarySlotHolderName: bm.secondary_slot_holder_name ?? null,
+            shareHistory: memberDetail.shareHistory ?? [],
+            payoutAllocations: memberDetail.payoutAllocations ?? [],
           }}
           dues={memberDetail.dues}
+          canEditSharePct={hasPermission('bid_chit.manage')}
           upcomingMonthsCount={memberDetail.upcomingMonths.length}
           headerAction={
             hasPermission('bid_chit.manage') ? (
@@ -2150,8 +2260,22 @@ export function BidChitPage({
                   header: tr("Customer Name"),
                   render: (r) => (
                     <div>
-                      <div className="font-semibold text-[#182230]">{r.customer_name}</div>
-                      <div className="text-[11px] text-[#758195]">{r.customer_code}</div>
+                      <div className="font-semibold text-[#182230]">
+                        {r.is_shared
+                          ? `${r.slot_holder_name || r.customer_name} & ${r.secondary_slot_holder_name || r.secondary_customer_name || ''}`
+                          : r.customer_name}
+                      </div>
+                      <div className="text-[11px] text-[#758195]">
+                        {r.customer_code}
+                        {r.is_shared && r.secondary_customer_code ? ` & ${r.secondary_customer_code}` : ''}
+                      </div>
+                      {Boolean(r.is_shared) && (
+                        <div className="mt-0.5">
+                          <Badge tone="info">
+                            {tr('Shared Membership')} ({r.primary_share_pct ?? 50}%/{r.secondary_share_pct ?? 50}%)
+                          </Badge>
+                        </div>
+                      )}
                     </div>
                   ),
                 },
@@ -2245,20 +2369,50 @@ export function BidChitPage({
                   </option>
                 ))}
             </SelectField>
-            <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs space-y-1">
-              <div className="flex justify-between">
-                <span className="text-[#758195]">{tr("Collector:")}</span>
-                <span className="font-semibold">
-                  {members.find((bm) => bm.id === Number(payoutMemberId))?.customer_name || payoutMonth?.winner_customer_name || '—'}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#758195]">{tr("Payout Amount:")}</span>
-                <span className="font-bold text-[#16865C]">
-                  {payoutMonth && <CurrencyText paise={payoutMonth.payout_paise} />}
-                </span>
-              </div>
-            </div>
+            {(() => {
+              const selectedCollector =
+                members.find((bm) => bm.id === Number(payoutMemberId)) || null;
+              const isSharedCollector = Boolean(selectedCollector?.is_shared);
+              const split =
+                payoutMonth && isSharedCollector && selectedCollector
+                  ? splitAmountBySharePct(
+                      payoutMonth.payout_paise,
+                      selectedCollector.primary_share_pct ?? 50,
+                    )
+                  : null;
+              return (
+                <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-[#758195]">{tr("Collector:")}</span>
+                    <span className="font-semibold">
+                      {selectedCollector
+                        ? isSharedCollector
+                          ? `${selectedCollector.slot_holder_name || selectedCollector.customer_name} & ${selectedCollector.secondary_slot_holder_name || selectedCollector.secondary_customer_name || ''}`
+                          : selectedCollector.customer_name
+                        : payoutMonth?.winner_customer_name || '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[#758195]">{tr("Payout Amount:")}</span>
+                    <span className="font-bold text-[#16865C]">
+                      {payoutMonth && <CurrencyText paise={payoutMonth.payout_paise} />}
+                    </span>
+                  </div>
+                  {split && selectedCollector && (
+                    <div className="pt-1.5 mt-1.5 border-t border-slate-200 space-y-1 text-[11px]">
+                      <div className="flex justify-between">
+                        <span>{selectedCollector.slot_holder_name || selectedCollector.customer_name} ({split.firstPct}%)</span>
+                        <strong>{formatINR(split.firstPaise)}</strong>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>{selectedCollector.secondary_slot_holder_name || selectedCollector.secondary_customer_name || tr('Second Member')} ({split.secondPct}%)</span>
+                        <strong>{formatINR(split.secondPaise)}</strong>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
             <InputField label={tr("Payout Date")} type="date" required value={payoutDate} onChange={(e) => setPayoutDate(e.target.value)} />
             <SelectField label={tr("Method")} value={payoutMethod} onChange={(e) => setPayoutMethod(e.target.value as typeof payoutMethod)}>
               <option value="BANK_TRANSFER">{tr("Bank Transfer")}</option>

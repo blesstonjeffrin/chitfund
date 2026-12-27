@@ -146,19 +146,44 @@ export async function loadCustomerProfilePayload(id: number) {
     `SELECT fc.*, fg.id as group_id, fg.group_name, fg.group_code, fg.status as group_status,
             fg.start_date as group_start_date, fs.name as series_name, fs.chit_value_paise, fs.duration_months,
             fc.registration_date as joined_date,
-            COALESCE(fc.slot_holder_name, $2) as display_name,
-            COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
-            COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status IN ('PENDING','PARTIALLY_PAID','OVERDUE')), 0) as outstanding_paise,
+            CASE WHEN fc.is_shared AND fc.secondary_customer_id = $1 THEN 2 ELSE 1 END as holder_position,
+            CASE WHEN fc.is_shared AND fc.secondary_customer_id = $1 THEN fc.secondary_share_pct ELSE fc.primary_share_pct END as share_pct,
+            CASE WHEN fc.is_shared AND fc.secondary_customer_id = $1 THEN c1.full_name ELSE c2.full_name END as partner_name,
+            CASE WHEN fc.is_shared AND fc.secondary_customer_id = $1 THEN c1.customer_code ELSE c2.customer_code END as partner_code,
+            CASE WHEN fc.is_shared AND fc.secondary_customer_id = $1
+              THEN COALESCE(fc.secondary_slot_holder_name, c2.full_name, $2)
+              ELSE COALESCE(fc.slot_holder_name, c1.full_name, $2)
+            END as display_name,
+            CASE WHEN fc.is_shared THEN
+              COALESCE((SELECT SUM(sda.amount_paid_paise) FROM shared_due_allocations sda JOIN fixed_dues fd ON fd.id = sda.fixed_due_id WHERE fd.fixed_customer_id = fc.id AND sda.customer_id = $1), 0)
+            ELSE
+              COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0)
+            END as total_paid_paise,
+            CASE WHEN fc.is_shared THEN
+              COALESCE((SELECT SUM(LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))) FROM shared_due_allocations sda JOIN fixed_dues fd ON fd.id = sda.fixed_due_id WHERE fd.fixed_customer_id = fc.id AND sda.customer_id = $1 AND fd.installment_paise > fd.amount_paid_paise), 0)
+            ELSE
+              COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status IN ('PENDING','PARTIALLY_PAID','OVERDUE')), 0)
+            END as outstanding_paise,
             COALESCE((SELECT MIN(fd.installment_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as min_installment_paise,
             COALESCE((SELECT MAX(fd.installment_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as max_installment_paise,
             COALESCE((SELECT COUNT(*) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_installments,
-            COALESCE((SELECT COUNT(*) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status = 'PAID'), 0) as paid_installments,
-            COALESCE((SELECT COUNT(*) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status IN ('PENDING','PARTIALLY_PAID','OVERDUE')), 0) as pending_installments,
+            CASE WHEN fc.is_shared THEN
+              COALESCE((SELECT COUNT(*) FROM shared_due_allocations sda JOIN fixed_dues fd ON fd.id = sda.fixed_due_id WHERE fd.fixed_customer_id = fc.id AND sda.customer_id = $1 AND (fd.installment_paise <= fd.amount_paid_paise OR sda.allocated_paise <= sda.amount_paid_paise)), 0)
+            ELSE
+              COALESCE((SELECT COUNT(*) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status = 'PAID'), 0)
+            END as paid_installments,
+            CASE WHEN fc.is_shared THEN
+              COALESCE((SELECT COUNT(*) FROM shared_due_allocations sda JOIN fixed_dues fd ON fd.id = sda.fixed_due_id WHERE fd.fixed_customer_id = fc.id AND sda.customer_id = $1 AND fd.installment_paise > fd.amount_paid_paise AND sda.allocated_paise > sda.amount_paid_paise), 0)
+            ELSE
+              COALESCE((SELECT COUNT(*) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status IN ('PENDING','PARTIALLY_PAID','OVERDUE')), 0)
+            END as pending_installments,
             COALESCE((SELECT COUNT(*) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status = 'OVERDUE'), 0) as overdue_installments
      FROM fixed_customers fc
+     JOIN customers c1 ON c1.id = fc.customer_id
+     LEFT JOIN customers c2 ON c2.id = fc.secondary_customer_id
      JOIN fixed_groups fg ON fg.id = fc.group_id
      JOIN fixed_series fs ON fs.series_code = fc.series_code
-     WHERE fc.customer_id = $1
+     WHERE fc.customer_id = $1 OR fc.secondary_customer_id = $1
      ORDER BY fc.id DESC`,
     [id, String(customer.full_name || '')],
   );
@@ -182,20 +207,45 @@ export async function loadCustomerProfilePayload(id: number) {
   >(
     `SELECT bm.*, bg.id as group_id, bg.group_name, bg.group_code, bg.status as group_status,
             bg.start_date as group_start_date, bg.member_count,
-            COALESCE(bm.slot_holder_name, $2) as display_name,
+            CASE WHEN bm.is_shared AND bm.secondary_customer_id = $1 THEN 2 ELSE 1 END as holder_position,
+            CASE WHEN bm.is_shared AND bm.secondary_customer_id = $1 THEN bm.secondary_share_pct ELSE bm.primary_share_pct END as share_pct,
+            CASE WHEN bm.is_shared AND bm.secondary_customer_id = $1 THEN c1.full_name ELSE c2.full_name END as partner_name,
+            CASE WHEN bm.is_shared AND bm.secondary_customer_id = $1 THEN c1.customer_code ELSE c2.customer_code END as partner_code,
+            CASE WHEN bm.is_shared AND bm.secondary_customer_id = $1
+              THEN COALESCE(bm.secondary_slot_holder_name, c2.full_name, $2)
+              ELSE COALESCE(bm.slot_holder_name, c1.full_name, $2)
+            END as display_name,
             bs.name as scheme_name, bs.scheme_code, bs.chit_value_paise, bs.duration_months,
             bs.base_installment_paise, bs.bid_method,
-            COALESCE((SELECT SUM(md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id), 0) as total_paid_paise,
-            COALESCE((SELECT SUM(md.installment_paise - md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise), 0) as outstanding_paise,
+            CASE WHEN bm.is_shared THEN
+              COALESCE((SELECT SUM(sda.amount_paid_paise) FROM shared_due_allocations sda JOIN member_dues md ON md.id = sda.member_due_id WHERE md.bid_member_id = bm.id AND sda.customer_id = $1), 0)
+            ELSE
+              COALESCE((SELECT SUM(md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id), 0)
+            END as total_paid_paise,
+            CASE WHEN bm.is_shared THEN
+              COALESCE((SELECT SUM(LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))) FROM shared_due_allocations sda JOIN member_dues md ON md.id = sda.member_due_id WHERE md.bid_member_id = bm.id AND sda.customer_id = $1 AND md.installment_paise > md.amount_paid_paise), 0)
+            ELSE
+              COALESCE((SELECT SUM(md.installment_paise - md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise), 0)
+            END as outstanding_paise,
             COALESCE((SELECT md.installment_paise FROM member_dues md WHERE md.bid_member_id = bm.id ORDER BY md.month_number DESC LIMIT 1), bs.base_installment_paise) as latest_installment_paise,
             COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_member_id = bm.id), 0) as total_installments,
-            COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status = 'PAID'), 0) as paid_installments,
-            COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise), 0) as pending_installments,
+            CASE WHEN bm.is_shared THEN
+              COALESCE((SELECT COUNT(*) FROM shared_due_allocations sda JOIN member_dues md ON md.id = sda.member_due_id WHERE md.bid_member_id = bm.id AND sda.customer_id = $1 AND (md.installment_paise <= md.amount_paid_paise OR sda.allocated_paise <= sda.amount_paid_paise)), 0)
+            ELSE
+              COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status = 'PAID'), 0)
+            END as paid_installments,
+            CASE WHEN bm.is_shared THEN
+              COALESCE((SELECT COUNT(*) FROM shared_due_allocations sda JOIN member_dues md ON md.id = sda.member_due_id WHERE md.bid_member_id = bm.id AND sda.customer_id = $1 AND md.installment_paise > md.amount_paid_paise AND sda.allocated_paise > sda.amount_paid_paise), 0)
+            ELSE
+              COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise), 0)
+            END as pending_installments,
             COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status = 'OVERDUE'), 0) as overdue_installments
      FROM bid_members bm
+     JOIN customers c1 ON c1.id = bm.customer_id
+     LEFT JOIN customers c2 ON c2.id = bm.secondary_customer_id
      JOIN bid_group bg ON bg.id = bm.bid_group_id
      JOIN bid_scheme bs ON bs.id = bg.scheme_id
-     WHERE bm.customer_id = $1
+     WHERE bm.customer_id = $1 OR bm.secondary_customer_id = $1
      ORDER BY bm.id DESC`,
     [id, String(customer.full_name || '')],
   );
@@ -220,11 +270,14 @@ export async function loadCustomerProfilePayload(id: number) {
             COALESCE(fg.id, bg.id) as group_id,
             COALESCE(fg.group_name, bg.group_name) as group_name,
             COALESCE(fg.group_code, bg.group_code) as group_code,
-            COALESCE(fd.installment_paise, md.installment_paise, p.amount_paise) as amount_due_paise,
+            COALESCE(fc.is_shared, bm.is_shared, FALSE) as is_shared,
+            sda.share_pct,
+            COALESCE(sda.allocated_paise, fd.installment_paise, md.installment_paise, p.amount_paise) as amount_due_paise,
             COALESCE(fd.due_date, md.due_date) as due_date
      FROM payments p
      LEFT JOIN users u ON u.id = p.recorded_by
      LEFT JOIN receipts r ON r.payment_id = p.id
+     LEFT JOIN shared_due_allocations sda ON sda.id = p.shared_due_allocation_id
      LEFT JOIN fixed_customers fc ON fc.id = p.fixed_customer_id
      LEFT JOIN fixed_groups fg ON fg.id = fc.group_id
      LEFT JOIN bid_members bm ON bm.id = p.bid_member_id
@@ -312,7 +365,20 @@ export async function loadCustomerProfilePayload(id: number) {
   }));
 
   const payouts = await pgQuery(
-    `SELECT * FROM payouts WHERE customer_id = $1 ORDER BY payout_date DESC, id DESC`,
+    `SELECT po.*, FALSE as is_shared, 100::smallint as share_pct, po.payout_amount_paise as shared_total_payout_paise
+     FROM payouts po
+     WHERE po.customer_id = $1
+       AND NOT EXISTS (SELECT 1 FROM shared_payout_allocations spa WHERE spa.payout_id = po.id)
+     UNION ALL
+     SELECT po.id, po.payout_code, po.chit_category, spa.customer_id, po.fixed_customer_id, po.bid_month_id,
+            po.month_number, spa.entitlement_paise as payout_amount_paise, po.payout_date, po.payment_method,
+            po.transaction_ref, po.status, po.notes, po.recorded_by, po.is_demo, po.created_at, po.updated_at,
+            po.bid_member_id,
+            TRUE as is_shared, spa.share_pct, po.payout_amount_paise as shared_total_payout_paise
+     FROM payouts po
+     JOIN shared_payout_allocations spa ON spa.payout_id = po.id
+     WHERE spa.customer_id = $1
+     ORDER BY payout_date DESC, id DESC`,
     [id],
   );
 
@@ -397,27 +463,27 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
     }
   }
   if (fixedChit === 'YES') {
-    where += ` AND EXISTS (SELECT 1 FROM fixed_customers fc WHERE fc.customer_id = c.id AND fc.membership_status != 'CANCELLED')`;
+    where += ` AND EXISTS (SELECT 1 FROM fixed_customers fc WHERE (fc.customer_id = c.id OR fc.secondary_customer_id = c.id) AND fc.membership_status != 'CANCELLED')`;
   } else if (fixedChit === 'NO') {
-    where += ` AND NOT EXISTS (SELECT 1 FROM fixed_customers fc WHERE fc.customer_id = c.id AND fc.membership_status != 'CANCELLED')`;
+    where += ` AND NOT EXISTS (SELECT 1 FROM fixed_customers fc WHERE (fc.customer_id = c.id OR fc.secondary_customer_id = c.id) AND fc.membership_status != 'CANCELLED')`;
   }
   if (bidChit === 'YES') {
-    where += ` AND EXISTS (SELECT 1 FROM bid_members bm WHERE bm.customer_id = c.id AND bm.status != 'REMOVED')`;
+    where += ` AND EXISTS (SELECT 1 FROM bid_members bm WHERE (bm.customer_id = c.id OR bm.secondary_customer_id = c.id) AND bm.status != 'REMOVED')`;
   } else if (bidChit === 'NO') {
-    where += ` AND NOT EXISTS (SELECT 1 FROM bid_members bm WHERE bm.customer_id = c.id AND bm.status != 'REMOVED')`;
+    where += ` AND NOT EXISTS (SELECT 1 FROM bid_members bm WHERE (bm.customer_id = c.id OR bm.secondary_customer_id = c.id) AND bm.status != 'REMOVED')`;
   }
   if (chitGroup && chitGroup !== 'ALL') {
     if (chitGroup.startsWith('FIXED:')) {
       const gid = Number(chitGroup.slice(6));
       if (Number.isFinite(gid) && gid > 0) {
         params.push(gid);
-        where += ` AND EXISTS (SELECT 1 FROM fixed_customers fc WHERE fc.customer_id = c.id AND fc.group_id = $${params.length} AND fc.membership_status != 'CANCELLED')`;
+        where += ` AND EXISTS (SELECT 1 FROM fixed_customers fc WHERE (fc.customer_id = c.id OR fc.secondary_customer_id = c.id) AND fc.group_id = $${params.length} AND fc.membership_status != 'CANCELLED')`;
       }
     } else if (chitGroup.startsWith('BID:')) {
       const gid = Number(chitGroup.slice(4));
       if (Number.isFinite(gid) && gid > 0) {
         params.push(gid);
-        where += ` AND EXISTS (SELECT 1 FROM bid_members bm WHERE bm.customer_id = c.id AND bm.bid_group_id = $${params.length} AND bm.status != 'REMOVED')`;
+        where += ` AND EXISTS (SELECT 1 FROM bid_members bm WHERE (bm.customer_id = c.id OR bm.secondary_customer_id = c.id) AND bm.bid_group_id = $${params.length} AND bm.status != 'REMOVED')`;
       }
     }
   }
@@ -426,11 +492,13 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
     `SELECT c.id, c.customer_code, c.full_name, c.mobile, c.alternate_mobile, c.email,
             c.registration_date, c.status, c.kyc_status, c.aadhaar_kyc_status, c.pan_kyc_status,
             c.indirect_customers_json, c.is_demo, c.created_at, c.updated_at,
-            (SELECT COUNT(*) FROM fixed_customers fc WHERE fc.customer_id = c.id AND fc.membership_status = 'ACTIVE') +
-            (SELECT COUNT(*) FROM bid_members bm WHERE bm.customer_id = c.id AND bm.status = 'ACTIVE') as active_memberships,
+            (SELECT COUNT(*) FROM fixed_customers fc WHERE (fc.customer_id = c.id OR fc.secondary_customer_id = c.id) AND fc.membership_status = 'ACTIVE') +
+            (SELECT COUNT(*) FROM bid_members bm WHERE (bm.customer_id = c.id OR bm.secondary_customer_id = c.id) AND bm.status = 'ACTIVE') as active_memberships,
             COALESCE((SELECT SUM(p.amount_paise) FROM payments p WHERE p.customer_id = c.id AND p.payment_status = 'COMPLETED'), 0) as total_paid_paise,
-            COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.customer_id = c.id AND fd.status IN ('PENDING','PARTIALLY_PAID','OVERDUE')), 0) +
-            COALESCE((SELECT SUM(md.installment_paise - md.amount_paid_paise) FROM member_dues md WHERE md.customer_id = c.id AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise), 0) as outstanding_paise
+            COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id WHERE fc.is_shared = FALSE AND fd.customer_id = c.id AND fd.status IN ('PENDING','PARTIALLY_PAID','OVERDUE')), 0) +
+            COALESCE((SELECT SUM(LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))) FROM fixed_dues fd JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id JOIN shared_due_allocations sda ON sda.fixed_due_id = fd.id WHERE fc.is_shared = TRUE AND sda.customer_id = c.id AND fd.installment_paise > fd.amount_paid_paise), 0) +
+            COALESCE((SELECT SUM(md.installment_paise - md.amount_paid_paise) FROM member_dues md JOIN bid_members bm ON bm.id = md.bid_member_id WHERE bm.is_shared = FALSE AND md.customer_id = c.id AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise), 0) +
+            COALESCE((SELECT SUM(LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))) FROM member_dues md JOIN bid_members bm ON bm.id = md.bid_member_id JOIN shared_due_allocations sda ON sda.member_due_id = md.id WHERE bm.is_shared = TRUE AND sda.customer_id = c.id AND md.installment_paise > md.amount_paid_paise), 0) as outstanding_paise
      FROM customers c
      ${where}
      ORDER BY c.id DESC`,
@@ -452,13 +520,15 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
   if (rows.length > 0) {
     const fixedAssocs = await pgQuery<{
       customer_id: number;
+      secondary_customer_id: number | null;
+      is_shared: boolean;
       group_id: number;
       group_code: string;
       group_name: string;
       membership_status: string;
       group_status: string;
     }>(
-      `SELECT fc.customer_id, fg.id as group_id, fg.group_code, fg.group_name,
+      `SELECT fc.customer_id, fc.secondary_customer_id, fc.is_shared, fg.id as group_id, fg.group_code, fg.group_name,
               fc.membership_status, fg.status as group_status
        FROM fixed_customers fc
        JOIN fixed_groups fg ON fg.id = fc.group_id
@@ -467,27 +537,36 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
     );
 
     for (const a of fixedAssocs) {
-      const list = groupMap.get(a.customer_id) || [];
-      list.push({
-        chitCategory: 'FIXED',
+      const entry = {
+        chitCategory: 'FIXED' as const,
         groupId: a.group_id,
         groupCode: a.group_code,
         groupName: a.group_name,
         membershipStatus: a.membership_status,
         groupStatus: a.group_status,
-      });
+        isShared: a.is_shared,
+      };
+      const list = groupMap.get(a.customer_id) || [];
+      list.push(entry);
       groupMap.set(a.customer_id, list);
+      if (a.secondary_customer_id) {
+        const list2 = groupMap.get(a.secondary_customer_id) || [];
+        list2.push(entry);
+        groupMap.set(a.secondary_customer_id, list2);
+      }
     }
 
     const bidAssocs = await pgQuery<{
       customer_id: number;
+      secondary_customer_id: number | null;
+      is_shared: boolean;
       group_id: number;
       group_code: string;
       group_name: string;
       membership_status: string;
       group_status: string;
     }>(
-      `SELECT bm.customer_id, bg.id as group_id, bg.group_code, bg.group_name,
+      `SELECT bm.customer_id, bm.secondary_customer_id, bm.is_shared, bg.id as group_id, bg.group_code, bg.group_name,
               bm.status as membership_status, bg.status as group_status
        FROM bid_members bm
        JOIN bid_group bg ON bg.id = bm.bid_group_id
@@ -496,16 +575,23 @@ customerRouter.get('/', requireAuth, requirePermission('customers.view'), async 
     );
 
     for (const a of bidAssocs) {
-      const list = groupMap.get(a.customer_id) || [];
-      list.push({
-        chitCategory: 'BID',
+      const entry = {
+        chitCategory: 'BID' as const,
         groupId: a.group_id,
         groupCode: a.group_code,
         groupName: a.group_name,
         membershipStatus: a.membership_status,
         groupStatus: a.group_status,
-      });
+        isShared: a.is_shared,
+      };
+      const list = groupMap.get(a.customer_id) || [];
+      list.push(entry);
       groupMap.set(a.customer_id, list);
+      if (a.secondary_customer_id) {
+        const list2 = groupMap.get(a.secondary_customer_id) || [];
+        list2.push(entry);
+        groupMap.set(a.secondary_customer_id, list2);
+      }
     }
   }
 
@@ -1255,7 +1341,22 @@ customerRouter.put(
             client,
           );
           await pgExecute(
+            `UPDATE fixed_customers SET secondary_slot_holder_name = $1 WHERE secondary_customer_id = $2 AND secondary_slot_holder_name = $3`,
+            [updatedIndirects[idx].fullName, id, oldIndirects[idx].fullName],
+            client,
+          );
+          await pgExecute(
             `UPDATE bid_members SET slot_holder_name = $1 WHERE customer_id = $2 AND slot_holder_name = $3`,
+            [updatedIndirects[idx].fullName, id, oldIndirects[idx].fullName],
+            client,
+          );
+          await pgExecute(
+            `UPDATE bid_members SET secondary_slot_holder_name = $1 WHERE secondary_customer_id = $2 AND secondary_slot_holder_name = $3`,
+            [updatedIndirects[idx].fullName, id, oldIndirects[idx].fullName],
+            client,
+          );
+          await pgExecute(
+            `UPDATE shared_due_allocations SET slot_holder_name = $1 WHERE customer_id = $2 AND slot_holder_name = $3`,
             [updatedIndirects[idx].fullName, id, oldIndirects[idx].fullName],
             client,
           );
@@ -1408,8 +1509,8 @@ customerRouter.delete(
 
       const linkedSlots = await pgQueryOne<{ cnt: number }>(
         `SELECT (
-           (SELECT COUNT(*) FROM fixed_customers WHERE customer_id = $1 AND slot_holder_name = $2) +
-           (SELECT COUNT(*) FROM bid_members WHERE customer_id = $1 AND slot_holder_name = $2)
+           (SELECT COUNT(*) FROM fixed_customers WHERE (customer_id = $1 AND slot_holder_name = $2) OR (secondary_customer_id = $1 AND secondary_slot_holder_name = $2)) +
+           (SELECT COUNT(*) FROM bid_members WHERE (customer_id = $1 AND slot_holder_name = $2) OR (secondary_customer_id = $1 AND secondary_slot_holder_name = $2))
          )::int AS cnt`,
         [id, target.fullName],
         client,
@@ -1486,16 +1587,18 @@ customerRouter.delete(
         payment_count: number;
         receipt_count: number;
         payout_count: number;
+        shared_payout_count: number;
       }>(
         `SELECT
-          (SELECT COUNT(*) FROM fixed_customers WHERE customer_id = $1) AS fixed_count,
-          (SELECT COUNT(*) FROM fixed_dues WHERE customer_id = $1) AS fixed_due_count,
-          (SELECT COUNT(*) FROM bid_members WHERE customer_id = $1) AS bid_count,
-          (SELECT COUNT(*) FROM member_dues WHERE customer_id = $1) AS member_due_count,
+          (SELECT COUNT(*) FROM fixed_customers WHERE customer_id = $1 OR secondary_customer_id = $1) AS fixed_count,
+          (SELECT COUNT(*) FROM fixed_dues WHERE customer_id = $1) + (SELECT COUNT(*) FROM shared_due_allocations WHERE chit_category = 'FIXED' AND customer_id = $1) AS fixed_due_count,
+          (SELECT COUNT(*) FROM bid_members WHERE customer_id = $1 OR secondary_customer_id = $1) AS bid_count,
+          (SELECT COUNT(*) FROM member_dues WHERE customer_id = $1) + (SELECT COUNT(*) FROM shared_due_allocations WHERE chit_category = 'BID' AND customer_id = $1) AS member_due_count,
           (SELECT COUNT(*) FROM bid_month WHERE winner_customer_id = $1) AS bid_winner_count,
           (SELECT COUNT(*) FROM payments WHERE customer_id = $1) AS payment_count,
           (SELECT COUNT(*) FROM receipts WHERE customer_id = $1) AS receipt_count,
-          (SELECT COUNT(*) FROM payouts WHERE customer_id = $1) AS payout_count`,
+          (SELECT COUNT(*) FROM payouts WHERE customer_id = $1) AS payout_count,
+          (SELECT COUNT(*) FROM shared_payout_allocations WHERE customer_id = $1) AS shared_payout_count`,
         [id],
         client,
       );
@@ -1508,7 +1611,9 @@ customerRouter.delete(
       if ((deps?.bid_winner_count ?? 0) > 0) blockers.push(`${deps!.bid_winner_count} Bid Chit auction win record(s)`);
       if ((deps?.payment_count ?? 0) > 0) blockers.push(`${deps!.payment_count} payment record(s)`);
       if ((deps?.receipt_count ?? 0) > 0) blockers.push(`${deps!.receipt_count} receipt record(s)`);
-      if ((deps?.payout_count ?? 0) > 0) blockers.push(`${deps!.payout_count} payout record(s)`);
+      if ((deps?.payout_count ?? 0) + (deps?.shared_payout_count ?? 0) > 0) {
+        blockers.push(`${(deps?.payout_count ?? 0) + (deps?.shared_payout_count ?? 0)} payout record(s)`);
+      }
 
       if (blockers.length > 0) {
         return {

@@ -31,6 +31,13 @@ import {
   resolveOrCreateCustomerInTx,
   storeIdempotentResponse,
 } from '../services/customerEnrollmentService';
+import {
+  loadSharedAllocationsMap,
+  recordSharedPayoutAllocationsInTx,
+  resolveSharedMembershipSetupInTx,
+  updateSharedMembershipPctInTx,
+  upsertSharedDueAllocationsInTx,
+} from '../services/sharedMembershipService';
 
 export const bidChitRouter = Router();
 
@@ -238,6 +245,8 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
     }
   >(
     `SELECT bm.*, COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
+            COALESCE(bm.secondary_slot_holder_name, c2.full_name) as secondary_customer_name,
+            c2.customer_code as secondary_customer_code, c2.mobile as secondary_customer_mobile,
             COALESCE((SELECT SUM(md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id), 0) as total_paid_paise,
             COALESCE((SELECT SUM(md.installment_paise - md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status != 'PAID'), 0) as outstanding_paise,
             COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status = 'PAID'), 0) as paid_installments,
@@ -245,6 +254,7 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
             COALESCE((SELECT COUNT(*) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise AND (md.status = 'OVERDUE' OR md.due_date < $1)), 0) as overdue_installments
      FROM bid_members bm
      JOIN customers c ON c.id = bm.customer_id
+     LEFT JOIN customers c2 ON c2.id = bm.secondary_customer_id
      WHERE bm.bid_group_id = $2
      ORDER BY bm.slot_number ASC`,
     [today, id],
@@ -380,13 +390,14 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
     };
   });
 
-  const monthDues = await pgQuery(
+  const rawMonthDues = await pgQuery<{ due_id: number } & Record<string, unknown>>(
     `SELECT md.id as due_id, md.bid_month_id, md.bid_member_id, md.customer_id,
             md.month_number, md.due_date, md.installment_paise, md.amount_paid_paise,
             (md.installment_paise - md.amount_paid_paise) as balance_paise,
             md.status as raw_status,
-            bm.membership_code, bm.slot_number,
+            bm.membership_code, bm.slot_number, bm.is_shared, bm.primary_share_pct, bm.secondary_share_pct,
             COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, bm.slot_holder_name, c.customer_code, c.mobile as customer_mobile,
+            COALESCE(bm.secondary_slot_holder_name, c2.full_name) as secondary_customer_name, c2.customer_code as secondary_customer_code, c2.mobile as secondary_customer_mobile,
             (SELECT p.payment_date FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as paid_date,
             (SELECT p.transaction_ref FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as transaction_ref,
             (SELECT r.id FROM payments p JOIN receipts r ON r.payment_id = p.id WHERE p.member_due_id = md.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as receipt_id,
@@ -394,10 +405,20 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
      FROM member_dues md
      JOIN bid_members bm ON bm.id = md.bid_member_id
      JOIN customers c ON c.id = bm.customer_id
+     LEFT JOIN customers c2 ON c2.id = bm.secondary_customer_id
      WHERE md.bid_group_id = $1
      ORDER BY md.month_number ASC, bm.slot_number ASC`,
     [id],
   );
+
+  const monthDueAllocMap = await loadSharedAllocationsMap(
+    'BID',
+    rawMonthDues.map((d) => Number(d.due_id)),
+  );
+  const monthDues = rawMonthDues.map((d) => ({
+    ...d,
+    holder_allocations: monthDueAllocMap.get(Number(d.due_id)) ?? [],
+  }));
 
   res.json({ group, members, months, monthDues });
 });
@@ -406,6 +427,8 @@ bidChitRouter.get('/members/:memberId', requireAuth, requirePermission('bid_chit
   const memberId = Number(req.params.memberId);
   const member = await pgQueryOne<{ id: number; bid_group_id: number } & Record<string, unknown>>(
     `SELECT bm.*, COALESCE(bm.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
+            COALESCE(bm.secondary_slot_holder_name, c2.full_name) as secondary_customer_name,
+            c2.customer_code as secondary_customer_code, c2.mobile as secondary_customer_mobile,
             bg.group_name, bg.group_code, bg.status as group_status, bg.member_count,
             bs.name as scheme_name, bs.scheme_code, bs.chit_value_paise, bs.duration_months,
             bs.base_installment_paise, bs.bid_method,
@@ -414,6 +437,7 @@ bidChitRouter.get('/members/:memberId', requireAuth, requirePermission('bid_chit
             COALESCE((SELECT SUM(md.installment_paise - md.amount_paid_paise) FROM member_dues md WHERE md.bid_member_id = bm.id AND md.status != 'PAID'), 0) as remaining_paise
      FROM bid_members bm
      JOIN customers c ON c.id = bm.customer_id
+     LEFT JOIN customers c2 ON c2.id = bm.secondary_customer_id
      JOIN bid_group bg ON bg.id = bm.bid_group_id
      JOIN bid_scheme bs ON bs.id = bg.scheme_id
      WHERE bm.id = $1`,
@@ -425,7 +449,7 @@ bidChitRouter.get('/members/:memberId', requireAuth, requirePermission('bid_chit
     return;
   }
 
-  const dues = await pgQuery(
+  const rawDues = await pgQuery<{ id: number } & Record<string, unknown>>(
     `SELECT md.*, (md.installment_paise - md.amount_paid_paise) as balance_paise,
             bmo.auction_date, bmo.applied_bid_paise, bmo.individual_dividend_paise, bmo.is_reserved,
             bmo.payout_paise as month_payout_paise, bmo.winner_customer_id,
@@ -443,6 +467,35 @@ bidChitRouter.get('/members/:memberId', requireAuth, requirePermission('bid_chit
     [memberId],
   );
 
+  const allocMap = await loadSharedAllocationsMap(
+    'BID',
+    rawDues.map((d) => Number(d.id)),
+  );
+  const dues = rawDues.map((d) => ({
+    ...d,
+    holder_allocations: allocMap.get(Number(d.id)) ?? [],
+  }));
+
+  const payoutAllocations = await pgQuery(
+    `SELECT spa.*, po.payout_code, po.payout_date, po.payment_method,
+            COALESCE(spa.slot_holder_name, c.full_name) as customer_name, c.customer_code
+     FROM payouts po
+     JOIN shared_payout_allocations spa ON spa.payout_id = po.id
+     JOIN customers c ON c.id = spa.customer_id
+     WHERE po.bid_member_id = $1
+     ORDER BY po.id ASC, spa.holder_position ASC`,
+    [memberId],
+  );
+
+  const shareHistory = await pgQuery(
+    `SELECT h.*, u.full_name as changed_by_name
+     FROM shared_membership_share_history h
+     LEFT JOIN users u ON u.id = h.changed_by
+     WHERE h.chit_category = 'BID' AND h.bid_member_id = $1
+     ORDER BY h.id DESC`,
+    [memberId],
+  );
+
   const upcomingMonths = await pgQuery(
     `SELECT month_number, due_date, auction_date, is_reserved, installment_paise, status
      FROM bid_month
@@ -455,6 +508,8 @@ bidChitRouter.get('/members/:memberId', requireAuth, requirePermission('bid_chit
     member: { ...member, has_won: member.has_won ? 1 : 0 },
     dues,
     upcomingMonths,
+    payoutAllocations,
+    shareHistory,
   });
 });
 
@@ -469,6 +524,11 @@ bidChitRouter.post(
       customerDetails: inlineCustomerSchema.optional(),
       indirectCustomerId: z.string().trim().max(100).optional().nullable(),
       indirectName: z.string().trim().max(120).optional().nullable(),
+      isShared: z.boolean().default(false),
+      secondaryCustomerId: z.number().int().positive().nullable().optional(),
+      secondaryIndirectCustomerId: z.string().trim().max(100).optional().nullable(),
+      secondaryIndirectName: z.string().trim().max(120).optional().nullable(),
+      primarySharePct: z.number().int().min(1).max(99).nullable().optional(),
       joinedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
       withdrawalMonth: z.number().int().positive().nullable().optional(),
       idempotencyKey: z.string().max(120).optional(),
@@ -573,6 +633,19 @@ bidChitRouter.post(
           indirectName: d.indirectName,
         });
 
+        const sharedSetup = await resolveSharedMembershipSetupInTx({
+          client,
+          primaryCustomer: resolvedCustomer,
+          isShared: d.isShared,
+          secondaryCustomerId: d.secondaryCustomerId,
+          secondaryIndirectCustomerId: d.secondaryIndirectCustomerId,
+          secondaryIndirectName: d.secondaryIndirectName,
+          primarySharePct: d.primarySharePct,
+          registrationDate: d.joinedDate,
+          user: req.user,
+          ipAddress: req.ip,
+        });
+
         const nextSlotRow = await pgQueryOne<{ max_slot: number }>(
           'SELECT COALESCE(MAX(slot_number), 0) as max_slot FROM bid_members WHERE bid_group_id = $1',
           [groupId],
@@ -584,8 +657,11 @@ bidChitRouter.post(
         const membershipCode = `BDM-${String(newMemberId).padStart(4, '0')}`;
 
         const created = await pgQueryOne(
-          `INSERT INTO bid_members (id, membership_code, bid_group_id, customer_id, slot_number, has_won, won_month, joined_date, slot_holder_name)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          `INSERT INTO bid_members (
+            id, membership_code, bid_group_id, customer_id, slot_number, has_won, won_month,
+            joined_date, slot_holder_name, is_shared, secondary_customer_id, secondary_slot_holder_name,
+            primary_share_pct, secondary_share_pct
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
            RETURNING *`,
           [
             newMemberId,
@@ -597,6 +673,11 @@ bidChitRouter.post(
             requestedWonMonth,
             d.joinedDate,
             slotHolderName,
+            sharedSetup.isShared,
+            sharedSetup.secondaryCustomer?.id ?? null,
+            sharedSetup.secondarySlotHolderName,
+            sharedSetup.primarySharePct,
+            sharedSetup.secondarySharePct,
           ],
           client,
         );
@@ -610,11 +691,12 @@ bidChitRouter.post(
         }>(`SELECT * FROM bid_month WHERE bid_group_id = $1 AND status = 'FINALIZED'`, [groupId], client);
 
         for (const fm of finalizedMonths) {
-          await client.query(
+          const insertedDue = await pgQueryOne<{ id: number }>(
             `INSERT INTO member_dues (
               bid_month_id, bid_group_id, bid_member_id, customer_id, month_number, due_date, installment_paise, amount_paid_paise, status
             ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8)
-            ON CONFLICT (bid_month_id, bid_member_id) DO NOTHING`,
+            ON CONFLICT (bid_month_id, bid_member_id) DO NOTHING
+            RETURNING id`,
             [
               fm.id,
               groupId,
@@ -625,7 +707,22 @@ bidChitRouter.post(
               fm.installment_paise,
               fm.is_reserved ? 'COMPANY_RESERVED' : 'PENDING',
             ],
+            client,
           );
+          if (sharedSetup.isShared && sharedSetup.secondaryCustomer && insertedDue) {
+            await upsertSharedDueAllocationsInTx({
+              client,
+              chitCategory: 'BID',
+              dueId: insertedDue.id,
+              totalInstallmentPaise: fm.installment_paise,
+              primaryCustomerId: resolvedCustomer.id,
+              primarySlotHolderName: slotHolderName,
+              secondaryCustomerId: sharedSetup.secondaryCustomer.id,
+              secondarySlotHolderName: sharedSetup.secondarySlotHolderName,
+              primarySharePct: sharedSetup.primarySharePct,
+              status: fm.is_reserved ? 'COMPANY_RESERVED' : 'PENDING',
+            });
+          }
         }
 
         await recordAuditLog(
@@ -639,6 +736,10 @@ bidChitRouter.post(
               customerId: resolvedCustomer.id,
               customerCode: resolvedCustomer.customer_code,
               customerName: resolvedCustomer.full_name,
+              isShared: sharedSetup.isShared,
+              secondaryCustomerId: sharedSetup.secondaryCustomer?.id ?? null,
+              primarySharePct: sharedSetup.primarySharePct,
+              secondarySharePct: sharedSetup.secondarySharePct,
             },
             ipAddress: req.ip,
           },
@@ -781,6 +882,17 @@ bidChitRouter.delete(
         };
       }
 
+      await client.query(
+        `DELETE FROM shared_due_allocations
+         WHERE chit_category = 'BID'
+           AND member_due_id IN (SELECT id FROM member_dues WHERE bid_member_id = $1)`,
+        [memberId],
+      );
+      await client.query(
+        `DELETE FROM shared_membership_share_history
+         WHERE chit_category = 'BID' AND bid_member_id = $1`,
+        [memberId],
+      );
       await client.query('DELETE FROM member_dues WHERE bid_member_id = $1', [memberId]);
       await client.query('DELETE FROM bid_members WHERE id = $1', [memberId]);
 
@@ -1047,8 +1159,17 @@ bidChitRouter.post(
         };
       }
 
-      const activeMembers = await pgQuery<{ id: number; customer_id: number }>(
-        `SELECT id, customer_id FROM bid_members WHERE bid_group_id = $1 AND status = 'ACTIVE'`,
+      const activeMembers = await pgQuery<{
+        id: number;
+        customer_id: number;
+        slot_holder_name: string | null;
+        is_shared: boolean;
+        secondary_customer_id: number | null;
+        secondary_slot_holder_name: string | null;
+        primary_share_pct: number;
+      }>(
+        `SELECT id, customer_id, slot_holder_name, is_shared, secondary_customer_id, secondary_slot_holder_name, primary_share_pct
+         FROM bid_members WHERE bid_group_id = $1 AND status = 'ACTIVE'`,
         [group.id],
         client,
       );
@@ -1208,14 +1329,15 @@ bidChitRouter.post(
             ? scheme.baseInstallmentPaise
             : calc.installmentPaise;
 
-        await client.query(
+        const insertedDue = await pgQueryOne<{ id: number }>(
           `INSERT INTO member_dues (
             bid_month_id, bid_group_id, bid_member_id, customer_id, month_number, due_date, installment_paise, amount_paid_paise, status
           ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, $8)
           ON CONFLICT (bid_month_id, bid_member_id) DO UPDATE SET
             installment_paise = EXCLUDED.installment_paise,
             status = EXCLUDED.status,
-            updated_at = NOW()`,
+            updated_at = NOW()
+          RETURNING id`,
           [
             monthRecord.id,
             group.id,
@@ -1226,7 +1348,22 @@ bidChitRouter.post(
             memberInstallment,
             calc.isReserved ? 'COMPANY_RESERVED' : 'PENDING',
           ],
+          client,
         );
+        if (m.is_shared && m.secondary_customer_id && insertedDue) {
+          await upsertSharedDueAllocationsInTx({
+            client,
+            chitCategory: 'BID',
+            dueId: insertedDue.id,
+            totalInstallmentPaise: memberInstallment,
+            primaryCustomerId: m.customer_id,
+            primarySlotHolderName: m.slot_holder_name,
+            secondaryCustomerId: m.secondary_customer_id,
+            secondarySlotHolderName: m.secondary_slot_holder_name,
+            primarySharePct: m.primary_share_pct,
+            status: calc.isReserved ? 'COMPANY_RESERVED' : 'PENDING',
+          });
+        }
       }
 
       await client.query(
@@ -1330,6 +1467,12 @@ bidChitRouter.post(
         };
       }
 
+      await client.query(
+        `DELETE FROM shared_due_allocations
+         WHERE chit_category = 'BID'
+           AND member_due_id IN (SELECT id FROM member_dues WHERE bid_month_id = $1)`,
+        [bidMonthId],
+      );
       await client.query('DELETE FROM member_dues WHERE bid_month_id = $1', [bidMonthId]);
       if (month.winner_member_id) {
         await client.query(
@@ -1644,6 +1787,71 @@ bidChitRouter.patch(
   },
 );
 
+bidChitRouter.patch(
+  '/members/:memberId/shared-percentage',
+  requireAuth,
+  requirePermission('bid_chit.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const memberId = Number(req.params.memberId);
+    if (!Number.isSafeInteger(memberId) || memberId <= 0) {
+      res.status(400).json({ error: 'Invalid Bid Chit member ID.' });
+      return;
+    }
+
+    const schema = z.object({
+      primarySharePct: z.number().int().min(1).max(99),
+      effectiveFromMonth: z.number().int().min(1).max(40),
+      reason: z.string().trim().min(5, 'Enter a short reason (min 5 characters) for the audit trail.').max(500),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid shared percentage update payload.',
+      });
+      return;
+    }
+
+    const outcome = await runPgTransaction(async (client) => {
+      const updated = await updateSharedMembershipPctInTx({
+        client,
+        chitCategory: 'BID',
+        membershipId: memberId,
+        newPrimaryPct: parsed.data.primarySharePct,
+        effectiveFromMonth: parsed.data.effectiveFromMonth,
+        reason: parsed.data.reason,
+        actorUserId: getActorUserId(req.user),
+      });
+      if (!updated.ok) return updated;
+
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'BID_SHARED_PERCENTAGE_UPDATED',
+          entityType: 'bid_members',
+          entityId: memberId,
+          details: {
+            effectiveFromMonth: parsed.data.effectiveFromMonth,
+            previousPrimaryPct: updated.previousPrimaryPct,
+            previousSecondaryPct: updated.previousSecondaryPct,
+            newPrimaryPct: updated.newPrimaryPct,
+            newSecondaryPct: updated.newSecondaryPct,
+            reason: parsed.data.reason,
+          },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+      return updated;
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.statusCode).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome);
+  },
+);
+
 bidChitRouter.post(
   '/auctions/:bidMonthId/payout',
   requireAuth,
@@ -1776,6 +1984,45 @@ bidChitRouter.post(
       );
 
       if (targetMemberId) {
+        const winMember = await pgQueryOne<{
+          is_shared: boolean;
+          customer_id: number;
+          slot_holder_name: string | null;
+          secondary_customer_id: number | null;
+          secondary_slot_holder_name: string | null;
+          primary_share_pct: number;
+        }>(
+          `SELECT is_shared, customer_id, slot_holder_name, secondary_customer_id, secondary_slot_holder_name, primary_share_pct
+           FROM bid_members WHERE id = $1`,
+          [targetMemberId],
+          client,
+        );
+        if (kycPayoutPolicy?.kyc_require_before_payout && winMember?.is_shared && winMember.secondary_customer_id) {
+          const secKyc = await pgQueryOne<{ kyc_status: string }>(
+            'SELECT kyc_status FROM customers WHERE id = $1',
+            [winMember.secondary_customer_id],
+            client,
+          );
+          if (secKyc && secKyc.kyc_status !== 'VERIFIED') {
+            return {
+              errorStatus: 403,
+              error: `Second holder KYC must be VERIFIED before payout disbursement (current: ${secKyc.kyc_status}).`,
+            };
+          }
+        }
+        if (winMember?.is_shared && winMember.secondary_customer_id) {
+          await recordSharedPayoutAllocationsInTx({
+            client,
+            payoutId,
+            totalPayoutPaise: month.payout_paise,
+            primaryCustomerId: winMember.customer_id,
+            primarySlotHolderName: winMember.slot_holder_name,
+            secondaryCustomerId: winMember.secondary_customer_id,
+            secondarySlotHolderName: winMember.secondary_slot_holder_name,
+            primarySharePct: winMember.primary_share_pct,
+          });
+        }
+
         await client.query(
           `UPDATE bid_members
            SET has_won = TRUE, won_month = COALESCE(won_month, $1), updated_at = NOW()

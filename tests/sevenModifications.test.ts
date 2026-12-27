@@ -480,7 +480,7 @@ describe('Seven Functional Modifications — End-to-End PostgreSQL & UI Invarian
       path.resolve(process.cwd(), 'src', 'components', 'CustomerMonthlyPayments.tsx'),
       'utf8',
     );
-    expect(monthlySrc).toContain("t('Download Receipt')");
+    expect(monthlySrc).not.toContain("t('Download Receipt')");
     expect(monthlySrc).toContain("t('Download Monthly Bill')");
     expect(monthlySrc).not.toContain('Download Statement PDF');
 

@@ -32,6 +32,10 @@ interface ReceiptDetailPayload {
     payout_status?: string | null;
     due_date?: string | null;
     customer_month_slots?: CustomerMonthSlotSummary[];
+    is_shared?: boolean;
+    share_pct?: number | null;
+    holder_share_paise?: number | null;
+    shared_total_paise?: number | null;
   };
   company: {
     company_name: string;
@@ -94,6 +98,10 @@ export function receiptPayload(d: ReceiptDetailPayload, info: {
     payoutStatus: d.receipt.payout_status ?? null,
     dueDate: d.receipt.due_date ?? null,
     customerMonthSlots: d.receipt.customer_month_slots ?? [],
+    isShared: Boolean(d.receipt.is_shared),
+    sharePct: d.receipt.share_pct ?? null,
+    holderSharePaise: d.receipt.holder_share_paise ?? null,
+    sharedTotalPaise: d.receipt.shared_total_paise ?? null,
     footerNote: d.receipt.payment_status === 'UNPAID' ? 'Monthly bill. Please retain your receipt after payment.' : d.company.receipt_footer_note,
   };
 }

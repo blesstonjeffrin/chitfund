@@ -4,6 +4,7 @@ import { PaymentStatusFilter, type PaymentFilter, matchesPaymentStatus } from '@
 import { t as tr } from '@/lib/language';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { buildInstallmentWhatsAppLink, isDemoContactMobile } from '@shared/reminders';
+import { formatSharedGroupName, parseValidFirstSharePct } from '@shared/sharedMembership';
 import { formatINR } from '@shared/money';
 import React, { useMemo, useState } from 'react';
 import {
@@ -37,6 +38,45 @@ import {
 } from '@/components/ui/Primitives';
 import { useAuth } from '@/context/AuthContext';
 
+export interface SharedHolderAllocation {
+  id: number;
+  holder_role: 'PRIMARY' | 'SECONDARY';
+  customer_id: number;
+  customer_name: string;
+  customer_code: string;
+  customer_mobile?: string;
+  slot_holder_name?: string | null;
+  share_pct: number;
+  allocated_paise: number;
+  amount_paid_paise: number;
+  balance_paise: number;
+}
+
+export interface SharedPayoutAllocation {
+  id: number;
+  holder_position: 1 | 2;
+  customer_id: number;
+  customer_name?: string;
+  customer_code?: string;
+  slot_holder_name?: string | null;
+  share_pct: number;
+  entitlement_paise: number;
+  payout_status?: string;
+  payout_date?: string | null;
+}
+
+export interface SharedMembershipShareHistoryRow {
+  id: number;
+  previous_primary_pct: number;
+  previous_secondary_pct: number;
+  new_primary_pct: number;
+  new_secondary_pct: number;
+  effective_from_month?: number | null;
+  effective_date?: string | null;
+  reason?: string | null;
+  created_at?: string | null;
+}
+
 export interface InstallmentDueItem {
   id: number;
   month_number: number;
@@ -61,11 +101,15 @@ export interface InstallmentDueItem {
   recorded_by_name?: string | null;
   receipt_id?: number | null;
   receipt_number?: string | null;
+  holder_allocations?: SharedHolderAllocation[];
 }
 
 export interface MemberInstallmentHeaderInfo {
   chitCategory: 'FIXED' | 'BID';
+  membershipId?: number;
+  customerId?: number;
   customerName: string;
+  slotHolderName?: string | null;
   customerCode: string;
   customerMobile: string;
   memberNumber: string;
@@ -86,6 +130,17 @@ export interface MemberInstallmentHeaderInfo {
   hasWon?: number;
   wonMonth?: number | null;
   schemeName?: string;
+  // Shared Membership metadata
+  isShared?: boolean;
+  primarySharePct?: number | null;
+  secondarySharePct?: number | null;
+  secondaryCustomerId?: number | null;
+  secondaryCustomerName?: string | null;
+  secondaryCustomerCode?: string | null;
+  secondaryCustomerMobile?: string | null;
+  secondarySlotHolderName?: string | null;
+  shareHistory?: SharedMembershipShareHistoryRow[];
+  payoutAllocations?: SharedPayoutAllocation[];
 }
 
 function getEffectiveInstallmentStatus(
@@ -101,12 +156,14 @@ export function MemberInstallmentManager({
   info,
   dues,
   upcomingMonthsCount = 0,
+  canEditSharePct = false,
   headerAction,
   onReload,
 }: {
   info: MemberInstallmentHeaderInfo;
   dues: InstallmentDueItem[];
   upcomingMonthsCount?: number;
+  canEditSharePct?: boolean;
   headerAction?: React.ReactNode;
   onReload: () => Promise<void> | void;
 }) {
@@ -122,6 +179,7 @@ export function MemberInstallmentManager({
 
   // Mark as Paid confirmation modal
   const [confirmDue, setConfirmDue] = useState<InstallmentDueItem | null>(null);
+  const [selectedAllocationId, setSelectedAllocationId] = useState<number | null>(null);
   const [payAmountRupees, setPayAmountRupees] = useState('');
   const [payMethod, setPayMethod] = useState<'UPI' | 'CASH' | 'BANK_TRANSFER' | 'CHEQUE' | 'OTHER'>('UPI');
   const [payDate, setPayDate] = useState(today);
@@ -130,6 +188,14 @@ export function MemberInstallmentManager({
   const [paySaving, setPaySaving] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
+
+  // Shared Membership Percentage Edit Modal
+  const [editShareOpen, setEditShareOpen] = useState(false);
+  const [editFirstPctStr, setEditFirstPctStr] = useState('');
+  const [editEffectiveFromMonth, setEditEffectiveFromMonth] = useState('1');
+  const [editShareReason, setEditShareReason] = useState('');
+  const [editShareSaving, setEditShareSaving] = useState(false);
+  const [editShareError, setEditShareError] = useState<string | null>(null);
 
   // Authorized Payment Reversal modal
   const [reversePaymentId, setReversePaymentId] = useState<number | null>(null);
@@ -235,7 +301,12 @@ export function MemberInstallmentManager({
   const openMarkPaidConfirm = (due: InstallmentDueItem) => {
     if (due.balance_paise <= 0 || due.status === 'PAID') return;
     setConfirmDue(due);
-    setPayAmountRupees(String(due.balance_paise / 100));
+    const allocs = due.holder_allocations ?? [];
+    const firstCollectible = allocs.find((a) => a.balance_paise > 0) ?? allocs[0] ?? null;
+    setSelectedAllocationId(firstCollectible ? firstCollectible.id : null);
+    setPayAmountRupees(
+      String((firstCollectible ? firstCollectible.balance_paise : due.balance_paise) / 100),
+    );
     setPayMethod('UPI');
     setPayDate(today);
     setPayRef('');
@@ -253,6 +324,8 @@ export function MemberInstallmentManager({
       return;
     }
 
+    const activeAlloc = confirmDue.holder_allocations?.find((a) => a.id === selectedAllocationId) ?? null;
+
     setPayError(null);
     setPaySaving(true);
     try {
@@ -265,6 +338,8 @@ export function MemberInstallmentManager({
         paymentDate: payDate,
         transactionRef: payRef.trim() || null,
         idempotencyKey: payIdempotencyKey,
+        sharedDueAllocationId: activeAlloc ? activeAlloc.id : undefined,
+        payerCustomerId: activeAlloc ? activeAlloc.customer_id : undefined,
       });
       const recNum = res.receipt?.receipt_number;
       setActionBanner(
@@ -298,6 +373,47 @@ export function MemberInstallmentManager({
       setReverseError(err instanceof Error ? err.message : tr('Reversal failed'));
     } finally {
       setReversing(false);
+    }
+  };
+
+  const handleSaveSharedSharePct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!info.membershipId || editShareSaving) return;
+    const parsed = parseValidFirstSharePct(editFirstPctStr);
+    if (!parsed.ok) {
+      setEditShareError(tr(parsed.error));
+      return;
+    }
+    const effectiveFromMonth = Number(editEffectiveFromMonth);
+    if (!Number.isInteger(effectiveFromMonth) || effectiveFromMonth < 1) {
+      setEditShareError(tr('Select a valid starting month for the percentage change.'));
+      return;
+    }
+    if (editShareReason.trim().length < 5) {
+      setEditShareError(tr('Enter a short reason (min 5 characters) for the audit trail.'));
+      return;
+    }
+    setEditShareError(null);
+    setEditShareSaving(true);
+    try {
+      const endpoint =
+        info.chitCategory === 'FIXED'
+          ? `/api/fixed-chit/memberships/${info.membershipId}/shared-percentage`
+          : `/api/bid-chit/members/${info.membershipId}/shared-percentage`;
+      await api.patch(endpoint, {
+        primarySharePct: parsed.firstPct,
+        effectiveFromMonth,
+        reason: editShareReason.trim(),
+      });
+      setEditShareOpen(false);
+      setActionBanner(
+        `${tr('Updated future shared percentage to')} ${parsed.firstPct}% / ${parsed.secondPct}%.`,
+      );
+      await onReload();
+    } catch (err) {
+      setEditShareError(err instanceof Error ? err.message : tr('Failed to update shared percentage'));
+    } finally {
+      setEditShareSaving(false);
     }
   };
 
@@ -367,7 +483,9 @@ export function MemberInstallmentManager({
               <Layers className="w-3.5 h-3.5 text-[#3676B8]" />
               <span>{tr('Chit Group & Value')}</span>
             </div>
-            <div className="font-bold text-sm text-[#14243A] mt-0.5">{info.groupName}</div>
+            <div className="font-bold text-sm text-[#14243A] mt-0.5">
+              {formatSharedGroupName(info.groupName, info.isShared)}
+            </div>
             <div className="text-[11px] text-[#758195]">
               {info.groupCode} · <CurrencyText paise={info.chitValuePaise} />
             </div>
@@ -469,6 +587,119 @@ export function MemberInstallmentManager({
           </div>
         </Card>
       </div>
+
+      {/* 2B. SHARED MEMBERSHIP HOLDERS, PAYOUT SPLIT & HISTORY */}
+      {info.isShared && (
+        <Card
+          title={tr('Shared Membership Details')}
+          subtitle={tr('Single group membership slot shared across two customers')}
+          action={
+            canEditSharePct && info.membershipId ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const defaultEffectiveMonth =
+                    dues.find((d) => d.amount_paid_paise === 0 && d.balance_paise > 0)?.month_number ??
+                    dues[dues.length - 1]?.month_number ??
+                    1;
+                  setEditFirstPctStr(String(info.primarySharePct ?? 50));
+                  setEditEffectiveFromMonth(String(defaultEffectiveMonth));
+                  setEditShareReason('');
+                  setEditShareError(null);
+                  setEditShareOpen(true);
+                }}
+              >
+                {tr('Edit Share (%)')}
+              </Button>
+            ) : undefined
+          }
+        >
+          <div className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#14243A]">{tr('First Member')}</span>
+                  <Badge tone="info">{info.primarySharePct ?? 50}%</Badge>
+                </div>
+                <div className="font-bold text-sm text-[#182230]">
+                  {info.slotHolderName || info.customerName}
+                </div>
+                <div className="text-[#475569]">
+                  {info.customerCode} · {info.customerMobile || tr('Not Provided')}
+                </div>
+              </div>
+
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-3 space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#14243A]">{tr('Second Member Holder')}</span>
+                  <Badge tone="info">{info.secondarySharePct ?? 50}%</Badge>
+                </div>
+                <div className="font-bold text-sm text-[#182230]">
+                  {info.secondarySlotHolderName || info.secondaryCustomerName || '—'}
+                </div>
+                <div className="text-[#475569]">
+                  {info.secondaryCustomerCode || '—'} · {info.secondaryCustomerMobile || tr('Not Provided')}
+                </div>
+              </div>
+            </div>
+
+            {info.payoutAllocations && info.payoutAllocations.length > 0 && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3 space-y-1.5">
+                <div className="font-semibold text-[#106344]">{tr('Payout Entitlement Split')}</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {info.payoutAllocations.map((pa) => (
+                    <div
+                      key={pa.id}
+                      className="flex items-center justify-between gap-2 rounded bg-white border border-emerald-200 px-2.5 py-1.5"
+                    >
+                      <span>
+                        <strong>{pa.slot_holder_name || pa.customer_name || `${tr('Holder')} #${pa.holder_position}`}</strong> ({pa.share_pct}%)
+                      </span>
+                      <span className="font-bold text-[#16865C]">
+                        <CurrencyText paise={pa.entitlement_paise} />
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {info.shareHistory && info.shareHistory.length > 0 && (
+              <details className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                <summary className="cursor-pointer font-semibold text-[#14243A]">
+                  {tr('Share Change History')} ({info.shareHistory.length})
+                </summary>
+                <div className="mt-2 space-y-1.5">
+                  {info.shareHistory.map((h) => (
+                    <div
+                      key={h.id}
+                      className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-white rounded border border-slate-200 px-2.5 py-1.5"
+                    >
+                      <span className="font-semibold text-[#14243A]">
+                        {h.previous_primary_pct}%/{h.previous_secondary_pct}% → {h.new_primary_pct}%/{h.new_secondary_pct}%
+                      </span>
+                      <span className="text-[#475569]">
+                        {h.effective_from_month != null
+                          ? `${tr('From Month')} ${h.effective_from_month}`
+                          : h.effective_date
+                            ? formatDateDDMMYYYY(h.effective_date)
+                            : ''}
+                        {h.reason ? ` · ${h.reason}` : ''}
+                      </span>
+                      <span className="text-[#758195] tabular-nums">
+                        {h.created_at
+                          ? formatDateDDMMYYYY(String(h.created_at).slice(0, 10))
+                          : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+          </div>
+        </Card>
+      )}
 
       {/* Prepared WhatsApp Draft Preview & Editor Panel (never auto-sends) */}
       {preparedDue && preparedDraft && (
@@ -690,20 +921,46 @@ export function MemberInstallmentManager({
 
                       {/* 3. Installment Amount */}
                       <td className="px-3.5 py-3 text-right tabular-nums font-bold text-[#182230]">
-                        <CurrencyText paise={due.installment_paise} />
+                        <div><CurrencyText paise={due.installment_paise} /></div>
+                        {due.holder_allocations && due.holder_allocations.length > 0 && (
+                          <div className="mt-1 space-y-0.5 text-[10px] font-normal text-[#475569]">
+                            {due.holder_allocations.map((ha) => (
+                              <div key={ha.id}>
+                                {ha.slot_holder_name || ha.customer_name} ({ha.share_pct}%):{' '}
+                                <strong>{formatINR(ha.allocated_paise)}</strong>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </td>
 
                       {/* 4. Paid Amount */}
                       <td className="px-3.5 py-3 text-right tabular-nums font-semibold text-[#16865C]">
-                        <CurrencyText paise={due.amount_paid_paise} />
+                        <div><CurrencyText paise={due.amount_paid_paise} /></div>
+                        {due.holder_allocations && due.holder_allocations.length > 0 && (
+                          <div className="mt-1 space-y-0.5 text-[10px] font-normal text-[#475569]">
+                            {due.holder_allocations.map((ha) => (
+                              <div key={ha.id}>{formatINR(ha.amount_paid_paise)}</div>
+                            ))}
+                          </div>
+                        )}
                       </td>
 
                       {/* 5. Remaining Amount */}
                       <td className="px-3.5 py-3 text-right tabular-nums font-semibold">
-                        <CurrencyText
-                          paise={Math.max(due.balance_paise, 0)}
-                          className={due.balance_paise > 0 ? 'text-[#D94B4B]' : 'text-[#758195]'}
-                        />
+                        <div>
+                          <CurrencyText
+                            paise={Math.max(due.balance_paise, 0)}
+                            className={due.balance_paise > 0 ? 'text-[#D94B4B]' : 'text-[#758195]'}
+                          />
+                        </div>
+                        {due.holder_allocations && due.holder_allocations.length > 0 && (
+                          <div className="mt-1 space-y-0.5 text-[10px] font-normal text-[#475569]">
+                            {due.holder_allocations.map((ha) => (
+                              <div key={ha.id}>{formatINR(ha.balance_paise)}</div>
+                            ))}
+                          </div>
+                        )}
                       </td>
 
                       {/* 6. Payment Status */}
@@ -862,13 +1119,21 @@ export function MemberInstallmentManager({
         subtitle={`${info.customerName} (${info.customerCode}) · ${info.groupName}`}
         size="sm"
       >
-        {confirmDue && (
+        {confirmDue && (() => {
+          const allocs = confirmDue.holder_allocations ?? [];
+          const activeAlloc = allocs.find((a) => a.id === selectedAllocationId) ?? null;
+          const maxCollectiblePaise = activeAlloc ? activeAlloc.balance_paise : confirmDue.balance_paise;
+          return (
           <form onSubmit={handleConfirmPayment} className="space-y-3.5">
             {payError && <ErrorBanner message={payError} />}
             <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs space-y-1">
               <div className="flex justify-between">
                 <span className="text-[#758195]">{tr('Customer')}:</span>
-                <span className="font-semibold">{info.customerName}</span>
+                <span className="font-semibold">
+                  {activeAlloc
+                    ? `${activeAlloc.slot_holder_name || activeAlloc.customer_name} (${activeAlloc.share_pct}%)`
+                    : info.customerName}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[#758195]">{tr('Installment')}:</span>
@@ -879,17 +1144,51 @@ export function MemberInstallmentManager({
               <div className="flex justify-between">
                 <span className="text-[#758195]">{tr('Open Balance')}:</span>
                 <span className="font-bold text-[#14243A]">
-                  <CurrencyText paise={confirmDue.balance_paise} />
+                  <CurrencyText paise={maxCollectiblePaise} />
                 </span>
               </div>
             </div>
+
+            {allocs.length > 0 && (
+              <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-1.5 text-xs">
+                <div className="font-semibold text-[#14243A]">{tr('Select Paying Holder')}</div>
+                {allocs.map((a) => (
+                  <label
+                    key={a.id}
+                    className={`flex items-center justify-between gap-2 rounded border px-2.5 py-2 cursor-pointer ${
+                      a.id === selectedAllocationId
+                        ? 'border-[#3676B8] bg-white'
+                        : 'border-slate-200 bg-white/70'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <input
+                        type="radio"
+                        name="sharedPayingHolder"
+                        checked={a.id === selectedAllocationId}
+                        onChange={() => {
+                          setSelectedAllocationId(a.id);
+                          setPayAmountRupees(String(a.balance_paise / 100));
+                        }}
+                      />
+                      <span>
+                        <strong>{a.slot_holder_name || a.customer_name}</strong> ({a.share_pct}%)
+                      </span>
+                    </span>
+                    <span className="tabular-nums text-[11px]">
+                      {tr('Bal')}: <strong>{formatINR(a.balance_paise)}</strong>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
 
             <InputField
               label={tr('Payment Amount (INR)')}
               type="number"
               step="1"
               min="1"
-              max={confirmDue.balance_paise / 100}
+              max={Math.max(1, maxCollectiblePaise / 100)}
               required
               value={payAmountRupees}
               onChange={(e) => setPayAmountRupees(e.target.value)}
@@ -935,7 +1234,86 @@ export function MemberInstallmentManager({
               </Button>
             </div>
           </form>
-        )}
+          );
+        })()}
+      </Modal>
+
+      {/* Edit Shared Percentage Modal */}
+      <Modal
+        open={editShareOpen}
+        onClose={() => !editShareSaving && setEditShareOpen(false)}
+        title={tr('Edit Shared Membership Percentage')}
+        subtitle={`${info.groupName} · ${tr('Applies prospectively to future open periods')}`}
+        size="sm"
+      >
+        <form onSubmit={handleSaveSharedSharePct} className="space-y-3.5">
+          {editShareError && <ErrorBanner message={editShareError} />}
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <InputField
+              label={tr('First Member Share (%)')}
+              type="number"
+              min={1}
+              max={99}
+              step={1}
+              required
+              value={editFirstPctStr}
+              onChange={(e) => setEditFirstPctStr(e.target.value)}
+            />
+            <InputField
+              label={tr('Second Member Share (%)')}
+              readOnly
+              value={(() => {
+                const p = parseValidFirstSharePct(editFirstPctStr);
+                return p.ok ? `${p.secondPct}%` : '—';
+              })()}
+            />
+          </div>
+          <SelectField
+            label={tr('Effective From Month')}
+            value={editEffectiveFromMonth}
+            onChange={(e) => setEditEffectiveFromMonth(e.target.value)}
+          >
+            {(dues.length > 0
+              ? dues
+              : Array.from({ length: 20 }, (_, i) => ({
+                  month_number: i + 1,
+                  due_date: '',
+                  amount_paid_paise: 0,
+                  balance_paise: 1,
+                }))
+            ).map((d) => (
+              <option key={d.month_number} value={d.month_number} disabled={d.amount_paid_paise > 0}>
+                {tr('Month')} {d.month_number}
+                {d.due_date ? ` (${formatDateDDMMYYYY(d.due_date)})` : ''}
+                {d.amount_paid_paise > 0 ? ` — ${tr('Already Paid / Locked')}` : ''}
+              </option>
+            ))}
+          </SelectField>
+          <InputField
+            label={tr('Reason for Change')}
+            required
+            minLength={5}
+            value={editShareReason}
+            onChange={(e) => setEditShareReason(e.target.value)}
+            placeholder={tr('e.g., Holders mutually agreed to revise future split')}
+          />
+          <p className="text-[11px] text-[#475569]">
+            {tr('Paid installments, finalized auctions, and disbursed payouts keep their original percentages.')}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={editShareSaving}
+              onClick={() => setEditShareOpen(false)}
+            >
+              {tr('Cancel')}
+            </Button>
+            <Button type="submit" loading={editShareSaving}>
+              {tr('Save Percentage')}
+            </Button>
+          </div>
+        </form>
       </Modal>
 
       {/* Authorized Payment Reversal Modal */}

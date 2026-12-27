@@ -1,8 +1,9 @@
 import { CustomerMonthlyPayments, type ScheduledDue } from '@/components/CustomerMonthlyPayments';
 import { PaymentLabel, installmentStatus } from '@/components/PaymentStatusFilter';
-import { ReceiptWhatsAppActions } from '@/components/ReceiptWhatsAppActions';
+import { WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { formatDirectIndirectName, type IndirectCustomerEntry } from '@shared/indirectCustomers';
+import { formatSharedGroupName } from '@shared/sharedMembership';
 import { extractAddressFromGasBillFile, extractIdNumberFromKycFile } from '@/lib/gasBillExtractor';
 import { compressDocumentToMaxBytes } from '@/lib/documentCompressor';
 import { KYC_MAX_FILE_SIZE_BYTES } from '@shared/kycEngine';
@@ -64,7 +65,7 @@ import {
 import { downloadCsv } from '@/lib/csvExport';
 import type { CustomerExportPayload } from '@/lib/pdfGenerator';
 import { formatINR } from '@shared/money';
-import { isDemoContactMobile } from '@shared/reminders';
+import { buildPaymentReceiptWhatsAppLink, isDemoContactMobile } from '@shared/reminders';
 
 interface AssociatedGroupSummary {
   chitCategory: 'FIXED' | 'BID';
@@ -73,6 +74,8 @@ interface AssociatedGroupSummary {
   groupName: string;
   membershipStatus: string;
   groupStatus: string;
+  isShared?: boolean;
+  sharePct?: number;
 }
 
 interface CustomerRow {
@@ -140,6 +143,11 @@ interface CustomerProfileData {
     payout_status: string;
     membership_status: string;
     current_payment_status: string;
+    is_shared?: boolean;
+    share_pct?: number;
+    shared_role?: 'PRIMARY' | 'SECONDARY';
+    partner_name?: string | null;
+    partner_customer_code?: string | null;
   }>;
   bidMemberships: Array<{
     id: number;
@@ -162,6 +170,11 @@ interface CustomerProfileData {
     outstanding_paise: number;
     status: string;
     current_payment_status: string;
+    is_shared?: boolean;
+    share_pct?: number;
+    shared_role?: 'PRIMARY' | 'SECONDARY';
+    partner_name?: string | null;
+    partner_customer_code?: string | null;
   }>;
   payments: Array<{
     id: number;
@@ -181,6 +194,8 @@ interface CustomerProfileData {
     receipt_id?: number | null;
     receipt_number?: string | null;
     transaction_ref: string | null;
+    is_shared?: boolean;
+    share_pct?: number | null;
   }>;
   outstandingDues: Array<{
     chit_category: 'FIXED' | 'BID';
@@ -194,6 +209,9 @@ interface CustomerProfileData {
     amount_paid_paise: number;
     balance_paise: number;
     status: string;
+    is_shared?: boolean;
+    share_pct?: number | null;
+    shared_total_paise?: number | null;
   }>;
   installmentSchedule?: Omit<ScheduledDue, 'membership_code'>[];
   receipts: Array<{
@@ -238,6 +256,8 @@ interface LedgerRow {
   receiptId: number | null;
   receiptNumber: string;
   transactionRef: string;
+  isShared?: boolean;
+  sharePct?: number | null;
 }
 
 const EMPTY_FORM = {
@@ -762,6 +782,8 @@ export function CustomersPage({
         receiptId: p.receipt_id ?? null,
         receiptNumber: p.receipt_number || '—',
         transactionRef: p.transaction_ref || '—',
+        isShared: Boolean(p.is_shared),
+        sharePct: p.share_pct ?? null,
       });
     }
 
@@ -782,6 +804,8 @@ export function CustomersPage({
         receiptId: null,
         receiptNumber: '—',
         transactionRef: '—',
+        isShared: Boolean(d.is_shared),
+        sharePct: d.share_pct ?? null,
       });
     }
 
@@ -895,7 +919,7 @@ export function CustomersPage({
           <div className="flex flex-wrap items-center gap-1 max-w-[260px]">
             {visible.map((g, idx) => (
               <Badge key={`${g.chitCategory}-${g.groupId}-${idx}`} tone={g.chitCategory === 'FIXED' ? 'navy' : 'info'}>
-                {g.chitCategory === 'FIXED' ? 'Fixed' : 'Bid'}: {g.groupName}
+                {g.chitCategory === 'FIXED' ? 'Fixed' : 'Bid'}: {formatSharedGroupName(g.groupName, g.isShared)}
               </Badge>
             ))}
             {extra > 0 && <Badge tone="neutral">+{extra}</Badge>}
@@ -1677,10 +1701,18 @@ export function CustomersPage({
                                 {pagedFixedMemberships.map((fm) => (
                                   <tr key={fm.id} className="hover:bg-[#F8FAFC]">
                                     <td className="px-3 py-2.5">
-                                      <div className="font-semibold text-[#182230]">{fm.group_name}</div>
+                                      <div className="font-semibold text-[#182230]">
+                                        {formatSharedGroupName(fm.group_name, fm.is_shared)}
+                                      </div>
                                       <div className="text-[11px] text-[#758195]">
                                         {fm.group_code} · Series {fm.series_code}
                                       </div>
+                                      {fm.is_shared && (
+                                        <div className="text-[11px] font-semibold text-indigo-700 mt-0.5">
+                                          {tr('Your Share')}: {fm.share_pct ?? 50}%
+                                          {fm.partner_name ? ` · ${tr('Co-Holder')}: ${fm.partner_name}` : ''}
+                                        </div>
+                                      )}
                                       {fm.slot_holder_name && fm.slot_holder_name !== c.full_name && (
                                         <div className="text-[11px] font-semibold text-blue-700 mt-0.5">
                                           {fm.slot_holder_name}
@@ -1793,10 +1825,18 @@ export function CustomersPage({
                                 {pagedBidMemberships.map((bm) => (
                                   <tr key={bm.id} className="hover:bg-[#F8FAFC]">
                                     <td className="px-3 py-2.5">
-                                      <div className="font-semibold text-[#182230]">{bm.group_name}</div>
+                                      <div className="font-semibold text-[#182230]">
+                                        {formatSharedGroupName(bm.group_name, bm.is_shared)}
+                                      </div>
                                       <div className="text-[11px] text-[#758195]">
                                         {bm.group_code} · {bm.scheme_name}
                                       </div>
+                                      {bm.is_shared && (
+                                        <div className="text-[11px] font-semibold text-indigo-700 mt-0.5">
+                                          {tr('Your Share')}: {bm.share_pct ?? 50}%
+                                          {bm.partner_name ? ` · ${tr('Co-Holder')}: ${bm.partner_name}` : ''}
+                                        </div>
+                                      )}
                                       {bm.slot_holder_name && bm.slot_holder_name !== c.full_name && (
                                         <div className="text-[11px] font-semibold text-blue-700 mt-0.5">
                                           {bm.slot_holder_name}
@@ -2089,11 +2129,16 @@ export function CustomersPage({
                           key: 'group',
                           header: tr('Chit Group'),
                           render: (r) => (
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-medium text-[#182230]">{r.groupName}</span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium text-[#182230]">
+                                {formatSharedGroupName(r.groupName, r.isShared)}
+                              </span>
                               <Badge tone={r.chitCategory === 'FIXED' ? 'navy' : 'info'}>
                                 {r.chitCategory === 'FIXED' ? 'Fixed' : 'Bid'}
                               </Badge>
+                              {r.isShared && r.sharePct != null && (
+                                <Badge tone="neutral">{r.sharePct}%</Badge>
+                              )}
                             </div>
                           ),
                         },
@@ -2145,17 +2190,18 @@ export function CustomersPage({
                                 )}
                               </div>
                               {r.receiptId && hasPermission('receipts.view') && (
-                                <ReceiptWhatsAppActions
+                                <WhatsAppShareButton
                                   compact
-                                  receiptId={r.receiptId}
-                                  customerName={c.full_name}
-                                  customerMobile={c.mobile}
-                                  amountPaise={r.amountPaidPaise}
-                                  paymentDate={r.date}
-                                  receiptNumber={r.receiptNumber !== '—' ? r.receiptNumber : null}
-                                  groupName={r.groupName}
-                                  monthNumber={r.monthNumber}
-                                  transactionRef={r.transactionRef !== '—' ? r.transactionRef : null}
+                                  result={buildPaymentReceiptWhatsAppLink({
+                                    customerName: c.full_name,
+                                    customerMobile: c.mobile,
+                                    amountPaise: r.amountPaidPaise,
+                                    paymentDate: r.date,
+                                    receiptNumber: r.receiptNumber !== '—' ? r.receiptNumber : null,
+                                    groupName: formatSharedGroupName(r.groupName, r.isShared),
+                                    monthNumber: r.monthNumber,
+                                    transactionRef: r.transactionRef !== '—' ? r.transactionRef : null,
+                                  })}
                                   onError={(msg) => setReceiptActionError(msg)}
                                   onSuccess={() => setReceiptActionError(null)}
                                 />

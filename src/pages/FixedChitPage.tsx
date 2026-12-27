@@ -25,9 +25,17 @@ import {
 import {
   MemberInstallmentManager,
   type InstallmentDueItem,
+  type SharedMembershipShareHistoryRow,
+  type SharedPayoutAllocation,
 } from '@/components/MemberInstallmentManager';
 import { MemberPicker, type MemberPickerCustomer } from '@/components/MemberPicker';
 import { IndirectSlotSelector, type SlotSelectionMode } from '@/components/IndirectSlotSelector';
+import {
+  SharedMembershipSelector,
+  createInitialSharedMembershipState,
+  type SharedMembershipFormState,
+} from '@/components/SharedMembershipSelector';
+import { splitAmountBySharePct, validateSharedMembershipInput } from '@shared/sharedMembership';
 import { api } from '@/lib/api';
 import {
   Badge,
@@ -86,8 +94,17 @@ export interface FixedMembershipRow {
   membership_code: string;
   customer_id: number;
   customer_name: string;
+  slot_holder_name?: string | null;
   customer_code: string;
   customer_mobile?: string;
+  is_shared?: boolean | number;
+  secondary_customer_id?: number | null;
+  secondary_customer_name?: string | null;
+  secondary_customer_code?: string | null;
+  secondary_customer_mobile?: string | null;
+  secondary_slot_holder_name?: string | null;
+  primary_share_pct?: number | null;
+  secondary_share_pct?: number | null;
   source_installment_paise?: number;
   source_month_number?: number;
   group_id: number;
@@ -297,6 +314,29 @@ export function FixedChitPage({
     membership: FixedMembershipRow;
     dues: FixedDueRow[];
     payout: { payout_code: string; payout_date: string; payment_method: string } | null;
+    shareHistory?: Array<{
+      id: number;
+      previous_primary_pct: number;
+      previous_secondary_pct: number;
+      new_primary_pct: number;
+      new_secondary_pct: number;
+      effective_from_month?: number | null;
+      effective_date?: string | null;
+      reason?: string | null;
+      created_at?: string | null;
+    }>;
+    payoutAllocations?: Array<{
+      id: number;
+      holder_position: 1 | 2;
+      customer_id: number;
+      customer_name?: string;
+      customer_code?: string;
+      slot_holder_name?: string | null;
+      share_pct: number;
+      entitlement_paise: number;
+      payout_status?: string;
+      payout_date?: string | null;
+    }>;
   } | null>(null);
 
   // Create Group Modal
@@ -317,6 +357,9 @@ export function FixedChitPage({
   const [slotMode, setSlotMode] = useState<SlotSelectionMode>('direct');
   const [indirectCustomerId, setIndirectCustomerId] = useState('');
   const [newIndirectName, setNewIndirectName] = useState('');
+  const [sharedState, setSharedState] = useState<SharedMembershipFormState>(() =>
+    createInitialSharedMembershipState(),
+  );
   const [regForm, setRegForm] = useState({
     groupId: '',
     withdrawalMonth: 0,
@@ -373,6 +416,8 @@ export function FixedChitPage({
         membership: FixedMembershipRow;
         dues: FixedDueRow[];
         payout: { payout_code: string; payout_date: string; payment_method: string } | null;
+        shareHistory?: SharedMembershipShareHistoryRow[];
+        payoutAllocations?: SharedPayoutAllocation[];
       }>(`/api/fixed-chit/memberships/${id}`);
       setMemberDetail(res);
     } catch (err) {
@@ -447,6 +492,28 @@ export function FixedChitPage({
       return;
     }
 
+    if (sharedState.isShared) {
+      const sharedCheck = validateSharedMembershipInput({
+        isShared: true,
+        primaryCustomerId: selectedCustomerId,
+        secondaryCustomerId: sharedState.secondaryCustomerId,
+        firstSharePctInput: sharedState.primarySharePctInput,
+      });
+      if (!sharedCheck.ok) {
+        setRegError(tr(sharedCheck.error));
+        return;
+      }
+      if (
+        sharedState.secondarySlotMode === 'new_indirect' &&
+        sharedState.secondaryNewIndirectName.trim().length < 2
+      ) {
+        setRegError(
+          tr('Please enter a secondary indirect customer name (at least 2 characters).'),
+        );
+        return;
+      }
+    }
+
     setRegError(null);
     setRegSaving(true);
     try {
@@ -463,6 +530,21 @@ export function FixedChitPage({
         confirmSharedMonth: false,
         registrationDate: businessNow().date,
         idempotencyKey: regIdempotencyKey,
+        ...(sharedState.isShared
+          ? {
+              isShared: true,
+              secondaryCustomerId: sharedState.secondaryCustomerId,
+              secondaryIndirectCustomerId:
+                sharedState.secondarySlotMode === 'existing_indirect'
+                  ? sharedState.secondaryIndirectCustomerId
+                  : null,
+              secondaryIndirectName:
+                sharedState.secondarySlotMode === 'new_indirect'
+                  ? sharedState.secondaryNewIndirectName.trim()
+                  : null,
+              primarySharePct: Number(sharedState.primarySharePctInput.trim()),
+            }
+          : {}),
       });
       setRegModalOpen(false);
       setEnrollSuccess({
@@ -508,6 +590,7 @@ export function FixedChitPage({
     setSlotMode('direct');
     setIndirectCustomerId('');
     setNewIndirectName('');
+    setSharedState(createInitialSharedMembershipState());
     setRegIdempotencyKey(`FX-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
     setRegForm({
       groupId: String(target.id),
@@ -577,8 +660,15 @@ export function FixedChitPage({
     const group = memberships.filter(m => m.group_id === selectedGroupId);
     if (!q) return group;
     const matches = new Set(group.filter(m =>
-      [m.customer_name, m.customer_mobile, m.membership_code, m.customer_code]
-        .some(value => value?.toLowerCase().includes(q))
+      [
+        m.customer_name,
+        m.customer_mobile,
+        m.membership_code,
+        m.customer_code,
+        m.secondary_customer_name,
+        m.secondary_customer_code,
+        m.secondary_customer_mobile,
+      ].some(value => value?.toLowerCase().includes(q))
     ).map(m => m.customer_id));
     return group.filter(m => matches.has(m.customer_id));
   }, [memberships, selectedGroupId, memberSearch]);
@@ -634,7 +724,10 @@ export function FixedChitPage({
         <MemberInstallmentManager
           info={{
             chitCategory: 'FIXED',
+            membershipId: m.id,
+            customerId: m.customer_id,
             customerName: m.customer_name,
+            slotHolderName: m.slot_holder_name ?? null,
             customerCode: m.customer_code,
             customerMobile: m.customer_mobile || '',
             memberNumber: m.membership_code,
@@ -649,8 +742,19 @@ export function FixedChitPage({
             payoutStatus: m.payout_status,
             payoutCode: memberDetail.payout?.payout_code ?? null,
             payoutDate: memberDetail.payout?.payout_date ?? null,
+            isShared: Boolean(m.is_shared),
+            primarySharePct: m.primary_share_pct ?? null,
+            secondarySharePct: m.secondary_share_pct ?? null,
+            secondaryCustomerId: m.secondary_customer_id ?? null,
+            secondaryCustomerName: m.secondary_customer_name ?? null,
+            secondaryCustomerCode: m.secondary_customer_code ?? null,
+            secondaryCustomerMobile: m.secondary_customer_mobile ?? null,
+            secondarySlotHolderName: m.secondary_slot_holder_name ?? null,
+            shareHistory: memberDetail.shareHistory ?? [],
+            payoutAllocations: memberDetail.payoutAllocations ?? [],
           }}
           dues={memberDetail.dues}
+          canEditSharePct={hasPermission('fixed_chit.manage')}
           headerAction={
             <div className="flex flex-wrap items-center gap-2">
               {m.payout_status === 'PENDING' && hasPermission('fixed_chit.manage') && (
@@ -1102,7 +1206,11 @@ export function FixedChitPage({
             <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs space-y-1">
               <div className="flex justify-between">
                 <span className="text-[#758195]">{tr("Recipient:")}</span>
-                <span className="font-semibold">{activeMemberForPayout.customer_name}</span>
+                <span className="font-semibold">
+                  {activeMemberForPayout.is_shared
+                    ? `${activeMemberForPayout.slot_holder_name || activeMemberForPayout.customer_name} & ${activeMemberForPayout.secondary_slot_holder_name || activeMemberForPayout.secondary_customer_name || ''}`
+                    : activeMemberForPayout.customer_name}
+                </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[#758195]">{tr("Payout Amount:")}</span>
@@ -1110,6 +1218,24 @@ export function FixedChitPage({
                   <CurrencyText paise={activeMemberForPayout.payout_amount_paise} />
                 </span>
               </div>
+              {Boolean(activeMemberForPayout.is_shared) && (() => {
+                const split = splitAmountBySharePct(
+                  activeMemberForPayout.payout_amount_paise,
+                  activeMemberForPayout.primary_share_pct ?? 50,
+                );
+                return (
+                  <div className="pt-1.5 mt-1.5 border-t border-slate-200 space-y-1 text-[11px]">
+                    <div className="flex justify-between">
+                      <span>{activeMemberForPayout.slot_holder_name || activeMemberForPayout.customer_name} ({split.firstPct}%)</span>
+                      <strong>{formatINR(split.firstPaise)}</strong>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>{activeMemberForPayout.secondary_slot_holder_name || activeMemberForPayout.secondary_customer_name || tr('Second Member')} ({split.secondPct}%)</span>
+                      <strong>{formatINR(split.secondPaise)}</strong>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
           <InputField
@@ -1261,6 +1387,17 @@ export function FixedChitPage({
                 onChangeMode={setSlotMode}
                 onChangeIndirectCustomerId={setIndirectCustomerId}
                 onChangeNewIndirectName={setNewIndirectName}
+              />
+              <SharedMembershipSelector
+                kind="fixed"
+                groupId={regForm.groupId}
+                primaryCustomerId={selectedCustomerId}
+                state={sharedState}
+                disabled={regSaving}
+                onChange={(next) => {
+                  setSharedState(next);
+                  setRegError(null);
+                }}
               />
               <SelectField
                 label={tr("Withdrawal Month (Optional · Month 2–20)")}

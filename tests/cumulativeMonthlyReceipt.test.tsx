@@ -587,7 +587,8 @@ describe('Cumulative Monthly Statement Backend API, Payment Lifecycle, Security 
         ] as ScheduledDue[]}
       />,
     );
-    expect(uiHtml).toContain('Download Receipt');
+    expect(uiHtml).not.toContain('Download Receipt');
+    expect(uiHtml).toContain('Download Monthly Bill');
     expect(uiHtml).toContain('Previous Pending');
     expect(uiHtml).toContain('Current Month Bill');
     expect(uiHtml).toContain('Total Amount Due');

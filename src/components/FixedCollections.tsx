@@ -10,6 +10,7 @@ import { api } from '@/lib/api';
 import { isTamil, t } from '@/lib/language';
 import { useAuth } from '@/context/AuthContext';
 import type { FixedMembershipRow as Member } from '@/pages/FixedChitPage';
+import type { SharedHolderAllocation } from '@/components/MemberInstallmentManager';
 import { Button, ErrorBanner, InputField, Modal, SelectField } from './ui/Primitives';
 
 type Due = {
@@ -24,8 +25,9 @@ type Due = {
   receipt_number: string | null;
   receipt_amount: number | null;
   paid_date: string | null;
+  holder_allocations?: SharedHolderAllocation[];
 };
-type Target = { member: Member; due: Due };
+type Target = { member: Member; due: Due; allocation?: SharedHolderAllocation };
 type Props = {
   group: { id: number; group_name: string; group_code: string; status: string };
   members: Member[];
@@ -72,7 +74,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
   const [dues, setDues] = useState<Due[]>();
   const [version, reload] = useState(0);
   const [error, setError] = useState('');
-  const [pay, setPay] = useState<Target & { key: string }>();
+  const [pay, setPay] = useState<Target & { key: string; selectedAllocationId?: number | null }>();
   const [payAmountRupees, setPayAmountRupees] = useState('');
   const [method, setMethod] = useState('UPI');
   const [date, setDate] = useState('');
@@ -94,13 +96,15 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
     if (!pay || busy) return;
 
     const { due, member } = pay;
+    const alloc = due.holder_allocations?.find((a) => a.id === pay.selectedAllocationId) ?? null;
+    const maxAllowedPaise = alloc ? alloc.balance_paise : due.balance_paise;
     const amountPaise = Math.round(Number(payAmountRupees) * 100);
     if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
       setError(t('Please enter a valid payment amount.'));
       return;
     }
-    if (amountPaise > due.balance_paise) {
-      setError(`${t('Payment amount exceeds remaining pending balance')} (${formatINR(due.balance_paise)}).`);
+    if (amountPaise > maxAllowedPaise) {
+      setError(`${t('Payment amount exceeds remaining pending balance')} (${formatINR(maxAllowedPaise)}).`);
       return;
     }
 
@@ -117,6 +121,8 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
         transactionRef: ref.trim() || null,
         idempotencyKey: pay.key,
         settleFixedBalance: amountPaise === due.balance_paise,
+        sharedDueAllocationId: alloc ? alloc.id : undefined,
+        payerCustomerId: alloc ? alloc.customer_id : undefined,
       });
       const updated = {
         ...due,
@@ -126,6 +132,15 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
         receipt_number: result.receipt.receipt_number,
         receipt_amount: amountPaise,
         paid_date: date,
+        holder_allocations: due.holder_allocations?.map((a) =>
+          a.id === alloc?.id
+            ? {
+                ...a,
+                amount_paid_paise: a.amount_paid_paise + amountPaise,
+                balance_paise: Math.max(0, Math.min(due.balance_paise - amountPaise, a.balance_paise - amountPaise)),
+              }
+            : a,
+        ),
       };
       setDues(rows => rows?.map(row => row.id === due.id ? updated : row));
       setSaved({ member, due: updated });
@@ -212,8 +227,31 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
             return (
               <div key={member.id} className="flex items-center gap-x-5 gap-y-3 flex-wrap p-4 border-b border-slate-100 hover:bg-slate-50">
                 <div className="flex-1 min-w-40">
-                  {!multiple && <button className="font-bold text-blue-900 text-left hover:underline" onClick={() => details(member.id)}>{member.customer_name}</button>}
-                  <div className="text-sm text-slate-600">{!multiple && (member.customer_mobile || t('Not Provided')) + ' · '}{member.membership_code}</div>
+                  {!multiple && (
+                    <button className="font-bold text-blue-900 text-left hover:underline" onClick={() => details(member.id)}>
+                      {member.is_shared
+                        ? `${member.slot_holder_name || member.customer_name} & ${member.secondary_slot_holder_name || member.secondary_customer_name || ''}`
+                        : member.customer_name}
+                    </button>
+                  )}
+                  <div className="text-sm text-slate-600">
+                    {!multiple && (member.customer_mobile || t('Not Provided')) + ' · '}
+                    {member.membership_code}
+                    {Boolean(member.is_shared) && (
+                      <span className="ml-2 inline-flex items-center rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                        {t('Shared Membership')} ({member.primary_share_pct ?? 50}%/{member.secondary_share_pct ?? 50}%)
+                      </span>
+                    )}
+                  </div>
+                  {due?.holder_allocations && due.holder_allocations.length > 0 && (
+                    <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-slate-600">
+                      {due.holder_allocations.map((a) => (
+                        <span key={a.id} className="rounded bg-slate-100 px-1.5 py-0.5 tabular-nums">
+                          {a.slot_holder_name || a.customer_name} ({a.share_pct}%): {t('Bal')} {formatINR(a.balance_paise)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <button className="text-xs text-blue-700 underline" onClick={() => details(member.id)}>{t('View Details')}</button>
                 </div>
                 {due && state ? <>
@@ -230,11 +268,18 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
                 <div className="flex flex-wrap items-center gap-2">
                   {active && !paid && !due.awaiting_verification && <>
                     {canPay && <Button icon={<CheckCircle2 size={17}/>} onClick={() => {
+                      const allocs = due.holder_allocations ?? [];
+                      const defaultAlloc = allocs.find((a) => a.balance_paise > 0) ?? allocs[0] ?? null;
                       setError('');
                       setDate(businessNow().date);
                       setRef('');
-                      setPayAmountRupees(String(due.balance_paise / 100));
-                      setPay({ member, due, key: 'FIXED-' + due.id + '-' + Date.now() });
+                      setPayAmountRupees(String((defaultAlloc ? defaultAlloc.balance_paise : due.balance_paise) / 100));
+                      setPay({
+                        member,
+                        due,
+                        key: 'FIXED-' + due.id + '-' + Date.now(),
+                        selectedAllocationId: defaultAlloc ? defaultAlloc.id : null,
+                      });
                     }}>{due.amount_paid_paise > 0 ? t('Pay Balance / Partial') : t('Record Payment')}</Button>}
                     {link ? <a className={waClass} target="_blank" rel="noopener noreferrer" href={link}>
                       <MessageCircle size={17}/> {t('WhatsApp reminder')}
@@ -273,35 +318,74 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
         })}
       <Modal open={!!pay} onClose={close} title={t('Record Installment Payment')} size="sm">
         {pay && (() => {
+          const allocs = pay.due.holder_allocations ?? [];
+          const activeAlloc = allocs.find((a) => a.id === pay.selectedAllocationId) ?? null;
+          const maxCollectiblePaise = activeAlloc ? activeAlloc.balance_paise : pay.due.balance_paise;
           const enteredPaise = Math.round(Number(payAmountRupees || 0) * 100);
-          const remainingAfter = Math.max(0, pay.due.balance_paise - (Number.isFinite(enteredPaise) ? enteredPaise : 0));
+          const remainingAfter = Math.max(0, maxCollectiblePaise - (Number.isFinite(enteredPaise) ? enteredPaise : 0));
           return (
             <form onSubmit={record} className="space-y-4">
               <div className="rounded-xl bg-blue-50 p-4 space-y-1">
-                <div className="font-semibold">{pay.member.customer_name} · {group.group_name} · {pay.member.membership_code}</div>
+                <div className="font-semibold">
+                  {activeAlloc ? `${activeAlloc.slot_holder_name || activeAlloc.customer_name} (${activeAlloc.share_pct}%)` : pay.member.customer_name} · {group.group_name} · {pay.member.membership_code}
+                </div>
                 <div className="text-sm">{t('Month')} {pay.due.month_number} · {dateLabel(pay.due.due_date)}</div>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs pt-1 text-slate-700">
-                  <span>{t('Installment')}: <strong>{formatINR(pay.due.amount_paid_paise + pay.due.balance_paise)}</strong></span>
-                  {pay.due.amount_paid_paise > 0 && (
-                    <span>{t('Already Paid')}: <strong className="text-emerald-700">{formatINR(pay.due.amount_paid_paise)}</strong></span>
+                  <span>{t('Installment')}: <strong>{formatINR(activeAlloc ? activeAlloc.allocated_paise : pay.due.amount_paid_paise + pay.due.balance_paise)}</strong></span>
+                  {(activeAlloc ? activeAlloc.amount_paid_paise : pay.due.amount_paid_paise) > 0 && (
+                    <span>{t('Already Paid')}: <strong className="text-emerald-700">{formatINR(activeAlloc ? activeAlloc.amount_paid_paise : pay.due.amount_paid_paise)}</strong></span>
                   )}
                 </div>
                 <div className="text-xl font-bold mt-1 text-blue-950">
-                  {t('Pending Balance')}: {formatINR(pay.due.balance_paise)}
+                  {t('Pending Balance')}: {formatINR(maxCollectiblePaise)}
                 </div>
               </div>
+              {allocs.length > 0 && (
+                <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-1.5 text-xs">
+                  <div className="font-semibold text-[#14243A]">{t('Select Paying Holder')}</div>
+                  {allocs.map((a) => (
+                    <label
+                      key={a.id}
+                      className={`flex items-center justify-between gap-2 rounded border px-2.5 py-2 cursor-pointer ${
+                        a.id === pay.selectedAllocationId
+                          ? 'border-[#3676B8] bg-white'
+                          : 'border-slate-200 bg-white/70'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name="fixedCollectionHolder"
+                          checked={a.id === pay.selectedAllocationId}
+                          onChange={() => {
+                            setPay({ ...pay, selectedAllocationId: a.id });
+                            setPayAmountRupees(String(a.balance_paise / 100));
+                            setError('');
+                          }}
+                        />
+                        <span>
+                          <strong>{a.slot_holder_name || a.customer_name}</strong> ({a.share_pct}%)
+                        </span>
+                      </span>
+                      <span className="tabular-nums text-[11px]">
+                        {t('Bal')}: <strong>{formatINR(a.balance_paise)}</strong>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              )}
               <div className="space-y-1.5">
                 <InputField
                   label={t('Payment Amount (INR)')}
                   type="number"
                   step="1"
                   min="1"
-                  max={pay.due.balance_paise / 100}
+                  max={Math.max(1, maxCollectiblePaise / 100)}
                   required
                   value={payAmountRupees}
                   onChange={e => { setPayAmountRupees(e.target.value); setError(''); }}
                 />
-                {Number.isFinite(enteredPaise) && enteredPaise > 0 && enteredPaise < pay.due.balance_paise && (
+                {Number.isFinite(enteredPaise) && enteredPaise > 0 && enteredPaise < maxCollectiblePaise && (
                   <p className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
                     {t('Partial payment')}: {t('Remaining pending balance for this customer')}{' '}
                     <strong>{formatINR(remainingAfter)}</strong>

@@ -33,6 +33,7 @@ import { useAuth } from '@/context/AuthContext';
 import { formatINR } from '@shared/money';
 import { type CustomerMonthSlotSummary, type HistoryRow } from '@/lib/pdfGenerator';
 import { buildReferenceBillFromReceiptPayload, downloadBillReceiptImage } from '@/lib/billImageGenerator';
+import { formatSharedGroupName } from '@shared/sharedMembership';
 import { ReceiptWhatsAppActions, WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
 import { buildMonthlyBillWhatsAppLink } from '@shared/reminders';
 
@@ -75,6 +76,10 @@ interface ReceiptListRow {
   transaction_ref: string | null;
   issued_date: string;
   payment_status: string;
+  is_shared?: boolean;
+  share_pct?: number | null;
+  holder_share_paise?: number | null;
+  shared_total_paise?: number | null;
 }
 
 interface ReceiptDetailResponse {
@@ -736,7 +741,7 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
         columns={[
           { key: 'num', header: tr('Receipt #'), render: (r) => <span className="font-semibold text-[#14243A]">{r.receipt_number}</span> },
           { key: 'cust', header: tr("Customer"), render: (r) => `${r.customer_name} (${r.customer_code})` },
-          { key: 'grp', header: tr("Chit Group"), render: (r) => `${r.group_name} (${r.chit_category} M${r.month_number})` },
+          { key: 'grp', header: tr("Chit Group"), render: (r) => `${formatSharedGroupName(r.group_name, r.is_shared)} (${r.chit_category} M${r.month_number})` },
           { key: 'date', header: tr("Date"), render: (r) => formatDateDDMMYYYY(r.issued_date) },
           { key: 'method', header: tr("Method"), render: (r) => tr(r.payment_method.replace('_', ' ')) },
           {
@@ -942,13 +947,18 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
                       {tr("Chit Details")}
                     </div>
                     <div className="text-sm font-bold text-[#14243A] mt-1">
-                      {detail.receipt.group_name}
+                      {formatSharedGroupName(detail.receipt.group_name, detail.receipt.is_shared)}
                     </div>
                     <div className="text-[#475569] mt-0.5">
                       {tr("Chit Type:")}{' '}
                       <strong>
                         {detail.receipt.chit_category === 'FIXED' ? tr("Fixed Chit") : tr("Bid Chit")}
                       </strong>
+                      {detail.receipt.is_shared && detail.receipt.share_pct != null && (
+                        <span>
+                          {' '}· {tr('Your Share')}: <strong>{detail.receipt.share_pct}%</strong>
+                        </span>
+                      )}
                     </div>
                     <div className="text-[#475569]">
                       {tr("Installment Month:")} <strong>{tr("Month")} {detail.receipt.month_number}</strong>
@@ -968,7 +978,15 @@ export function ReceiptsPage({ initialReceiptId }: { initialReceiptId?: number |
                   <tbody>
                     <tr>
                       <td className="px-3 py-3">
-                        {tr("Chit Installment — Month")} {detail.receipt.month_number} ({detail.receipt.group_name})
+                        {tr("Chit Installment — Month")} {detail.receipt.month_number} ({formatSharedGroupName(detail.receipt.group_name, detail.receipt.is_shared)})
+                        {detail.receipt.is_shared && detail.receipt.share_pct != null && detail.receipt.holder_share_paise != null && (
+                          <div className="text-[11px] text-indigo-700 mt-0.5">
+                            {tr('Your Share')} ({detail.receipt.share_pct}%): <CurrencyText paise={detail.receipt.holder_share_paise} />
+                            {detail.receipt.shared_total_paise != null && (
+                              <> / <CurrencyText paise={detail.receipt.shared_total_paise} /></>
+                            )}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-3">{tr(detail.receipt.payment_method.replace('_', ' '))}</td>
                       <td className="px-3 py-3">{detail.receipt.transaction_ref || '—'}</td>

@@ -118,7 +118,7 @@ describe('Change 1: Responsive WhatsApp icon & payment action alignment', () => 
 
     // Minimum 44x44 mobile touch targets aligned cleanly with Buttons (min-h-11 sm:min-h-10)
     expect(html).toContain('min-w-11 min-h-11 sm:min-w-10 sm:min-h-10');
-    expect(html).toContain('Download Receipt');
+    expect(html).not.toContain('Download Receipt');
     expect(html).toContain('Download Monthly Bill');
     expect(html).toContain('Open Customer Chat in WhatsApp');
 
@@ -416,7 +416,7 @@ describe('Change 3: Monthly Receipt PNG Image Model & High-DPI Export', () => {
       'utf8',
     );
     expect(monthlySrc).toContain('downloadMonthlyCustomerBillImage');
-    expect(monthlySrc).toContain('downloadMonthlyStatementImage');
+    expect(monthlySrc).not.toContain('downloadMonthlyStatementImage');
 
     const viteCfg = fs.readFileSync(path.resolve(process.cwd(), 'vite.config.ts'), 'utf8');
     expect(viteCfg).toContain('NetworkOnly');

@@ -14,6 +14,11 @@ export interface CumulativeDueInput {
   withdrawal_month?: number | null;
   payout_status?: string | null;
   has_won?: number | boolean | null;
+  is_shared?: boolean | number | null;
+  share_pct?: number | null;
+  shared_total_paise?: number | null;
+  shared_due_allocation_id?: number | null;
+  max_collectible_paise?: number | null;
   month_number: number;
   due_date: string; // YYYY-MM-DD
   installment_paise: number;
@@ -55,6 +60,9 @@ export interface CarriedForwardMonthBreakdown {
     withdrawalMonth?: number | null;
     payoutStatus?: string | null;
     hasWon?: number | boolean | null;
+    isShared?: boolean;
+    sharePct?: number | null;
+    sharedTotalPaise?: number | null;
     slotHolderName?: string | null;
     monthNumber: number;
     dueDate: string;
@@ -77,6 +85,9 @@ export interface CurrentMonthItemBreakdown {
   withdrawalMonth?: number | null;
   payoutStatus?: string | null;
   hasWon?: number | boolean | null;
+  isShared?: boolean;
+  sharePct?: number | null;
+  sharedTotalPaise?: number | null;
   slotHolderName?: string | null;
   monthNumber: number;
   dueDate: string;
@@ -182,10 +193,10 @@ export function computeCumulativeMonthlyStatement(params: {
 
   const generatedDate = params.generatedDate || businessNow().date;
 
-  // Deduplicate due rows by (chit_category, due_id) in case a caller merges lists.
+  // Deduplicate due rows cleanly (supports multiple allocations only if distinct allocation ids).
   const dedupedDues = new Map<string, CumulativeDueInput>();
   for (const d of dues) {
-    const key = `${d.chit_category}:${d.due_id}`;
+    const key = `${d.chit_category}:${d.due_id}:${d.shared_due_allocation_id ?? 0}`;
     if (!dedupedDues.has(key)) {
       dedupedDues.set(key, d);
     }
@@ -220,7 +231,12 @@ export function computeCumulativeMonthlyStatement(params: {
     const ym = String(d.due_date).slice(0, 7);
     const billed = Math.max(0, Math.round(Number(d.installment_paise || 0)));
     const paid = Math.max(0, Math.min(billed, Math.round(Number(d.amount_paid_paise || 0))));
-    const pending = Math.max(0, billed - paid);
+    const rawPending = Math.max(0, billed - paid);
+    const pending =
+      d.max_collectible_paise !== undefined && d.max_collectible_paise !== null
+        ? Math.min(rawPending, Math.max(0, Math.round(Number(d.max_collectible_paise))))
+        : rawPending;
+    const isSharedRow = Boolean(d.is_shared);
 
     if (ym < selectedMonth) {
       previousBilledPaise += billed;
@@ -255,6 +271,9 @@ export function computeCumulativeMonthlyStatement(params: {
           ...(d.withdrawal_month !== undefined ? { withdrawalMonth: d.withdrawal_month } : {}),
           ...(d.payout_status !== undefined ? { payoutStatus: d.payout_status } : {}),
           ...(d.has_won !== undefined ? { hasWon: d.has_won } : {}),
+          ...(isSharedRow ? { isShared: true } : {}),
+          ...(d.share_pct !== undefined ? { sharePct: d.share_pct } : {}),
+          ...(d.shared_total_paise !== undefined ? { sharedTotalPaise: d.shared_total_paise } : {}),
           slotHolderName: d.slot_holder_name ?? null,
           monthNumber: d.month_number,
           dueDate: formatDateDDMMYYYY(d.due_date),
@@ -281,6 +300,9 @@ export function computeCumulativeMonthlyStatement(params: {
         ...(d.withdrawal_month !== undefined ? { withdrawalMonth: d.withdrawal_month } : {}),
         ...(d.payout_status !== undefined ? { payoutStatus: d.payout_status } : {}),
         ...(d.has_won !== undefined ? { hasWon: d.has_won } : {}),
+        ...(isSharedRow ? { isShared: true } : {}),
+        ...(d.share_pct !== undefined ? { sharePct: d.share_pct } : {}),
+        ...(d.shared_total_paise !== undefined ? { sharedTotalPaise: d.shared_total_paise } : {}),
         slotHolderName: d.slot_holder_name ?? null,
         monthNumber: d.month_number,
         dueDate: d.due_date,
@@ -299,7 +321,10 @@ export function computeCumulativeMonthlyStatement(params: {
   const totalAmountDuePaise = openingPendingPaise + currentMonthBillPaise;
   const cumulativeBilledPaise = previousBilledPaise + currentMonthBillPaise;
   const cumulativePaidPaise = previousPaidPaise + currentMonthPaidPaise;
-  const closingPendingPaise = Math.max(0, totalAmountDuePaise - currentMonthPaidPaise);
+  const closingPendingPaise = Math.min(
+    Math.max(0, totalAmountDuePaise - currentMonthPaidPaise),
+    openingPendingPaise + currentMonthPendingPaise,
+  );
 
   const eligiblePaymentKeys = new Set(
     eligibleDues.map((d) => `${d.chit_category}:${d.due_id}`),
@@ -383,7 +408,7 @@ export function computeCombinedFifoAllocations(params: {
 
   const deduped = new Map<string, CombinedAllocatableDueInput>();
   for (const d of dues) {
-    const key = `${d.chit_category}:${d.due_id}`;
+    const key = `${d.chit_category}:${d.due_id}:${d.shared_due_allocation_id ?? 0}`;
     if (!deduped.has(key)) deduped.set(key, d);
   }
 
@@ -391,7 +416,11 @@ export function computeCombinedFifoAllocations(params: {
     .map((d) => {
       const billed = Math.max(0, Math.round(Number(d.installment_paise || 0)));
       const paid = Math.max(0, Math.min(billed, Math.round(Number(d.amount_paid_paise || 0))));
-      const open = Math.max(0, billed - paid);
+      const rawOpen = Math.max(0, billed - paid);
+      const open =
+        d.max_collectible_paise !== undefined && d.max_collectible_paise !== null
+          ? Math.min(rawOpen, Math.max(0, Math.round(Number(d.max_collectible_paise))))
+          : rawOpen;
       return { raw: d, billed, paid, open, ym: String(d.due_date || '').slice(0, 7) };
     })
     .filter((entry) => /^\d{4}-\d{2}$/.test(entry.ym) && entry.ym <= selectedMonth && entry.open > 0)

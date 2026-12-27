@@ -1,12 +1,13 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { businessNow, formatDateDDMMYYYY, shiftYearMonth } from '@shared/businessDate';
+import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import {
   buildMonthlyBillImageFilename,
   buildStatementFilename,
   computeCumulativeMonthlyStatement,
   type CumulativeMonthlyStatementResult,
 } from '@shared/cumulativeMonthlyStatement';
+import { formatSharedGroupName } from '@shared/sharedMembership';
 import { formatIndianInteger } from '@shared/money';
 import type { BillDetails } from './customerBill';
 import { isTamil } from './language';
@@ -90,15 +91,11 @@ function formatBannerMonthYear(billedYearMonthOrIso?: string | null): { full: st
   const billedYear = /^\d{4}/.test(billedYm) ? billedYm.slice(0, 4) : String(new Date().getFullYear());
   const billedIdx = Math.max(0, Math.min(11, Number(billedYm.slice(5, 7)) - 1));
 
-  // Issue/bill-header month is the following month (e.g., in December, bill covers November -> header: DECEMBER - 2026, footer: CHIT AMOUNT - NOV-2026)
-  const issueYm = shiftYearMonth(billedYm, 1);
-  const issueYear = /^\d{4}/.test(issueYm) ? issueYm.slice(0, 4) : billedYear;
-  const issueIdx = Math.max(0, Math.min(11, Number(issueYm.slice(5, 7)) - 1));
-
+  // Header month directly matches the selected/billed receipt month (e.g., 2026-12 -> DECEMBER - 2026).
   return {
-    full: `${FULL_MONTHS[issueIdx]} - ${issueYear}`,
+    full: `${FULL_MONTHS[billedIdx]} - ${billedYear}`,
     footer: `CHIT AMOUNT - ${SHORT_MONTHS[billedIdx].toUpperCase()}-${billedYear}`,
-    year: issueYear,
+    year: billedYear,
   };
 }
 
@@ -193,7 +190,7 @@ export function buildReferenceBillFromReceiptPayload(data: ReceiptPdfPayload): R
       return {
         slNo: idx + 1,
         customerName: (s.slot_holder_name || data.customerName || '').toUpperCase(),
-        groupName: s.group_name,
+        groupName: formatSharedGroupName(s.group_name, s.is_shared),
         startMonthLabel: formatShortMonthYear(s.group_start_date),
         chitLabel: formatChitLakhLabel(s.chit_value_paise, s.group_name),
         chitMonth: s.month_number,
@@ -215,7 +212,7 @@ export function buildReferenceBillFromReceiptPayload(data: ReceiptPdfPayload): R
       {
         slNo: 1,
         customerName: (data.slotHolderName || data.customerName || '').toUpperCase(),
-        groupName: data.groupName,
+        groupName: formatSharedGroupName(data.groupName, data.isShared),
         startMonthLabel: formatShortMonthYear(data.groupStartDate),
         chitLabel: formatChitLakhLabel(data.chitValuePaise, data.groupName),
         chitMonth: data.monthNumber,
@@ -230,6 +227,10 @@ export function buildReferenceBillFromReceiptPayload(data: ReceiptPdfPayload): R
 
   const totalPaise = rows.reduce((sum, r) => sum + r.amountPaise, 0);
   const receiptLabel = data.status === 'UNPAID' ? `Bill #: ${data.receiptNumber}` : `Receipt #: ${data.receiptNumber}`;
+  const shareInfo =
+    data.isShared && data.sharePct != null
+      ? ` · Shared (${data.sharePct}% share${data.holderSharePaise != null ? `: ₹${formatWholeAmount(data.holderSharePaise)}` : ''})`
+      : '';
   const methodInfo =
     data.status !== 'UNPAID' && data.paymentMethod && data.paymentMethod !== '-'
       ? ` · ${data.paymentMethod.replaceAll('_', ' ')}: ₹${formatWholeAmount(data.amountPaise)}`
@@ -246,7 +247,7 @@ export function buildReferenceBillFromReceiptPayload(data: ReceiptPdfPayload): R
     rows,
     totalPaise,
     metaLineLeft: `${data.customerCode} · ${data.customerMobile || ''}${data.companyPhone ? ` · Ph: ${data.companyPhone}` : ''}`,
-    metaLineRight: `${receiptLabel} · Date: ${formatDateDDMMYYYY(data.issuedDate)}${methodInfo}${pendingInfo}`,
+    metaLineRight: `${receiptLabel} · Date: ${formatDateDDMMYYYY(data.issuedDate)}${shareInfo}${methodInfo}${pendingInfo}`,
   };
 }
 
@@ -316,7 +317,7 @@ export function buildReferenceBillFromMonthlySchedule(
           m?.slot_holder_name ||
           details.customer.full_name
         ).toUpperCase(),
-        groupName: prevDue.groupName,
+        groupName: formatSharedGroupName(prevDue.groupName, prevDue.isShared ?? schedMatch?.is_shared),
         startMonthLabel: formatShortMonthYear(originalGroupStart),
         chitLabel: formatChitLakhLabel(
           m?.chit_value_paise ?? prevDue.chitValuePaise ?? null,
@@ -362,7 +363,7 @@ export function buildReferenceBillFromMonthlySchedule(
     rows.push({
       slNo: rows.length + 1,
       customerName: (curItem.slotHolderName || m?.slot_holder_name || details.customer.full_name).toUpperCase(),
-      groupName: curItem.groupName,
+      groupName: formatSharedGroupName(curItem.groupName, curItem.isShared),
       startMonthLabel: formatShortMonthYear(originalGroupStart),
       chitLabel: formatChitLakhLabel(
         m?.chit_value_paise ?? curItem.chitValuePaise ?? null,
@@ -397,7 +398,7 @@ export function buildReferenceBillFromMonthlySchedule(
     for (const d of sortedDues) {
       pendingBreakdownRows.push({
         dueMonthLabel,
-        groupName: d.groupName,
+        groupName: formatSharedGroupName(d.groupName, d.isShared),
         monthNumber: d.monthNumber,
         billedPaise: d.billedPaise,
         paidPaise: d.paidPaise,

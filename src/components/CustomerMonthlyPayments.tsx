@@ -1,9 +1,8 @@
-import { CheckCircle2, ChevronDown, ChevronUp, Download, Image as ImageIcon, Wallet } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronUp, Download, Wallet } from 'lucide-react';
 import { Button, ErrorBanner, InputField, Modal, SelectField } from './ui/Primitives';
-import { ReceiptWhatsAppActions, WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
+import { WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
 import { type BillDetails } from '@/lib/customerBill';
 import { downloadMonthlyCustomerBillImage } from '@/lib/billImageGenerator';
-import { downloadMonthlyStatementImage } from '@/lib/monthlyReceiptImage';
 import { getCumulativeMonthlyStatement } from '@/lib/installmentReceipt';
 import { api } from '@/lib/api';
 import type { MonthlyStatementPdfPayload } from '@/lib/pdfGenerator';
@@ -16,6 +15,7 @@ import {
   type CumulativePaymentRecordInput,
 } from '@shared/cumulativeMonthlyStatement';
 import { buildMonthlyBillWhatsAppLink } from '@shared/reminders';
+import { formatSharedGroupName } from '@shared/sharedMembership';
 import { formatINR } from '@shared/money';
 import { isTamil, t } from '@/lib/language';
 import { installmentStatus, PaymentLabel, PaymentStatusFilter, type PaymentFilter } from './PaymentStatusFilter';
@@ -36,6 +36,10 @@ export interface ScheduledDue {
   transaction_ref?: string | null;
   receipt_id?: number | null;
   receipt_number?: string | null;
+  is_shared?: boolean | number | null;
+  share_pct?: number | null;
+  shared_total_paise?: number | null;
+  shared_due_allocation_id?: number | null;
 }
 
 export function monthlyPayments(schedule: ScheduledDue[], month: string) {
@@ -69,7 +73,6 @@ export function CustomerMonthlyPayments({
   const [filter, setFilter] = useState<PaymentFilter>('ALL');
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
-  const [downloadingImage, setDownloadingImage] = useState(false);
   const [downloadingBill, setDownloadingBill] = useState(false);
   const [showPriorDetails, setShowPriorDetails] = useState(false);
   const [remoteStatement, setRemoteStatement] = useState<MonthlyStatementPdfPayload | null>(null);
@@ -245,8 +248,8 @@ export function CustomerMonthlyPayments({
   const waTotalPaise =
     summary.totalAmountDuePaise > 0 ? summary.totalAmountDuePaise : summary.currentMonthBillPaise;
   const waGroups = [
-    ...carriedForwardMonths.flatMap((m) => m.dues.map((d) => d.groupName)),
-    ...rows.map((d) => d.group_name),
+    ...carriedForwardMonths.flatMap((m) => m.dues.map((d) => formatSharedGroupName(d.groupName, d.isShared))),
+    ...rows.map((d) => formatSharedGroupName(d.group_name, d.is_shared)),
   ];
   const monthlyWa = buildMonthlyBillWhatsAppLink({
     customerName: details.customer.full_name,
@@ -258,40 +261,6 @@ export function CustomerMonthlyPayments({
     openingPendingPaise: summary.openingPendingPaise,
     groupNames: waGroups,
   });
-
-  const handleDownloadStatementImage = async () => {
-    if (downloadingImage) return;
-    setDownloadingImage(true);
-    setActionError(null);
-    try {
-      let payload: MonthlyStatementPdfPayload;
-      if (details.customer.id && details.customer.id > 0) {
-        payload = await getCumulativeMonthlyStatement(details.customer.id, month);
-      } else {
-        payload = {
-          customer: {
-            id: 0,
-            customer_code: details.customer.customer_code,
-            full_name: details.customer.full_name,
-            mobile: details.customer.mobile,
-          },
-          company: {
-            company_name: 'Alaiamman Chit Fund',
-            address: details.contact?.address || '',
-            phone: details.contact?.phone || '',
-          },
-          ...localStatement,
-        };
-      }
-      await downloadMonthlyStatementImage(payload);
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : t('Failed to generate cumulative monthly receipt image.'),
-      );
-    } finally {
-      setDownloadingImage(false);
-    }
-  };
 
   const resolveStatementOverride = async () => {
     let statementPayload: Pick<
@@ -338,20 +307,9 @@ export function CustomerMonthlyPayments({
           data-testid="monthly-receipt-actions"
           className="flex flex-wrap items-center gap-2 w-full lg:w-auto min-w-0"
         >
-          <Button
-            variant="primary"
-            disabled={!hasStatementData || downloadingImage}
-            loading={downloadingImage}
-            icon={<ImageIcon size={16} />}
-            title={t('Download Cumulative Monthly Receipt Image (PNG)')}
-            className="max-w-full"
-            onClick={() => void handleDownloadStatementImage()}
-          >
-            {t('Download Receipt')}
-          </Button>
           <div className="inline-flex flex-wrap items-center gap-2 max-w-full">
             <Button
-              variant="secondary"
+              variant="primary"
               disabled={!hasStatementData || downloadingBill}
               loading={downloadingBill}
               icon={<Download size={16}/>}
@@ -463,7 +421,12 @@ export function CustomerMonthlyPayments({
                   className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]"
                 >
                   <div>
-                    <strong className="text-[#14243A]">{due.groupName}</strong> · {due.membershipCode} ·{' '}
+                    <strong className="text-[#14243A]">{formatSharedGroupName(due.groupName, due.isShared)}</strong>
+                    {due.isShared && due.sharePct != null && (
+                      <span className="ml-1.5 inline-flex items-center rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 border border-indigo-200">
+                        {t('Your Share')}: {due.sharePct}%
+                      </span>
+                    )} · {due.membershipCode} ·{' '}
                     <span>{prev.monthLabel} (M{due.monthNumber} · {due.dueDate})</span>
                   </div>
                   <div className="tabular-nums text-amber-900">
@@ -478,7 +441,13 @@ export function CustomerMonthlyPayments({
       </div>
     )}
     {visible.map(d => <div key={d.chit_category + d.due_id} className="flex flex-wrap items-center gap-3 justify-between border-b border-slate-100 p-4 text-sm">
-      <div className="min-w-36 flex-1"><strong>{d.group_name}</strong> · {d.membership_code}
+      <div className="min-w-36 flex-1">
+        <strong>{formatSharedGroupName(d.group_name, d.is_shared)}</strong> · {d.membership_code}
+        {Boolean(d.is_shared) && d.share_pct != null && (
+          <span className="ml-2 inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 border border-indigo-200">
+            {t('Your Share')}: {d.share_pct}%
+          </span>
+        )}
         {d.slot_holder_name && d.slot_holder_name !== details.customer.full_name && (
           <span className="ml-2 inline-flex items-center rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-medium text-blue-700 border border-blue-200">
             {d.slot_holder_name}
@@ -486,27 +455,17 @@ export function CustomerMonthlyPayments({
         )}
         <div className="text-slate-600">{t('Month')} {d.month_number} · {formatDateDDMMYYYY(d.due_date)}</div>
       </div>
-      <div className="tabular-nums flex-1 min-w-48">{formatINR(d.installment_paise)} − {formatINR(d.amount_paid_paise)} {t('Paid')}</div>
+      <div className="tabular-nums flex-1 min-w-48">
+        {formatINR(d.installment_paise)} − {formatINR(d.amount_paid_paise)} {t('Paid')}
+        {Boolean(d.is_shared) && d.shared_total_paise != null && (
+          <div className="text-[11px] text-indigo-700">
+            {t('Shared Full Installment')}: {formatINR(d.shared_total_paise)}
+          </div>
+        )}
+      </div>
       <div className="sm:text-right min-w-40 flex flex-col sm:items-end gap-1.5">
         {d.status === 'UNPAID' && <strong className="block">{formatINR(d.balance_paise)}</strong>}
         <PaymentLabel status={d.status} balance={d.balance_paise}/>
-        {canDownload && d.receipt_id && d.amount_paid_paise > 0 && (
-          <ReceiptWhatsAppActions
-            compact
-            receiptId={d.receipt_id}
-            memberNumber={d.membership_code}
-            customerName={d.slot_holder_name || details.customer.full_name}
-            customerMobile={details.customer.mobile}
-            amountPaise={d.amount_paid_paise}
-            paymentDate={d.paid_date || d.due_date}
-            receiptNumber={d.receipt_number}
-            groupName={d.group_name}
-            monthNumber={d.month_number}
-            transactionRef={d.transaction_ref}
-            onError={(msg) => setActionError(msg)}
-            onSuccess={() => setActionError(null)}
-          />
-        )}
       </div>
     </div>)}
     {!visible.length && <p className="p-4 text-slate-600">{t(rows.length ? 'No payment records match your filters.' : 'No installments this month')}</p>}

@@ -15,10 +15,18 @@ export type MemberPickerCustomer = {
   indirect_customers?: IndirectCustomerEntry[];
 };
 
-export function MemberPicker({ kind, groupId, selected, onSelect, onSelectCustomer }: {
+export function MemberPicker({
+  kind,
+  groupId,
+  selected,
+  excludeCustomerId,
+  onSelect,
+  onSelectCustomer,
+}: {
   kind: 'fixed' | 'bid';
   groupId: string;
   selected: number | null;
+  excludeCustomerId?: number | null;
   onSelect: (id: number | null) => void;
   onSelectCustomer?: (customer: MemberPickerCustomer | null) => void;
 }) {
@@ -35,14 +43,15 @@ export function MemberPicker({ kind, groupId, selected, onSelect, onSelectCustom
     return () => { current = false; };
   }, [kind, groupId, retry]);
   const query = search.trim().toLowerCase();
+  const visibleCustomers = customers?.filter((c) => !excludeCustomerId || c.id !== excludeCustomerId);
   const seen = new Set<string>();
   const duplicates = new Set<string>();
-  for (const c of customers ?? []) {
+  for (const c of visibleCustomers ?? []) {
     const name = c.full_name.trim().toLowerCase();
     if (seen.has(name)) duplicates.add(name);
     seen.add(name);
   }
-  const matches = customers?.filter(c => selected ? c.id === selected :
+  const matches = visibleCustomers?.filter(c => selected ? c.id === selected :
     [
       c.full_name,
       c.customer_code,

@@ -65,6 +65,9 @@ export interface CustomerMonthSlotSummary {
   installment_paise: number;
   amount_paid_paise: number;
   balance_paise: number;
+  is_shared?: boolean | number | null;
+  share_pct?: number | null;
+  shared_total_paise?: number | null;
 }
 
 export interface ReceiptPdfPayload {
@@ -97,6 +100,10 @@ export interface ReceiptPdfPayload {
   payoutStatus?: string | null;
   dueDate?: string | null;
   customerMonthSlots?: CustomerMonthSlotSummary[];
+  isShared?: boolean;
+  sharePct?: number | null;
+  holderSharePaise?: number | null;
+  sharedTotalPaise?: number | null;
 }
 
 /**
@@ -178,10 +185,15 @@ export function createReceiptDocument(data: ReceiptPdfPayload) {
   doc.text(`Customer ID: ${data.customerCode}`, 56, 166);
   doc.text(`Mobile: ${data.customerMobile}`, 56, 181);
 
+  const sharedGroupLabel =
+    data.isShared && !/\(Shared Membership\)/i.test(data.groupName)
+      ? `${data.groupName} (Shared Membership)`
+      : data.groupName;
+
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.text(
-    `${data.groupName}${data.groupCode ? ` (${data.groupCode})` : ''}`,
+    `${sharedGroupLabel}${data.groupCode ? ` (${data.groupCode})` : ''}`,
     310,
     150,
   );
@@ -190,7 +202,7 @@ export function createReceiptDocument(data: ReceiptPdfPayload) {
   doc.text(
     `Chit Type: ${data.chitCategory === 'FIXED' ? 'Fixed Chit' : 'Bid Chit'}${
       data.memberNumber ? `  |  Member: ${data.memberNumber}` : ''
-    }`,
+    }${data.isShared && data.sharePct != null ? `  |  Share: ${data.sharePct}%` : ''}`,
     310,
     166,
   );
@@ -218,7 +230,7 @@ export function createReceiptDocument(data: ReceiptPdfPayload) {
     } else {
       billRows.push(['Previous months', '-', formatPdfInr(0)]);
     }
-    billRows.push([`Month ${data.monthNumber} - ${data.groupName} (Current Bill)`, 'Unpaid', formatPdfInr(data.amountPaise)]);
+    billRows.push([`Month ${data.monthNumber} - ${sharedGroupLabel} (Current Bill)`, 'Unpaid', formatPdfInr(data.amountPaise)]);
     billRows.push(['Total amount due', 'Unpaid', formatPdfInr(totalDue)]);
   }
 
@@ -231,7 +243,13 @@ export function createReceiptDocument(data: ReceiptPdfPayload) {
     head: bill ? [['Particulars', 'Status', 'Amount Due']] : [['Particulars', 'Payment Method', 'Transaction Ref', 'Amount']],
     body: bill ? billRows : [
       [
-        `Chit Installment Payment - Month ${data.monthNumber} (${data.groupName})`,
+        `Chit Installment Payment - Month ${data.monthNumber} (${sharedGroupLabel})${
+          data.isShared && data.sharePct != null && data.holderSharePaise != null
+            ? ` [Your ${data.sharePct}% share: ${formatPdfInr(data.holderSharePaise)}${
+                data.sharedTotalPaise != null ? ` of ${formatPdfInr(data.sharedTotalPaise)}` : ''
+              }]`
+            : ''
+        }`,
         data.paymentMethod.replace('_', ' '),
         data.transactionRef || '-',
         formatPdfInr(data.amountPaise),

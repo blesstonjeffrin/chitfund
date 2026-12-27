@@ -34,6 +34,13 @@ import {
   resolveOrCreateCustomerInTx,
   storeIdempotentResponse,
 } from '../services/customerEnrollmentService';
+import {
+  loadSharedAllocationsMap,
+  recordSharedPayoutAllocationsInTx,
+  resolveSharedMembershipSetupInTx,
+  updateSharedMembershipPctInTx,
+  upsertSharedDueAllocationsInTx,
+} from '../services/sharedMembershipService';
 
 export const fixedChitRouter = Router();
 
@@ -218,6 +225,8 @@ fixedChitRouter.get('/memberships', requireAuth, requirePermission('fixed_chit.v
     }
   >(
     `SELECT fc.*, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
+            COALESCE(fc.secondary_slot_holder_name, c2.full_name) as secondary_customer_name,
+            c2.customer_code as secondary_customer_code, c2.mobile as secondary_customer_mobile,
             fg.group_name, fg.group_code, fs.chit_value_paise,
             COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
             COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as remaining_paise,
@@ -226,6 +235,7 @@ fixedChitRouter.get('/memberships', requireAuth, requirePermission('fixed_chit.v
             COALESCE((SELECT COUNT(*) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id AND fd.status != 'PAID' AND fd.installment_paise > fd.amount_paid_paise AND (fd.status = 'OVERDUE' OR fd.due_date < $1)), 0) as overdue_installments
      FROM fixed_customers fc
      JOIN customers c ON c.id = fc.customer_id
+     LEFT JOIN customers c2 ON c2.id = fc.secondary_customer_id
      JOIN fixed_groups fg ON fg.id = fc.group_id
      JOIN fixed_series fs ON fs.series_code = fc.series_code
      ${where}
@@ -258,6 +268,11 @@ fixedChitRouter.post(
       customerDetails: inlineCustomerSchema.optional(),
       indirectCustomerId: z.string().trim().max(100).optional().nullable(),
       indirectName: z.string().trim().max(120).optional().nullable(),
+      isShared: z.boolean().default(false),
+      secondaryCustomerId: z.number().int().positive().nullable().optional(),
+      secondaryIndirectCustomerId: z.string().trim().max(100).optional().nullable(),
+      secondaryIndirectName: z.string().trim().max(120).optional().nullable(),
+      primarySharePct: z.number().int().min(1).max(99).nullable().optional(),
       groupId: z.number().int().positive(),
       confirmSharedMonth: z.boolean().default(false),
       withdrawalMonth: z
@@ -352,6 +367,19 @@ fixedChitRouter.post(
           indirectName: d.indirectName,
         });
 
+        const sharedSetup = await resolveSharedMembershipSetupInTx({
+          client,
+          primaryCustomer: resolvedCustomer,
+          isShared: d.isShared,
+          secondaryCustomerId: d.secondaryCustomerId,
+          secondaryIndirectCustomerId: d.secondaryIndirectCustomerId,
+          secondaryIndirectName: d.secondaryIndirectName,
+          primarySharePct: d.primarySharePct,
+          registrationDate: d.registrationDate,
+          user: req.user,
+          ipAddress: req.ip,
+        });
+
         const scheduleDb = await loadScheduleFromDb(client);
         const preview = generateFixedRegistrationPreview(group.series_code, withdrawalMonth, scheduleDb);
 
@@ -362,8 +390,9 @@ fixedChitRouter.post(
           `INSERT INTO fixed_customers (
             id, membership_code, customer_id, group_id, series_code, withdrawal_month,
             registration_date, payout_amount_paise, total_payable_paise, payout_status, membership_status,
-            slot_holder_name
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PENDING', 'ACTIVE', $10)
+            slot_holder_name, is_shared, secondary_customer_id, secondary_slot_holder_name,
+            primary_share_pct, secondary_share_pct
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'PENDING', 'ACTIVE', $10, $11, $12, $13, $14, $15)
           RETURNING *`,
           [
             fcId,
@@ -376,17 +405,23 @@ fixedChitRouter.post(
             preview.payoutPaise,
             preview.totalPayablePaise,
             slotHolderName,
+            sharedSetup.isShared,
+            sharedSetup.secondaryCustomer?.id ?? null,
+            sharedSetup.secondarySlotHolderName,
+            sharedSetup.primarySharePct,
+            sharedSetup.secondarySharePct,
           ],
           client,
         );
 
         for (const row of preview.schedule) {
           const dueDate = computeMonthlyDueDate15th(group.start_date, row.monthNumber);
-          await client.query(
+          const insertedDue = await pgQueryOne<{ id: number }>(
             `INSERT INTO fixed_dues (
               fixed_customer_id, customer_id, series_code, month_number, due_date,
               installment_type, installment_paise, amount_paid_paise, status, is_withdrawal_month
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 'PENDING', $8)`,
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, 0, 'PENDING', $8)
+            RETURNING id`,
             [
               fcId,
               resolvedCustomer.id,
@@ -397,7 +432,23 @@ fixedChitRouter.post(
               row.installmentPaise,
               Boolean(row.isWithdrawalMonth),
             ],
+            client,
           );
+
+          if (sharedSetup.isShared && sharedSetup.secondaryCustomer && insertedDue) {
+            await upsertSharedDueAllocationsInTx({
+              client,
+              chitCategory: 'FIXED',
+              dueId: insertedDue.id,
+              totalInstallmentPaise: row.installmentPaise,
+              primaryCustomerId: resolvedCustomer.id,
+              primarySlotHolderName: slotHolderName,
+              secondaryCustomerId: sharedSetup.secondaryCustomer.id,
+              secondarySlotHolderName: sharedSetup.secondarySlotHolderName,
+              primarySharePct: sharedSetup.primarySharePct,
+              status: 'PENDING',
+            });
+          }
         }
 
         await recordAuditLog(
@@ -415,6 +466,10 @@ fixedChitRouter.post(
               withdrawalMonth,
               confirmSharedMonth: d.confirmSharedMonth,
               totalPayablePaise: preview.totalPayablePaise,
+              isShared: sharedSetup.isShared,
+              secondaryCustomerId: sharedSetup.secondaryCustomer?.id ?? null,
+              primarySharePct: sharedSetup.primarySharePct,
+              secondarySharePct: sharedSetup.secondarySharePct,
             },
             ipAddress: req.ip,
           },
@@ -459,11 +514,14 @@ fixedChitRouter.get('/memberships/:id', requireAuth, requirePermission('fixed_ch
   const id = Number(req.params.id);
   const membership = await pgQueryOne(
     `SELECT fc.*, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
+            COALESCE(fc.secondary_slot_holder_name, c2.full_name) as secondary_customer_name,
+            c2.customer_code as secondary_customer_code, c2.mobile as secondary_customer_mobile,
             fg.group_name, fg.group_code, fs.chit_value_paise, fs.company_cut_paise,
             COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
             COALESCE((SELECT SUM(fd.installment_paise - fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as remaining_paise
      FROM fixed_customers fc
      JOIN customers c ON c.id = fc.customer_id
+     LEFT JOIN customers c2 ON c2.id = fc.secondary_customer_id
      JOIN fixed_groups fg ON fg.id = fc.group_id
      JOIN fixed_series fs ON fs.series_code = fc.series_code
      WHERE fc.id = $1`,
@@ -475,7 +533,7 @@ fixedChitRouter.get('/memberships/:id', requireAuth, requirePermission('fixed_ch
     return;
   }
 
-  const dues = await pgQuery(
+  const rawDues = await pgQuery<{ id: number } & Record<string, unknown>>(
     `SELECT fd.*, (fd.installment_paise - fd.amount_paid_paise) as balance_paise,
             (SELECT p.id FROM payments p WHERE p.fixed_due_id = fd.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as latest_payment_id,
             (SELECT p.payment_date FROM payments p WHERE p.fixed_due_id = fd.id AND p.payment_status = 'COMPLETED' ORDER BY p.id DESC LIMIT 1) as paid_date,
@@ -490,9 +548,40 @@ fixedChitRouter.get('/memberships/:id', requireAuth, requirePermission('fixed_ch
     [id],
   );
 
-  const payout = await pgQueryOne('SELECT * FROM payouts WHERE fixed_customer_id = $1', [id]);
+  const allocMap = await loadSharedAllocationsMap(
+    'FIXED',
+    rawDues.map((d) => Number(d.id)),
+  );
+  const dues = rawDues.map((d) => ({
+    ...d,
+    holder_allocations: allocMap.get(Number(d.id)) ?? [],
+  }));
 
-  res.json({ membership, dues, payout });
+  const payout = await pgQueryOne<{ id: number } & Record<string, unknown>>(
+    'SELECT * FROM payouts WHERE fixed_customer_id = $1',
+    [id],
+  );
+  const payoutAllocations = payout
+    ? await pgQuery(
+        `SELECT spa.*, COALESCE(spa.slot_holder_name, c.full_name) as customer_name, c.customer_code
+         FROM shared_payout_allocations spa
+         JOIN customers c ON c.id = spa.customer_id
+         WHERE spa.payout_id = $1
+         ORDER BY spa.holder_position ASC`,
+        [payout.id],
+      )
+    : [];
+
+  const shareHistory = await pgQuery(
+    `SELECT h.*, u.full_name as changed_by_name
+     FROM shared_membership_share_history h
+     LEFT JOIN users u ON u.id = h.changed_by
+     WHERE h.chit_category = 'FIXED' AND h.fixed_customer_id = $1
+     ORDER BY h.id DESC`,
+    [id],
+  );
+
+  res.json({ membership, dues, payout, payoutAllocations, shareHistory });
 });
 
 fixedChitRouter.patch(
@@ -527,6 +616,11 @@ fixedChitRouter.patch(
       const membership = await pgQueryOne<{
         id: number;
         customer_id: number;
+        slot_holder_name: string | null;
+        secondary_customer_id: number | null;
+        secondary_slot_holder_name: string | null;
+        is_shared: boolean;
+        primary_share_pct: number;
         series_code: FixedSeriesCode;
         withdrawal_month: number | null;
         payout_status: string;
@@ -585,6 +679,20 @@ fixedChitRouter.patch(
            WHERE id = $5`,
           [row.installmentType, row.installmentPaise, Boolean(row.isWithdrawalMonth), nextStatus, existing.id],
         );
+        if (membership.is_shared && membership.secondary_customer_id && paid === 0) {
+          await upsertSharedDueAllocationsInTx({
+            client,
+            chitCategory: 'FIXED',
+            dueId: existing.id,
+            totalInstallmentPaise: row.installmentPaise,
+            primaryCustomerId: membership.customer_id,
+            primarySlotHolderName: membership.slot_holder_name,
+            secondaryCustomerId: membership.secondary_customer_id,
+            secondarySlotHolderName: membership.secondary_slot_holder_name,
+            primarySharePct: membership.primary_share_pct,
+            status: nextStatus,
+          });
+        }
       }
 
       const updatedMembership = await pgQueryOne(
@@ -626,6 +734,71 @@ fixedChitRouter.patch(
   },
 );
 
+fixedChitRouter.patch(
+  '/memberships/:id/shared-percentage',
+  requireAuth,
+  requirePermission('fixed_chit.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid Fixed Chit membership ID.' });
+      return;
+    }
+
+    const schema = z.object({
+      primarySharePct: z.number().int().min(1).max(99),
+      effectiveFromMonth: z.number().int().min(1).max(20),
+      reason: z.string().trim().min(5, 'Enter a short reason (min 5 characters) for the audit trail.').max(500),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid shared percentage update payload.',
+      });
+      return;
+    }
+
+    const outcome = await runPgTransaction(async (client) => {
+      const updated = await updateSharedMembershipPctInTx({
+        client,
+        chitCategory: 'FIXED',
+        membershipId: id,
+        newPrimaryPct: parsed.data.primarySharePct,
+        effectiveFromMonth: parsed.data.effectiveFromMonth,
+        reason: parsed.data.reason,
+        actorUserId: getActorUserId(req.user),
+      });
+      if (!updated.ok) return updated;
+
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'FIXED_SHARED_PERCENTAGE_UPDATED',
+          entityType: 'fixed_customers',
+          entityId: id,
+          details: {
+            effectiveFromMonth: parsed.data.effectiveFromMonth,
+            previousPrimaryPct: updated.previousPrimaryPct,
+            previousSecondaryPct: updated.previousSecondaryPct,
+            newPrimaryPct: updated.newPrimaryPct,
+            newSecondaryPct: updated.newSecondaryPct,
+            reason: parsed.data.reason,
+          },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+      return updated;
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.statusCode).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome);
+  },
+);
+
 fixedChitRouter.post(
   '/memberships/:id/payout',
   requireAuth,
@@ -651,6 +824,11 @@ fixedChitRouter.post(
       const membership = await pgQueryOne<{
         id: number;
         customer_id: number;
+        slot_holder_name: string | null;
+        secondary_customer_id: number | null;
+        secondary_slot_holder_name: string | null;
+        is_shared: boolean;
+        primary_share_pct: number;
         withdrawal_month: number | null;
         payout_amount_paise: number;
         payout_status: string;
@@ -702,6 +880,19 @@ fixedChitRouter.post(
             error: `Customer KYC must be VERIFIED before payout disbursement (current: ${custKyc.kyc_status}).`,
           };
         }
+        if (membership.is_shared && membership.secondary_customer_id) {
+          const secKyc = await pgQueryOne<{ kyc_status: string }>(
+            'SELECT kyc_status FROM customers WHERE id = $1',
+            [membership.secondary_customer_id],
+            client,
+          );
+          if (secKyc && secKyc.kyc_status !== 'VERIFIED') {
+            return {
+              errorStatus: 403,
+              error: `Second holder KYC must be VERIFIED before payout disbursement (current: ${secKyc.kyc_status}).`,
+            };
+          }
+        }
       }
 
       const existingPayout = await pgQueryOne<{ id: number }>(
@@ -737,6 +928,19 @@ fixedChitRouter.post(
         ],
         client,
       );
+
+      if (membership.is_shared && membership.secondary_customer_id) {
+        await recordSharedPayoutAllocationsInTx({
+          client,
+          payoutId,
+          totalPayoutPaise: membership.payout_amount_paise,
+          primaryCustomerId: membership.customer_id,
+          primarySlotHolderName: membership.slot_holder_name,
+          secondaryCustomerId: membership.secondary_customer_id,
+          secondarySlotHolderName: membership.secondary_slot_holder_name,
+          primarySharePct: membership.primary_share_pct,
+        });
+      }
 
       await client.query(
         `UPDATE fixed_customers
@@ -877,6 +1081,17 @@ fixedChitRouter.delete(
         };
       }
 
+      await client.query(
+        `DELETE FROM shared_due_allocations
+         WHERE chit_category = 'FIXED'
+           AND fixed_due_id IN (SELECT id FROM fixed_dues WHERE fixed_customer_id = $1)`,
+        [id],
+      );
+      await client.query(
+        `DELETE FROM shared_membership_share_history
+         WHERE chit_category = 'FIXED' AND fixed_customer_id = $1`,
+        [id],
+      );
       await client.query('DELETE FROM fixed_dues WHERE fixed_customer_id = $1', [id]);
       await client.query('DELETE FROM fixed_customers WHERE id = $1', [id]);
 

@@ -101,8 +101,15 @@ describe('Reference Bill Image Model & Color Coding', () => {
 
     const model = buildReferenceBillFromMonthlySchedule(details, schedule, '2026-11');
     expect(model.companyBanner).toBe('ALAIAMMAN CHIT FUND - 2026');
-    expect(model.monthBanner).toBe('DECEMBER - 2026');
+    expect(model.monthBanner).toBe('NOVEMBER - 2026');
     expect(model.footerLabel).toBe('CHIT AMOUNT - NOV-2026');
+
+    const decModel = buildReferenceBillFromMonthlySchedule(details, schedule, '2026-12');
+    expect(decModel.monthBanner).toBe('DECEMBER - 2026');
+    const janModel = buildReferenceBillFromMonthlySchedule(details, schedule, '2027-01');
+    expect(janModel.monthBanner).toBe('JANUARY - 2027');
+    const febModel = buildReferenceBillFromMonthlySchedule(details, schedule, '2027-02');
+    expect(febModel.monthBanner).toBe('FEBRUARY - 2027');
     expect(model.totalPaise).toBe(27_660 * 100);
     expect(model.rows).toHaveLength(3);
 
@@ -170,7 +177,7 @@ describe('Reference Bill Image Model & Color Coding', () => {
       payoutStatus: 'PENDING',
     });
 
-    expect(model.monthBanner).toBe('DECEMBER - 2026');
+    expect(model.monthBanner).toBe('NOVEMBER - 2026');
     expect(model.rows[0]).toMatchObject({
       customerName: 'KAVIYA R',
       groupName: 'B-11',
@@ -515,7 +522,8 @@ describe('Reference Bill Image Model & Color Coding', () => {
     expect(btnMatch).not.toBeNull();
     expect(btnMatch![0]).not.toContain('disabled=""');
     expect(prevOnlyHtml).not.toContain('Download Statement PDF');
-    expect(prevOnlyHtml).toContain('Download Receipt');
+    expect(prevOnlyHtml).not.toContain('Download Receipt');
+    expect(prevOnlyHtml).toContain('Download Monthly Bill');
   });
 });
 
@@ -707,8 +715,8 @@ describe('Customer Statement / Monthly Chit Report — Color, Start Month, Finan
     const pdfDoc = createReferenceBillPdfDocument(model);
     expect(pdfDoc.getNumberOfPages()).toBeGreaterThan(1);
     const pdfText = pdfDoc.output();
-    expect(pdfText).toContain('ALAIAMMAN CHIT FUND - 2027');
-    expect(pdfText).toContain('JANUARY - 2027');
+    expect(pdfText).toContain('ALAIAMMAN CHIT FUND - 2026');
+    expect(pdfText).toContain('DECEMBER - 2026');
     expect(pdfText).toContain('CHIT AMOUNT - DEC-2026');
     expect(pdfText).toContain('RED = Chit Taken / Collected');
     expect(pdfText).toContain('WHITE = Chit Not Taken / Not Collected Yet');

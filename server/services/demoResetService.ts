@@ -354,7 +354,27 @@ export async function executeDemoDataReset(params: {
       client,
     );
     await pgExecute(
+      `DELETE FROM shared_payout_allocations WHERE customer_id IN (SELECT id FROM customers WHERE is_demo = TRUE)
+       OR payout_id IN (SELECT id FROM payouts WHERE is_demo = TRUE OR customer_id IN (SELECT id FROM customers WHERE is_demo = TRUE))`,
+      [],
+      client,
+    );
+    await pgExecute(
       `DELETE FROM payouts WHERE is_demo = TRUE OR customer_id IN (SELECT id FROM customers WHERE is_demo = TRUE)`,
+      [],
+      client,
+    );
+    await pgExecute(
+      `DELETE FROM shared_due_allocations WHERE customer_id IN (SELECT id FROM customers WHERE is_demo = TRUE)
+       OR fixed_due_id IN (SELECT id FROM fixed_dues WHERE fixed_customer_id IN (SELECT id FROM fixed_customers WHERE is_demo = TRUE OR customer_id IN (SELECT id FROM customers WHERE is_demo = TRUE) OR group_id IN (SELECT id FROM fixed_groups WHERE is_demo = TRUE)))
+       OR member_due_id IN (SELECT id FROM member_dues WHERE bid_group_id IN (SELECT id FROM bid_group WHERE is_demo = TRUE) OR customer_id IN (SELECT id FROM customers WHERE is_demo = TRUE))`,
+      [],
+      client,
+    );
+    await pgExecute(
+      `DELETE FROM shared_membership_share_history
+       WHERE fixed_customer_id IN (SELECT id FROM fixed_customers WHERE is_demo = TRUE OR customer_id IN (SELECT id FROM customers WHERE is_demo = TRUE) OR group_id IN (SELECT id FROM fixed_groups WHERE is_demo = TRUE))
+          OR bid_member_id IN (SELECT id FROM bid_members WHERE is_demo = TRUE OR customer_id IN (SELECT id FROM customers WHERE is_demo = TRUE) OR bid_group_id IN (SELECT id FROM bid_group WHERE is_demo = TRUE))`,
       [],
       client,
     );
@@ -667,8 +687,11 @@ export async function executeWorkspaceDataReset(params: {
     );
     storagePaths = docRows.map((r) => r.storage_path || '').filter(Boolean);
 
+    await pgExecute(`DELETE FROM shared_membership_share_history`, [], client);
+    await pgExecute(`DELETE FROM shared_payout_allocations`, [], client);
     await pgExecute(`DELETE FROM receipts`, [], client);
     await pgExecute(`DELETE FROM payments`, [], client);
+    await pgExecute(`DELETE FROM shared_due_allocations`, [], client);
     await pgExecute(`DELETE FROM payouts`, [], client);
     await pgExecute(`DELETE FROM member_dues`, [], client);
     await pgExecute(`DELETE FROM bid_month`, [], client);

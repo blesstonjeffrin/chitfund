@@ -272,12 +272,12 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
         ]}
       />,
     );
-    expect(customerMonthlyHtml).toContain('Download Receipt PDF');
+    expect(customerMonthlyHtml).not.toContain('Download Receipt PDF');
+    expect(customerMonthlyHtml).not.toContain('Download Receipt');
     expect(customerMonthlyHtml).toContain('Download Monthly Bill');
     expect(customerMonthlyHtml).toContain('Open Customer Chat in WhatsApp');
     expect(customerMonthlyHtml).toContain('<a href="https://wa.me/919876505555"');
     expect(customerMonthlyHtml).not.toContain('?text=');
-    expect(customerMonthlyHtml).toContain('Share Receipt via WhatsApp');
 
     // Monthly bill WhatsApp link targets corresponding customer for multiple customers & validates missing/invalid phones
     const waCustA = buildMonthlyBillWhatsAppLink({

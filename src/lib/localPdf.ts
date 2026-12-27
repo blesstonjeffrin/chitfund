@@ -85,11 +85,21 @@ export function localReceipt(d: ReceiptPdfPayload, save = true) {
   const bill = d.status === 'UNPAID';
   const due = d.history.reduce((sum, r) => sum + (r.payment_status === 'UNPAID' ? r.amount_paise ?? 0 : 0), 0);
   const status = bill ? 'Monthly bill' : d.status === 'REVERSED' ? 'Reversed receipt' : 'Payment Receipt';
+  const groupLabel =
+    d.isShared && !/\(Shared Membership\)/i.test(d.groupName)
+      ? `${d.groupName} (Shared Membership)`
+      : d.groupName;
+  const shareNote =
+    d.isShared && d.sharePct != null && d.holderSharePaise != null
+      ? `${t('Your Share')} (${d.sharePct}%): ${formatINR(d.holderSharePaise)}${
+          d.sharedTotalPaise != null ? ` / ${formatINR(d.sharedTotalPaise)}` : ''
+        }`
+      : '';
   return localTablePdf(d.receiptNumber, t(status) + ' · ' + d.receiptNumber, [
     d.companyName, d.companyAddress, [d.companyPhone, d.companyEmail, formatDateDDMMYYYY(d.issuedDate)].filter(Boolean).join(' · '),
     [d.customerName, d.customerCode, d.customerMobile].join(' · '),
-    [d.groupName, t(d.chitCategory === 'FIXED' ? 'Fixed Chit' : 'Bid Chit'), t('Month') + ' ' + d.monthNumber].join(' · '),
-    [t('Amount'), formatINR(d.amountPaise), t(d.paymentMethod.replaceAll('_', ' ')), d.transactionRef].filter(Boolean).join(' · '),
+    [groupLabel, t(d.chitCategory === 'FIXED' ? 'Fixed Chit' : 'Bid Chit'), t('Month') + ' ' + d.monthNumber].join(' · '),
+    [t('Amount'), formatINR(d.amountPaise), shareNote, t(d.paymentMethod.replaceAll('_', ' ')), d.transactionRef].filter(Boolean).join(' · '),
     bill ? t('Unpaid') + ' | ' + t('Total to pay') + ' ' + formatINR(due) : '',
     t('Remaining months') + ' ' + d.remainingMonths,
     d.footerNote, t('Payment history') + ' · 1 – ' + d.monthNumber,

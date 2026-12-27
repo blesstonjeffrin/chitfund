@@ -57,14 +57,18 @@ paymentRouter.get('/', requireAuth, requirePermission('payments.view'), async (r
   }
 
   const payments = await pgQuery(
-    `SELECT p.*, COALESCE(fc.slot_holder_name, bm.slot_holder_name, c.full_name) as customer_name,
-            COALESCE(fc.slot_holder_name, bm.slot_holder_name) as slot_holder_name, c.customer_code, c.mobile as customer_mobile,
+    `SELECT p.*, COALESCE(sda.slot_holder_name, CASE WHEN p.shared_due_allocation_id IS NULL THEN COALESCE(fc.slot_holder_name, bm.slot_holder_name) END, c.full_name) as customer_name,
+            COALESCE(sda.slot_holder_name, CASE WHEN p.shared_due_allocation_id IS NULL THEN COALESCE(fc.slot_holder_name, bm.slot_holder_name) END) as slot_holder_name, c.customer_code, c.mobile as customer_mobile,
+            COALESCE(fc.is_shared, bm.is_shared, FALSE) as is_shared,
+            sda.share_pct,
+            sda.allocated_paise as holder_share_paise,
             r.id as receipt_id, r.receipt_number,
             COALESCE(fg.group_name, bg.group_name) as group_name,
             u.full_name as recorded_by_name
      FROM payments p
      JOIN customers c ON c.id = p.customer_id
      LEFT JOIN receipts r ON r.payment_id = p.id
+     LEFT JOIN shared_due_allocations sda ON sda.id = p.shared_due_allocation_id
      LEFT JOIN fixed_customers fc ON fc.id = p.fixed_customer_id
      LEFT JOIN fixed_groups fg ON fg.id = fc.group_id
      LEFT JOIN bid_members bm ON bm.id = p.bid_member_id
@@ -88,6 +92,8 @@ paymentRouter.get('/dues/open', requireAuth, requirePermission('payments.view'),
       : await pgQuery(
           `SELECT 'FIXED' as chit_category, fd.id as due_id, fd.fixed_customer_id as membership_id,
                   fc.membership_code, fg.group_name, fc.series_code, fd.month_number, fd.due_date,
+                  FALSE as is_shared, 100::smallint as share_pct, NULL::bigint as shared_due_allocation_id,
+                  fd.installment_paise as shared_total_paise,
                   fd.installment_paise, fd.amount_paid_paise,
                   (fd.installment_paise - fd.amount_paid_paise) as balance_paise, fd.status,
                   EXISTS (SELECT 1 FROM payments p WHERE p.fixed_due_id = fd.id AND p.payment_status = 'PENDING_VERIFICATION') AS awaiting_verification,
@@ -96,9 +102,29 @@ paymentRouter.get('/dues/open', requireAuth, requirePermission('payments.view'),
            JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
            JOIN fixed_groups fg ON fg.id = fc.group_id
            JOIN customers c ON c.id = fd.customer_id
-           WHERE fd.status IN ('PENDING', 'PARTIALLY_PAID', 'OVERDUE')
+           WHERE fc.is_shared = FALSE
+             AND fd.status IN ('PENDING', 'PARTIALLY_PAID', 'OVERDUE')
              ${customerId ? 'AND fd.customer_id = $1' : ''}
-           ORDER BY fd.due_date ASC, fd.month_number ASC`,
+           UNION ALL
+           SELECT 'FIXED' as chit_category, fd.id as due_id, fd.fixed_customer_id as membership_id,
+                  fc.membership_code, fg.group_name, fc.series_code, fd.month_number, fd.due_date,
+                  TRUE as is_shared, sda.share_pct, sda.id as shared_due_allocation_id,
+                  fd.installment_paise as shared_total_paise,
+                  sda.allocated_paise as installment_paise, sda.amount_paid_paise,
+                  LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) as balance_paise,
+                  sda.status,
+                  EXISTS (SELECT 1 FROM payments p WHERE p.shared_due_allocation_id = sda.id AND p.payment_status = 'PENDING_VERIFICATION') AS awaiting_verification,
+                  c.id as customer_id, COALESCE(sda.slot_holder_name, c.full_name) as customer_name, sda.slot_holder_name, c.customer_code, c.mobile as customer_mobile
+           FROM fixed_dues fd
+           JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
+           JOIN fixed_groups fg ON fg.id = fc.group_id
+           JOIN shared_due_allocations sda ON sda.fixed_due_id = fd.id
+           JOIN customers c ON c.id = sda.customer_id
+           WHERE fc.is_shared = TRUE
+             AND (fd.installment_paise - fd.amount_paid_paise) > 0
+             AND LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) > 0
+             ${customerId ? 'AND sda.customer_id = $1' : ''}
+           ORDER BY due_date ASC, month_number ASC`,
           customerId ? [customerId] : [],
         );
 
@@ -108,6 +134,8 @@ paymentRouter.get('/dues/open', requireAuth, requirePermission('payments.view'),
       : await pgQuery(
           `SELECT 'BID' as chit_category, md.id as due_id, md.bid_member_id as membership_id,
                   bm.membership_code, bg.group_name, bs.scheme_code as series_code, md.month_number, md.due_date,
+                  FALSE as is_shared, 100::smallint as share_pct, NULL::bigint as shared_due_allocation_id,
+                  md.installment_paise as shared_total_paise,
                   md.installment_paise, md.amount_paid_paise,
                   (md.installment_paise - md.amount_paid_paise) as balance_paise, md.status,
                   EXISTS (SELECT 1 FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'PENDING_VERIFICATION') AS awaiting_verification,
@@ -117,9 +145,30 @@ paymentRouter.get('/dues/open', requireAuth, requirePermission('payments.view'),
            JOIN bid_group bg ON bg.id = md.bid_group_id
            JOIN bid_scheme bs ON bs.id = bg.scheme_id
            JOIN customers c ON c.id = md.customer_id
-           WHERE md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise
+           WHERE bm.is_shared = FALSE
+             AND md.status != 'PAID' AND md.installment_paise > md.amount_paid_paise
              ${customerId ? 'AND md.customer_id = $1' : ''}
-           ORDER BY md.due_date ASC, md.month_number ASC`,
+           UNION ALL
+           SELECT 'BID' as chit_category, md.id as due_id, md.bid_member_id as membership_id,
+                  bm.membership_code, bg.group_name, bs.scheme_code as series_code, md.month_number, md.due_date,
+                  TRUE as is_shared, sda.share_pct, sda.id as shared_due_allocation_id,
+                  md.installment_paise as shared_total_paise,
+                  sda.allocated_paise as installment_paise, sda.amount_paid_paise,
+                  LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) as balance_paise,
+                  sda.status,
+                  EXISTS (SELECT 1 FROM payments p WHERE p.shared_due_allocation_id = sda.id AND p.payment_status = 'PENDING_VERIFICATION') AS awaiting_verification,
+                  c.id as customer_id, COALESCE(sda.slot_holder_name, c.full_name) as customer_name, sda.slot_holder_name, c.customer_code, c.mobile as customer_mobile
+           FROM member_dues md
+           JOIN bid_members bm ON bm.id = md.bid_member_id
+           JOIN bid_group bg ON bg.id = md.bid_group_id
+           JOIN bid_scheme bs ON bs.id = bg.scheme_id
+           JOIN shared_due_allocations sda ON sda.member_due_id = md.id
+           JOIN customers c ON c.id = sda.customer_id
+           WHERE bm.is_shared = TRUE
+             AND (md.installment_paise - md.amount_paid_paise) > 0
+             AND LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) > 0
+             ${customerId ? 'AND sda.customer_id = $1' : ''}
+           ORDER BY due_date ASC, month_number ASC`,
           customerId ? [customerId] : [],
         );
 
@@ -204,6 +253,11 @@ async function createReceiptForPayment(
     transactionRef: string | null;
     issuedDate: string;
     issuedBy: number | null;
+    isShared?: boolean;
+    sharePct?: number | null;
+    holderSharePaise?: number | null;
+    sharedTotalPaise?: number | null;
+    slotHolderName?: string | null;
   },
   client: PoolClient,
 ) {
@@ -242,6 +296,11 @@ async function createReceiptForPayment(
     paymentMethod: params.paymentMethod,
     transactionRef: params.transactionRef,
     issuedDate: params.issuedDate,
+    isShared: Boolean(params.isShared),
+    sharePct: params.sharePct ?? null,
+    holderSharePaise: params.holderSharePaise ?? null,
+    sharedTotalPaise: params.sharedTotalPaise ?? null,
+    slotHolderName: params.slotHolderName ?? null,
   };
 
   const receiptRow = await pgQueryOne<Record<string, unknown>>(
@@ -283,6 +342,8 @@ paymentRouter.post(
     const schema = z.object({
       chitCategory: z.enum(['FIXED', 'BID']),
       dueId: z.number().int().positive(),
+      sharedDueAllocationId: z.number().int().positive().nullable().optional(),
+      payerCustomerId: z.number().int().positive().nullable().optional(),
       amountPaise: z.number().int().positive(),
       settleFixedBalance: z.boolean().optional(),
       paymentMethod: z.enum(['CASH', 'UPI', 'BANK_TRANSFER', 'CHEQUE', 'OTHER']),
@@ -337,6 +398,12 @@ paymentRouter.post(
         let fixedDueId: number | null = null;
         let bidMemberId: number | null = null;
         let memberDueId: number | null = null;
+        let sharedDueAllocationId: number | null = null;
+        let receiptIsShared = false;
+        let receiptSharePct: number | null = null;
+        let receiptHolderSharePaise: number | null = null;
+        let receiptSharedTotalPaise: number | null = null;
+        let receiptSlotHolderName: string | null = null;
         let remainingAfterPaise = 0;
 
         if (d.chitCategory === 'FIXED') {
@@ -349,8 +416,9 @@ paymentRouter.post(
             amount_paid_paise: number;
             status: string;
             group_name: string;
+            is_shared: boolean;
           }>(
-            `SELECT fd.*, fg.group_name
+            `SELECT fd.*, fg.group_name, fc.is_shared
              FROM fixed_dues fd
              JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
              JOIN fixed_groups fg ON fg.id = fc.group_id
@@ -362,6 +430,43 @@ paymentRouter.post(
 
           if (!due) throw new Error('Fixed Chit due record not found.');
           const openBalance = due.installment_paise - due.amount_paid_paise;
+
+          let targetAlloc: {
+            id: number;
+            customer_id: number;
+            slot_holder_name: string | null;
+            share_pct: number;
+            allocated_paise: number;
+            amount_paid_paise: number;
+          } | null = null;
+
+          if (due.is_shared) {
+            const allocs = await pgQuery<{
+              id: number;
+              holder_position: number;
+              customer_id: number;
+              slot_holder_name: string | null;
+              share_pct: number;
+              allocated_paise: number;
+              amount_paid_paise: number;
+            }>(
+              `SELECT * FROM shared_due_allocations
+               WHERE chit_category = 'FIXED' AND fixed_due_id = $1
+               ORDER BY holder_position ASC FOR UPDATE`,
+              [due.id],
+              client,
+            );
+            targetAlloc =
+              (d.sharedDueAllocationId
+                ? allocs.find((a) => a.id === d.sharedDueAllocationId)
+                : d.payerCustomerId
+                  ? allocs.find((a) => a.customer_id === d.payerCustomerId)
+                  : allocs.find((a) => a.allocated_paise > a.amount_paid_paise) || allocs[0]) ?? null;
+            if (!targetAlloc) {
+              throw new Error('Shared membership holder allocation not found for this Fixed Chit due.');
+            }
+          }
+
           if (d.settleFixedBalance) {
             const eligible = await pgQueryOne(
               `SELECT 1 FROM fixed_customers c JOIN fixed_groups g ON g.id = c.group_id
@@ -370,7 +475,10 @@ paymentRouter.post(
               [due.fixed_customer_id, due.id],
               client,
             );
-            if (!eligible || d.amountPaise !== openBalance) {
+            const expectedSettle = targetAlloc
+              ? Math.min(openBalance, Math.max(0, targetAlloc.allocated_paise - targetAlloc.amount_paid_paise))
+              : openBalance;
+            if (!eligible || d.amountPaise !== expectedSettle) {
               throw new Error('Payment status changed. Check the latest balance.');
             }
           }
@@ -381,13 +489,27 @@ paymentRouter.post(
             );
           }
 
-          customerId = due.customer_id;
+          customerId = targetAlloc ? targetAlloc.customer_id : due.customer_id;
           monthNumber = due.month_number;
           groupName = due.group_name;
           fixedCustomerId = due.fixed_customer_id;
           fixedDueId = due.id;
+          sharedDueAllocationId = targetAlloc?.id ?? null;
+          receiptIsShared = Boolean(targetAlloc);
+          receiptSharePct = targetAlloc?.share_pct ?? null;
+          receiptHolderSharePaise = targetAlloc?.allocated_paise ?? null;
+          receiptSharedTotalPaise = due.is_shared ? due.installment_paise : null;
+          receiptSlotHolderName = targetAlloc?.slot_holder_name ?? null;
 
           if (d.paymentStatus === 'COMPLETED') {
+            if (targetAlloc) {
+              const newAllocPaid = targetAlloc.amount_paid_paise + d.amountPaise;
+              const newAllocStatus = newAllocPaid >= targetAlloc.allocated_paise ? 'PAID' : 'PARTIALLY_PAID';
+              await client.query(
+                `UPDATE shared_due_allocations SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [newAllocPaid, newAllocStatus, targetAlloc.id],
+              );
+            }
             const newPaid = due.amount_paid_paise + d.amountPaise;
             const newStatus = newPaid >= due.installment_paise ? 'PAID' : 'PARTIALLY_PAID';
             await client.query(
@@ -396,13 +518,25 @@ paymentRouter.post(
             );
           }
 
-          const totalRemainingRow = await pgQueryOne<{ rem: number }>(
-            `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) as rem
-             FROM fixed_dues WHERE fixed_customer_id = $1`,
-            [due.fixed_customer_id],
-            client,
-          );
-          remainingAfterPaise = totalRemainingRow?.rem ?? 0;
+          if (targetAlloc) {
+            const totalRemainingRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))), 0) as rem
+               FROM fixed_dues fd
+               JOIN shared_due_allocations sda ON sda.fixed_due_id = fd.id
+               WHERE fd.fixed_customer_id = $1 AND sda.customer_id = $2`,
+              [due.fixed_customer_id, targetAlloc.customer_id],
+              client,
+            );
+            remainingAfterPaise = totalRemainingRow?.rem ?? 0;
+          } else {
+            const totalRemainingRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) as rem
+               FROM fixed_dues WHERE fixed_customer_id = $1`,
+              [due.fixed_customer_id],
+              client,
+            );
+            remainingAfterPaise = totalRemainingRow?.rem ?? 0;
+          }
         } else {
           const due = await pgQueryOne<{
             id: number;
@@ -413,9 +547,11 @@ paymentRouter.post(
             amount_paid_paise: number;
             status: string;
             group_name: string;
+            is_shared: boolean;
           }>(
-            `SELECT md.*, bg.group_name
+            `SELECT md.*, bg.group_name, bm.is_shared
              FROM member_dues md
+             JOIN bid_members bm ON bm.id = md.bid_member_id
              JOIN bid_group bg ON bg.id = md.bid_group_id
              WHERE md.id = $1
              FOR UPDATE OF md`,
@@ -432,13 +568,63 @@ paymentRouter.post(
             );
           }
 
-          customerId = due.customer_id;
+          let targetAlloc: {
+            id: number;
+            customer_id: number;
+            slot_holder_name: string | null;
+            share_pct: number;
+            allocated_paise: number;
+            amount_paid_paise: number;
+          } | null = null;
+
+          if (due.is_shared) {
+            const allocs = await pgQuery<{
+              id: number;
+              holder_position: number;
+              customer_id: number;
+              slot_holder_name: string | null;
+              share_pct: number;
+              allocated_paise: number;
+              amount_paid_paise: number;
+            }>(
+              `SELECT * FROM shared_due_allocations
+               WHERE chit_category = 'BID' AND member_due_id = $1
+               ORDER BY holder_position ASC FOR UPDATE`,
+              [due.id],
+              client,
+            );
+            targetAlloc =
+              (d.sharedDueAllocationId
+                ? allocs.find((a) => a.id === d.sharedDueAllocationId)
+                : d.payerCustomerId
+                  ? allocs.find((a) => a.customer_id === d.payerCustomerId)
+                  : allocs.find((a) => a.allocated_paise > a.amount_paid_paise) || allocs[0]) ?? null;
+            if (!targetAlloc) {
+              throw new Error('Shared membership holder allocation not found for this Bid Chit due.');
+            }
+          }
+
+          customerId = targetAlloc ? targetAlloc.customer_id : due.customer_id;
           monthNumber = due.month_number;
           groupName = due.group_name;
           bidMemberId = due.bid_member_id;
           memberDueId = due.id;
+          sharedDueAllocationId = targetAlloc?.id ?? null;
+          receiptIsShared = Boolean(targetAlloc);
+          receiptSharePct = targetAlloc?.share_pct ?? null;
+          receiptHolderSharePaise = targetAlloc?.allocated_paise ?? null;
+          receiptSharedTotalPaise = due.is_shared ? due.installment_paise : null;
+          receiptSlotHolderName = targetAlloc?.slot_holder_name ?? null;
 
           if (d.paymentStatus === 'COMPLETED') {
+            if (targetAlloc) {
+              const newAllocPaid = targetAlloc.amount_paid_paise + d.amountPaise;
+              const newAllocStatus = newAllocPaid >= targetAlloc.allocated_paise ? 'PAID' : 'PARTIALLY_PAID';
+              await client.query(
+                `UPDATE shared_due_allocations SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [newAllocPaid, newAllocStatus, targetAlloc.id],
+              );
+            }
             const newPaid = due.amount_paid_paise + d.amountPaise;
             const newStatus = newPaid >= due.installment_paise ? 'PAID' : 'PARTIALLY_PAID';
             await client.query(
@@ -447,13 +633,25 @@ paymentRouter.post(
             );
           }
 
-          const totalRemainingRow = await pgQueryOne<{ rem: number }>(
-            `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) as rem
-             FROM member_dues WHERE bid_member_id = $1`,
-            [due.bid_member_id],
-            client,
-          );
-          remainingAfterPaise = totalRemainingRow?.rem ?? 0;
+          if (targetAlloc) {
+            const totalRemainingRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))), 0) as rem
+               FROM member_dues md
+               JOIN shared_due_allocations sda ON sda.member_due_id = md.id
+               WHERE md.bid_member_id = $1 AND sda.customer_id = $2`,
+              [due.bid_member_id, targetAlloc.customer_id],
+              client,
+            );
+            remainingAfterPaise = totalRemainingRow?.rem ?? 0;
+          } else {
+            const totalRemainingRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) as rem
+               FROM member_dues WHERE bid_member_id = $1`,
+              [due.bid_member_id],
+              client,
+            );
+            remainingAfterPaise = totalRemainingRow?.rem ?? 0;
+          }
         }
 
         const paymentId = await nextPgSequenceId('payments', 'id', client);
@@ -462,10 +660,10 @@ paymentRouter.post(
         const paymentRow = await pgQueryOne(
           `INSERT INTO payments (
             id, payment_code, idempotency_key, customer_id, chit_category,
-            fixed_customer_id, fixed_due_id, bid_member_id, member_due_id,
+            fixed_customer_id, fixed_due_id, bid_member_id, member_due_id, shared_due_allocation_id,
             month_number, amount_paise, payment_method, payment_status,
             payment_date, transaction_ref, notes, recorded_by, verified_by
-          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
           RETURNING *`,
           [
             paymentId,
@@ -477,6 +675,7 @@ paymentRouter.post(
             fixedDueId,
             bidMemberId,
             memberDueId,
+            sharedDueAllocationId,
             monthNumber,
             d.amountPaise,
             d.paymentMethod,
@@ -505,6 +704,11 @@ paymentRouter.post(
               transactionRef: trimmedRef,
               issuedDate: d.paymentDate,
               issuedBy: getActorUserId(req.user),
+              isShared: receiptIsShared,
+              sharePct: receiptSharePct,
+              holderSharePaise: receiptHolderSharePaise,
+              sharedTotalPaise: receiptSharedTotalPaise,
+              slotHolderName: receiptSlotHolderName,
             },
             client,
           );
@@ -581,6 +785,7 @@ paymentRouter.patch(
           fixed_due_id: number | null;
           bid_member_id: number | null;
           member_due_id: number | null;
+          shared_due_allocation_id: number | null;
           month_number: number;
           amount_paise: number;
           payment_method: string;
@@ -598,6 +803,11 @@ paymentRouter.patch(
 
         let groupName = '';
         let remainingAfterPaise = 0;
+        let receiptIsShared = false;
+        let receiptSharePct: number | null = null;
+        let receiptHolderSharePaise: number | null = null;
+        let receiptSharedTotalPaise: number | null = null;
+        let receiptSlotHolderName: string | null = null;
 
         if (payment.chit_category === 'FIXED' && payment.fixed_due_id) {
           const due = await pgQueryOne<{
@@ -619,18 +829,54 @@ paymentRouter.patch(
           if (payment.amount_paise > openBal) {
             throw new Error('Payment exceeds remaining open balance on this due.');
           }
+          if (payment.shared_due_allocation_id) {
+            const alloc = await pgQueryOne<{
+              id: number;
+              amount_paid_paise: number;
+              allocated_paise: number;
+              share_pct: number;
+              slot_holder_name: string | null;
+            }>(
+              'SELECT * FROM shared_due_allocations WHERE id = $1 FOR UPDATE',
+              [payment.shared_due_allocation_id],
+              client,
+            );
+            if (alloc) {
+              const nextAllocPaid = alloc.amount_paid_paise + payment.amount_paise;
+              await client.query(
+                `UPDATE shared_due_allocations SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [nextAllocPaid, nextAllocPaid >= alloc.allocated_paise ? 'PAID' : 'PARTIALLY_PAID', alloc.id],
+              );
+              receiptIsShared = true;
+              receiptSharePct = alloc.share_pct;
+              receiptHolderSharePaise = alloc.allocated_paise;
+              receiptSharedTotalPaise = due.installment_paise;
+              receiptSlotHolderName = alloc.slot_holder_name;
+            }
+          }
           const newPaid = due.amount_paid_paise + payment.amount_paise;
           await client.query(
             `UPDATE fixed_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
             [newPaid, newPaid >= due.installment_paise ? 'PAID' : 'PARTIALLY_PAID', due.id],
           );
           groupName = due.group_name;
-          const remRow = await pgQueryOne<{ rem: number }>(
-            `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) as rem FROM fixed_dues WHERE fixed_customer_id = $1`,
-            [due.fixed_customer_id],
-            client,
-          );
-          remainingAfterPaise = remRow?.rem ?? 0;
+          if (payment.shared_due_allocation_id) {
+            const remRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))), 0) as rem
+               FROM fixed_dues fd JOIN shared_due_allocations sda ON sda.fixed_due_id = fd.id
+               WHERE fd.fixed_customer_id = $1 AND sda.customer_id = $2`,
+              [due.fixed_customer_id, payment.customer_id],
+              client,
+            );
+            remainingAfterPaise = remRow?.rem ?? 0;
+          } else {
+            const remRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) as rem FROM fixed_dues WHERE fixed_customer_id = $1`,
+              [due.fixed_customer_id],
+              client,
+            );
+            remainingAfterPaise = remRow?.rem ?? 0;
+          }
         } else if (payment.chit_category === 'BID' && payment.member_due_id) {
           const due = await pgQueryOne<{
             id: number;
@@ -650,18 +896,54 @@ paymentRouter.patch(
           if (payment.amount_paise > openBal) {
             throw new Error('Payment exceeds remaining open balance on this due.');
           }
+          if (payment.shared_due_allocation_id) {
+            const alloc = await pgQueryOne<{
+              id: number;
+              amount_paid_paise: number;
+              allocated_paise: number;
+              share_pct: number;
+              slot_holder_name: string | null;
+            }>(
+              'SELECT * FROM shared_due_allocations WHERE id = $1 FOR UPDATE',
+              [payment.shared_due_allocation_id],
+              client,
+            );
+            if (alloc) {
+              const nextAllocPaid = alloc.amount_paid_paise + payment.amount_paise;
+              await client.query(
+                `UPDATE shared_due_allocations SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [nextAllocPaid, nextAllocPaid >= alloc.allocated_paise ? 'PAID' : 'PARTIALLY_PAID', alloc.id],
+              );
+              receiptIsShared = true;
+              receiptSharePct = alloc.share_pct;
+              receiptHolderSharePaise = alloc.allocated_paise;
+              receiptSharedTotalPaise = due.installment_paise;
+              receiptSlotHolderName = alloc.slot_holder_name;
+            }
+          }
           const newPaid = due.amount_paid_paise + payment.amount_paise;
           await client.query(
             `UPDATE member_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
             [newPaid, newPaid >= due.installment_paise ? 'PAID' : 'PARTIALLY_PAID', due.id],
           );
           groupName = due.group_name;
-          const remRow = await pgQueryOne<{ rem: number }>(
-            `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) as rem FROM member_dues WHERE bid_member_id = $1`,
-            [due.bid_member_id],
-            client,
-          );
-          remainingAfterPaise = remRow?.rem ?? 0;
+          if (payment.shared_due_allocation_id) {
+            const remRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))), 0) as rem
+               FROM member_dues md JOIN shared_due_allocations sda ON sda.member_due_id = md.id
+               WHERE md.bid_member_id = $1 AND sda.customer_id = $2`,
+              [due.bid_member_id, payment.customer_id],
+              client,
+            );
+            remainingAfterPaise = remRow?.rem ?? 0;
+          } else {
+            const remRow = await pgQueryOne<{ rem: number }>(
+              `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) as rem FROM member_dues WHERE bid_member_id = $1`,
+              [due.bid_member_id],
+              client,
+            );
+            remainingAfterPaise = remRow?.rem ?? 0;
+          }
         }
 
         await client.query(
@@ -682,6 +964,11 @@ paymentRouter.patch(
             transactionRef: payment.transaction_ref,
             issuedDate: payment.payment_date,
             issuedBy: getActorUserId(req.user),
+            isShared: receiptIsShared,
+            sharePct: receiptSharePct,
+            holderSharePaise: receiptHolderSharePaise,
+            sharedTotalPaise: receiptSharedTotalPaise,
+            slotHolderName: receiptSlotHolderName,
           },
           client,
         );
@@ -731,6 +1018,7 @@ paymentRouter.post(
         chit_category: 'FIXED' | 'BID';
         fixed_due_id: number | null;
         member_due_id: number | null;
+        shared_due_allocation_id: number | null;
         amount_paise: number;
         payment_status: string;
       }>('SELECT * FROM payments WHERE id = $1 FOR UPDATE', [paymentId], client);
@@ -743,6 +1031,26 @@ paymentRouter.post(
       }
 
       if (payment.payment_status === 'COMPLETED') {
+        if (payment.shared_due_allocation_id) {
+          const alloc = await pgQueryOne<{ amount_paid_paise: number; allocated_paise: number }>(
+            'SELECT amount_paid_paise, allocated_paise FROM shared_due_allocations WHERE id = $1 FOR UPDATE',
+            [payment.shared_due_allocation_id],
+            client,
+          );
+          const restoredAllocPaid = Math.max(0, (alloc?.amount_paid_paise ?? 0) - payment.amount_paise);
+          await client.query(
+            `UPDATE shared_due_allocations SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+            [
+              restoredAllocPaid,
+              alloc && restoredAllocPaid >= alloc.allocated_paise
+                ? 'PAID'
+                : restoredAllocPaid > 0
+                  ? 'PARTIALLY_PAID'
+                  : 'PENDING',
+              payment.shared_due_allocation_id,
+            ],
+          );
+        }
         if (payment.chit_category === 'FIXED' && payment.fixed_due_id) {
           const due = await pgQueryOne<{ amount_paid_paise: number }>(
             'SELECT amount_paid_paise FROM fixed_dues WHERE id = $1 FOR UPDATE',
@@ -809,11 +1117,17 @@ paymentRouter.get('/receipts', requireAuth, requirePermission('receipts.view'), 
 
   const receipts = (
     await pgQuery<Record<string, unknown>>(
-      `SELECT r.*, c.full_name as customer_name, c.customer_code, c.mobile as customer_mobile,
-              p.payment_code, p.payment_status
+      `SELECT r.*, COALESCE(sda.slot_holder_name, CASE WHEN p.shared_due_allocation_id IS NULL THEN COALESCE(fc.slot_holder_name, bm.slot_holder_name) END, c.full_name) as customer_name,
+              c.customer_code, c.mobile as customer_mobile,
+              p.payment_code, p.payment_status, p.shared_due_allocation_id,
+              COALESCE(fc.is_shared, bm.is_shared, FALSE) as is_shared,
+              sda.share_pct, sda.allocated_paise as holder_share_paise
        FROM receipts r
        JOIN customers c ON c.id = r.customer_id
        JOIN payments p ON p.id = r.payment_id
+       LEFT JOIN shared_due_allocations sda ON sda.id = p.shared_due_allocation_id
+       LEFT JOIN fixed_customers fc ON fc.id = p.fixed_customer_id
+       LEFT JOIN bid_members bm ON bm.id = p.bid_member_id
        ${where}
        ORDER BY r.id DESC`,
       params,
@@ -888,6 +1202,9 @@ async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
     withdrawal_month: number | null;
     payout_status: string;
     applied_bid_paise: number;
+    is_shared: boolean;
+    share_pct: number;
+    shared_total_paise: number;
     installment_paise: number;
     amount_paid_paise: number;
     balance_paise: number;
@@ -897,6 +1214,7 @@ async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
             fg.group_name, fg.start_date::text AS group_start_date, fs.chit_value_paise,
             fd.month_number, fd.due_date::text AS due_date, fc.withdrawal_month,
             fc.payout_status, 0::bigint AS applied_bid_paise,
+            FALSE AS is_shared, 100::smallint AS share_pct, fd.installment_paise AS shared_total_paise,
             fd.installment_paise, fd.amount_paid_paise,
             (fd.installment_paise - fd.amount_paid_paise) AS balance_paise
      FROM fixed_dues fd
@@ -904,7 +1222,24 @@ async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
      JOIN customers c ON c.id = fc.customer_id
      JOIN fixed_groups fg ON fg.id = fc.group_id
      JOIN fixed_series fs ON fs.series_code = fc.series_code
-     WHERE fd.customer_id = $1 AND TO_CHAR(fd.due_date, 'YYYY-MM') = $2
+     WHERE fc.is_shared = FALSE AND fd.customer_id = $1 AND TO_CHAR(fd.due_date, 'YYYY-MM') = $2
+       AND fc.membership_status != 'CANCELLED'
+     UNION ALL
+     SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id, fc.membership_code,
+            COALESCE(sda.slot_holder_name, c.full_name) AS slot_holder_name,
+            fg.group_name, fg.start_date::text AS group_start_date, fs.chit_value_paise,
+            fd.month_number, fd.due_date::text AS due_date, fc.withdrawal_month,
+            fc.payout_status, 0::bigint AS applied_bid_paise,
+            TRUE AS is_shared, sda.share_pct, fd.installment_paise AS shared_total_paise,
+            sda.allocated_paise AS installment_paise, sda.amount_paid_paise,
+            LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) AS balance_paise
+     FROM fixed_dues fd
+     JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
+     JOIN shared_due_allocations sda ON sda.fixed_due_id = fd.id
+     JOIN customers c ON c.id = sda.customer_id
+     JOIN fixed_groups fg ON fg.id = fc.group_id
+     JOIN fixed_series fs ON fs.series_code = fc.series_code
+     WHERE fc.is_shared = TRUE AND sda.customer_id = $1 AND TO_CHAR(fd.due_date, 'YYYY-MM') = $2
        AND fc.membership_status != 'CANCELLED'
      UNION ALL
      SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id, bm.membership_code,
@@ -913,6 +1248,7 @@ async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
             md.month_number, md.due_date::text AS due_date, bm.won_month AS withdrawal_month,
             CASE WHEN bm.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status,
             COALESCE(bmo.applied_bid_paise, 0) AS applied_bid_paise,
+            FALSE AS is_shared, 100::smallint AS share_pct, md.installment_paise AS shared_total_paise,
             md.installment_paise, md.amount_paid_paise,
             (md.installment_paise - md.amount_paid_paise) AS balance_paise
      FROM member_dues md
@@ -921,7 +1257,26 @@ async function loadCustomerMonthSlots(customerId: number, yearMonth: string) {
      JOIN bid_group bg ON bg.id = bm.bid_group_id
      JOIN bid_scheme bs ON bs.id = bg.scheme_id
      JOIN bid_month bmo ON bmo.id = md.bid_month_id
-     WHERE md.customer_id = $1 AND TO_CHAR(md.due_date, 'YYYY-MM') = $2
+     WHERE bm.is_shared = FALSE AND md.customer_id = $1 AND TO_CHAR(md.due_date, 'YYYY-MM') = $2
+       AND bm.status != 'REMOVED'
+     UNION ALL
+     SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id, bm.membership_code,
+            COALESCE(sda.slot_holder_name, c.full_name) AS slot_holder_name,
+            bg.group_name, bg.start_date::text AS group_start_date, bs.chit_value_paise,
+            md.month_number, md.due_date::text AS due_date, bm.won_month AS withdrawal_month,
+            CASE WHEN bm.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status,
+            COALESCE(bmo.applied_bid_paise, 0) AS applied_bid_paise,
+            TRUE AS is_shared, sda.share_pct, md.installment_paise AS shared_total_paise,
+            sda.allocated_paise AS installment_paise, sda.amount_paid_paise,
+            LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) AS balance_paise
+     FROM member_dues md
+     JOIN bid_members bm ON bm.id = md.bid_member_id
+     JOIN shared_due_allocations sda ON sda.member_due_id = md.id
+     JOIN customers c ON c.id = sda.customer_id
+     JOIN bid_group bg ON bg.id = bm.bid_group_id
+     JOIN bid_scheme bs ON bs.id = bg.scheme_id
+     JOIN bid_month bmo ON bmo.id = md.bid_month_id
+     WHERE bm.is_shared = TRUE AND sda.customer_id = $1 AND TO_CHAR(md.due_date, 'YYYY-MM') = $2
        AND bm.status != 'REMOVED'
      ORDER BY group_name ASC, membership_id ASC`,
     [customerId, yearMonth],
@@ -996,9 +1351,9 @@ paymentRouter.get('/receipts/:id', requireAuth, requirePermission('receipts.view
       snapshot_json: unknown;
     } & Record<string, unknown>
   >(
-    `SELECT r.*, COALESCE(fc.slot_holder_name, bm.slot_holder_name, c.full_name) as customer_name,
-            COALESCE(fc.slot_holder_name, bm.slot_holder_name) as slot_holder_name, c.customer_code, c.mobile as customer_mobile, c.address as customer_address,
-            p.payment_code, p.payment_status, COALESCE(p.fixed_customer_id, p.bid_member_id) AS membership_id,
+    `SELECT r.*, COALESCE(sda.slot_holder_name, CASE WHEN p.shared_due_allocation_id IS NULL THEN COALESCE(fc.slot_holder_name, bm.slot_holder_name) END, c.full_name) as customer_name,
+            COALESCE(sda.slot_holder_name, CASE WHEN p.shared_due_allocation_id IS NULL THEN COALESCE(fc.slot_holder_name, bm.slot_holder_name) END) as slot_holder_name, c.customer_code, c.mobile as customer_mobile, c.address as customer_address,
+            p.payment_code, p.payment_status, p.shared_due_allocation_id, COALESCE(p.fixed_customer_id, p.bid_member_id) AS membership_id,
             GREATEST(0, COALESCE(fs.duration_months, bs.duration_months) - r.month_number) AS remaining_months,
             COALESCE(fc.membership_code, bm.membership_code) as membership_code,
             COALESCE(fg.group_code, bg.group_code) as group_code,
@@ -1006,10 +1361,15 @@ paymentRouter.get('/receipts/:id', requireAuth, requirePermission('receipts.view
             COALESCE(fs.chit_value_paise, bs.chit_value_paise) as chit_value_paise,
             COALESCE(fc.withdrawal_month, bm.won_month) as withdrawal_month,
             COALESCE(fc.payout_status, CASE WHEN bm.has_won THEN 'PAID' ELSE 'PENDING' END) as payout_status,
+            COALESCE(fc.is_shared, bm.is_shared, FALSE) as is_shared,
+            sda.share_pct as share_pct,
+            sda.allocated_paise as holder_share_paise,
+            COALESCE(fd.installment_paise, md.installment_paise) as shared_total_paise,
             COALESCE(fd.due_date, md.due_date, r.issued_date)::text as due_date
      FROM receipts r
      JOIN customers c ON c.id = r.customer_id
      JOIN payments p ON p.id = r.payment_id
+     LEFT JOIN shared_due_allocations sda ON sda.id = p.shared_due_allocation_id
      LEFT JOIN fixed_customers fc ON fc.id = p.fixed_customer_id
      LEFT JOIN fixed_groups fg ON fg.id = fc.group_id
      LEFT JOIN bid_members bm ON bm.id = p.bid_member_id
@@ -1093,12 +1453,33 @@ paymentRouter.get(
                 fc.slot_holder_name, fg.group_name, fg.group_code,
                 fg.start_date::text AS group_start_date, fs.chit_value_paise, fs.duration_months,
                 fc.withdrawal_month, fc.payout_status, NULL::boolean AS has_won,
+                FALSE AS is_shared, 100::smallint AS share_pct, fd.installment_paise AS shared_total_paise,
+                NULL::bigint AS shared_due_allocation_id, NULL::bigint AS max_collectible_paise,
                 fd.month_number, fd.due_date::text AS due_date, fd.installment_paise, fd.amount_paid_paise, fd.status
          FROM fixed_dues fd
          JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
          JOIN fixed_groups fg ON fg.id = fc.group_id
          JOIN fixed_series fs ON fs.series_code = fc.series_code
-         WHERE fd.customer_id = $1
+         WHERE fc.is_shared = FALSE
+           AND fd.customer_id = $1
+           AND fc.membership_status != 'CANCELLED'
+           AND TO_CHAR(fd.due_date, 'YYYY-MM') <= $2
+         UNION ALL
+         SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id, fc.membership_code,
+                sda.slot_holder_name, fg.group_name, fg.group_code,
+                fg.start_date::text AS group_start_date, fs.chit_value_paise, fs.duration_months,
+                fc.withdrawal_month, fc.payout_status, NULL::boolean AS has_won,
+                TRUE AS is_shared, sda.share_pct, fd.installment_paise AS shared_total_paise,
+                sda.id AS shared_due_allocation_id,
+                LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) AS max_collectible_paise,
+                fd.month_number, fd.due_date::text AS due_date, sda.allocated_paise AS installment_paise, sda.amount_paid_paise, sda.status
+         FROM fixed_dues fd
+         JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
+         JOIN shared_due_allocations sda ON sda.fixed_due_id = fd.id
+         JOIN fixed_groups fg ON fg.id = fc.group_id
+         JOIN fixed_series fs ON fs.series_code = fc.series_code
+         WHERE fc.is_shared = TRUE
+           AND sda.customer_id = $1
            AND fc.membership_status != 'CANCELLED'
            AND TO_CHAR(fd.due_date, 'YYYY-MM') <= $2
          UNION ALL
@@ -1108,12 +1489,35 @@ paymentRouter.get(
                 bm.won_month AS withdrawal_month,
                 CASE WHEN bm.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status,
                 bm.has_won,
+                FALSE AS is_shared, 100::smallint AS share_pct, md.installment_paise AS shared_total_paise,
+                NULL::bigint AS shared_due_allocation_id, NULL::bigint AS max_collectible_paise,
                 md.month_number, md.due_date::text AS due_date, md.installment_paise, md.amount_paid_paise, md.status
          FROM member_dues md
          JOIN bid_members bm ON bm.id = md.bid_member_id
          JOIN bid_group bg ON bg.id = bm.bid_group_id
          JOIN bid_scheme bs ON bs.id = bg.scheme_id
-         WHERE md.customer_id = $1
+         WHERE bm.is_shared = FALSE
+           AND md.customer_id = $1
+           AND bm.status != 'REMOVED'
+           AND TO_CHAR(md.due_date, 'YYYY-MM') <= $2
+         UNION ALL
+         SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id, bm.membership_code,
+                sda.slot_holder_name, bg.group_name, bg.group_code,
+                bg.start_date::text AS group_start_date, bs.chit_value_paise, bs.duration_months,
+                bm.won_month AS withdrawal_month,
+                CASE WHEN bm.has_won THEN 'PAID' ELSE 'PENDING' END AS payout_status,
+                bm.has_won,
+                TRUE AS is_shared, sda.share_pct, md.installment_paise AS shared_total_paise,
+                sda.id AS shared_due_allocation_id,
+                LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) AS max_collectible_paise,
+                md.month_number, md.due_date::text AS due_date, sda.allocated_paise AS installment_paise, sda.amount_paid_paise, sda.status
+         FROM member_dues md
+         JOIN bid_members bm ON bm.id = md.bid_member_id
+         JOIN shared_due_allocations sda ON sda.member_due_id = md.id
+         JOIN bid_group bg ON bg.id = bm.bid_group_id
+         JOIN bid_scheme bs ON bs.id = bg.scheme_id
+         WHERE bm.is_shared = TRUE
+           AND sda.customer_id = $1
            AND bm.status != 'REMOVED'
            AND TO_CHAR(md.due_date, 'YYYY-MM') <= $2
          ORDER BY due_date ASC, group_name ASC, membership_id ASC, due_id ASC`,
@@ -1254,9 +1658,18 @@ paymentRouter.post(
           }
         }
 
-        const fixedDues = await pgQuery<CombinedAllocatableDueInput & { pending_verify_count: number }>(
+        const singleFixedDues = await pgQuery<
+          CombinedAllocatableDueInput & {
+            pending_verify_count: number;
+            parent_installment_paise: number;
+            parent_paid_paise: number;
+          }
+        >(
           `SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id,
                   fd.fixed_customer_id, NULL::integer AS bid_member_id,
+                  FALSE AS is_shared, 100::smallint AS share_pct, fd.installment_paise AS shared_total_paise,
+                  NULL::bigint AS shared_due_allocation_id, NULL::bigint AS max_collectible_paise,
+                  fd.installment_paise AS parent_installment_paise, fd.amount_paid_paise AS parent_paid_paise,
                   fc.membership_code, fc.slot_holder_name, fg.group_name, fg.group_code,
                   fd.month_number, fd.due_date::text AS due_date,
                   fd.installment_paise, fd.amount_paid_paise, fd.status,
@@ -1264,7 +1677,8 @@ paymentRouter.post(
            FROM fixed_dues fd
            JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
            JOIN fixed_groups fg ON fg.id = fc.group_id
-           WHERE fd.customer_id = $1
+           WHERE fc.is_shared = FALSE
+             AND fd.customer_id = $1
              AND fc.membership_status != 'CANCELLED'
              AND TO_CHAR(fd.due_date, 'YYYY-MM') <= $2
              AND (fd.installment_paise - fd.amount_paid_paise) > 0
@@ -1274,9 +1688,51 @@ paymentRouter.post(
           client,
         );
 
-        const bidDues = await pgQuery<CombinedAllocatableDueInput & { pending_verify_count: number }>(
+        const sharedFixedDues = await pgQuery<
+          CombinedAllocatableDueInput & {
+            pending_verify_count: number;
+            parent_installment_paise: number;
+            parent_paid_paise: number;
+          }
+        >(
+          `SELECT 'FIXED' AS chit_category, fd.id AS due_id, fc.id AS membership_id,
+                  fd.fixed_customer_id, NULL::integer AS bid_member_id,
+                  TRUE AS is_shared, sda.share_pct, fd.installment_paise AS shared_total_paise,
+                  sda.id AS shared_due_allocation_id,
+                  LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) AS max_collectible_paise,
+                  fd.installment_paise AS parent_installment_paise, fd.amount_paid_paise AS parent_paid_paise,
+                  fc.membership_code, sda.slot_holder_name, fg.group_name, fg.group_code,
+                  fd.month_number, fd.due_date::text AS due_date,
+                  sda.allocated_paise AS installment_paise, sda.amount_paid_paise, sda.status,
+                  (SELECT COUNT(*)::int FROM payments p WHERE p.fixed_due_id = fd.id AND p.payment_status = 'PENDING_VERIFICATION') AS pending_verify_count
+           FROM fixed_dues fd
+           JOIN fixed_customers fc ON fc.id = fd.fixed_customer_id
+           JOIN shared_due_allocations sda ON sda.fixed_due_id = fd.id
+           JOIN fixed_groups fg ON fg.id = fc.group_id
+           WHERE fc.is_shared = TRUE
+             AND sda.customer_id = $1
+             AND fc.membership_status != 'CANCELLED'
+             AND TO_CHAR(fd.due_date, 'YYYY-MM') <= $2
+             AND (fd.installment_paise - fd.amount_paid_paise) > 0
+             AND LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) > 0
+           ORDER BY fd.due_date ASC, fd.id ASC
+           FOR UPDATE OF fd, sda`,
+          [customerId, d.selectedMonth],
+          client,
+        );
+
+        const singleBidDues = await pgQuery<
+          CombinedAllocatableDueInput & {
+            pending_verify_count: number;
+            parent_installment_paise: number;
+            parent_paid_paise: number;
+          }
+        >(
           `SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id,
                   NULL::integer AS fixed_customer_id, md.bid_member_id,
+                  FALSE AS is_shared, 100::smallint AS share_pct, md.installment_paise AS shared_total_paise,
+                  NULL::bigint AS shared_due_allocation_id, NULL::bigint AS max_collectible_paise,
+                  md.installment_paise AS parent_installment_paise, md.amount_paid_paise AS parent_paid_paise,
                   bm.membership_code, bm.slot_holder_name, bg.group_name, bg.group_code,
                   md.month_number, md.due_date::text AS due_date,
                   md.installment_paise, md.amount_paid_paise, md.status,
@@ -1284,7 +1740,8 @@ paymentRouter.post(
            FROM member_dues md
            JOIN bid_members bm ON bm.id = md.bid_member_id
            JOIN bid_group bg ON bg.id = bm.bid_group_id
-           WHERE md.customer_id = $1
+           WHERE bm.is_shared = FALSE
+             AND md.customer_id = $1
              AND bm.status != 'REMOVED'
              AND TO_CHAR(md.due_date, 'YYYY-MM') <= $2
              AND (md.installment_paise - md.amount_paid_paise) > 0
@@ -1294,7 +1751,40 @@ paymentRouter.post(
           client,
         );
 
-        const combinedDues = [...fixedDues, ...bidDues];
+        const sharedBidDues = await pgQuery<
+          CombinedAllocatableDueInput & {
+            pending_verify_count: number;
+            parent_installment_paise: number;
+            parent_paid_paise: number;
+          }
+        >(
+          `SELECT 'BID' AS chit_category, md.id AS due_id, bm.id AS membership_id,
+                  NULL::integer AS fixed_customer_id, md.bid_member_id,
+                  TRUE AS is_shared, sda.share_pct, md.installment_paise AS shared_total_paise,
+                  sda.id AS shared_due_allocation_id,
+                  LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) AS max_collectible_paise,
+                  md.installment_paise AS parent_installment_paise, md.amount_paid_paise AS parent_paid_paise,
+                  bm.membership_code, sda.slot_holder_name, bg.group_name, bg.group_code,
+                  md.month_number, md.due_date::text AS due_date,
+                  sda.allocated_paise AS installment_paise, sda.amount_paid_paise, sda.status,
+                  (SELECT COUNT(*)::int FROM payments p WHERE p.member_due_id = md.id AND p.payment_status = 'PENDING_VERIFICATION') AS pending_verify_count
+           FROM member_dues md
+           JOIN bid_members bm ON bm.id = md.bid_member_id
+           JOIN shared_due_allocations sda ON sda.member_due_id = md.id
+           JOIN bid_group bg ON bg.id = bm.bid_group_id
+           WHERE bm.is_shared = TRUE
+             AND sda.customer_id = $1
+             AND bm.status != 'REMOVED'
+             AND TO_CHAR(md.due_date, 'YYYY-MM') <= $2
+             AND (md.installment_paise - md.amount_paid_paise) > 0
+             AND LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise)) > 0
+           ORDER BY md.due_date ASC, md.id ASC
+           FOR UPDATE OF md, sda`,
+          [customerId, d.selectedMonth],
+          client,
+        );
+
+        const combinedDues = [...singleFixedDues, ...sharedFixedDues, ...singleBidDues, ...sharedBidDues];
         if (combinedDues.some((due) => Number(due.pending_verify_count || 0) > 0)) {
           throw new Error(
             'One or more pending dues have payments awaiting verification. Please verify them before recording a combined payment.',
@@ -1307,7 +1797,10 @@ paymentRouter.post(
           paymentAmountPaise: d.amountPaise,
         });
 
-        const dueMetaMap = new Map<string, CombinedAllocatableDueInput>();
+        const dueMetaMap = new Map<
+          string,
+          CombinedAllocatableDueInput & { parent_installment_paise: number; parent_paid_paise: number }
+        >();
         for (const item of combinedDues) {
           dueMetaMap.set(`${item.chit_category}:${item.due_id}`, item);
         }
@@ -1322,30 +1815,73 @@ paymentRouter.post(
           if (!meta) throw new Error('Allocated due metadata not found.');
 
           let remainingAfterPaise = 0;
+          const isSharedAlloc = Boolean(meta.shared_due_allocation_id);
           if (alloc.chitCategory === 'FIXED') {
-            await client.query(
-              `UPDATE fixed_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
-              [alloc.newPaidPaise, alloc.newStatus, alloc.dueId],
-            );
-            const remRow = await pgQueryOne<{ rem: number }>(
-              `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) AS rem
-               FROM fixed_dues WHERE fixed_customer_id = $1`,
-              [meta.fixed_customer_id],
-              client,
-            );
-            remainingAfterPaise = remRow?.rem ?? 0;
+            if (isSharedAlloc && meta.shared_due_allocation_id) {
+              await client.query(
+                `UPDATE shared_due_allocations SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [alloc.newPaidPaise, alloc.newStatus, meta.shared_due_allocation_id],
+              );
+              const nextParentPaid = Number(meta.parent_paid_paise || 0) + alloc.allocatedPaise;
+              const nextParentStatus = nextParentPaid >= Number(meta.parent_installment_paise) ? 'PAID' : 'PARTIALLY_PAID';
+              await client.query(
+                `UPDATE fixed_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [nextParentPaid, nextParentStatus, alloc.dueId],
+              );
+              const remRow = await pgQueryOne<{ rem: number }>(
+                `SELECT COALESCE(SUM(LEAST(fd.installment_paise - fd.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))), 0) AS rem
+                 FROM fixed_dues fd JOIN shared_due_allocations sda ON sda.fixed_due_id = fd.id
+                 WHERE fd.fixed_customer_id = $1 AND sda.customer_id = $2`,
+                [meta.fixed_customer_id, customerId],
+                client,
+              );
+              remainingAfterPaise = remRow?.rem ?? 0;
+            } else {
+              await client.query(
+                `UPDATE fixed_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [alloc.newPaidPaise, alloc.newStatus, alloc.dueId],
+              );
+              const remRow = await pgQueryOne<{ rem: number }>(
+                `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) AS rem
+                 FROM fixed_dues WHERE fixed_customer_id = $1`,
+                [meta.fixed_customer_id],
+                client,
+              );
+              remainingAfterPaise = remRow?.rem ?? 0;
+            }
           } else {
-            await client.query(
-              `UPDATE member_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
-              [alloc.newPaidPaise, alloc.newStatus, alloc.dueId],
-            );
-            const remRow = await pgQueryOne<{ rem: number }>(
-              `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) AS rem
-               FROM member_dues WHERE bid_member_id = $1`,
-              [meta.bid_member_id],
-              client,
-            );
-            remainingAfterPaise = remRow?.rem ?? 0;
+            if (isSharedAlloc && meta.shared_due_allocation_id) {
+              await client.query(
+                `UPDATE shared_due_allocations SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [alloc.newPaidPaise, alloc.newStatus, meta.shared_due_allocation_id],
+              );
+              const nextParentPaid = Number(meta.parent_paid_paise || 0) + alloc.allocatedPaise;
+              const nextParentStatus = nextParentPaid >= Number(meta.parent_installment_paise) ? 'PAID' : 'PARTIALLY_PAID';
+              await client.query(
+                `UPDATE member_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [nextParentPaid, nextParentStatus, alloc.dueId],
+              );
+              const remRow = await pgQueryOne<{ rem: number }>(
+                `SELECT COALESCE(SUM(LEAST(md.installment_paise - md.amount_paid_paise, GREATEST(0, sda.allocated_paise - sda.amount_paid_paise))), 0) AS rem
+                 FROM member_dues md JOIN shared_due_allocations sda ON sda.member_due_id = md.id
+                 WHERE md.bid_member_id = $1 AND sda.customer_id = $2`,
+                [meta.bid_member_id, customerId],
+                client,
+              );
+              remainingAfterPaise = remRow?.rem ?? 0;
+            } else {
+              await client.query(
+                `UPDATE member_dues SET amount_paid_paise = $1, status = $2, updated_at = NOW() WHERE id = $3`,
+                [alloc.newPaidPaise, alloc.newStatus, alloc.dueId],
+              );
+              const remRow = await pgQueryOne<{ rem: number }>(
+                `SELECT COALESCE(SUM(installment_paise - amount_paid_paise), 0) AS rem
+                 FROM member_dues WHERE bid_member_id = $1`,
+                [meta.bid_member_id],
+                client,
+              );
+              remainingAfterPaise = remRow?.rem ?? 0;
+            }
           }
 
           const paymentId = await nextPgSequenceId('payments', 'id', client);
@@ -1364,10 +1900,10 @@ paymentRouter.post(
           const paymentRow = await pgQueryOne<Record<string, unknown>>(
             `INSERT INTO payments (
               id, payment_code, idempotency_key, customer_id, chit_category,
-              fixed_customer_id, fixed_due_id, bid_member_id, member_due_id,
+              fixed_customer_id, fixed_due_id, bid_member_id, member_due_id, shared_due_allocation_id,
               month_number, amount_paise, payment_method, payment_status,
               payment_date, transaction_ref, notes, recorded_by, verified_by
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'COMPLETED', $13, $14, $15, $16, $17)
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'COMPLETED', $14, $15, $16, $17, $18)
             RETURNING *`,
             [
               paymentId,
@@ -1379,6 +1915,7 @@ paymentRouter.post(
               alloc.chitCategory === 'FIXED' ? alloc.dueId : null,
               alloc.chitCategory === 'BID' ? meta.bid_member_id : null,
               alloc.chitCategory === 'BID' ? alloc.dueId : null,
+              meta.shared_due_allocation_id ?? null,
               alloc.monthNumber,
               alloc.allocatedPaise,
               d.paymentMethod,
@@ -1405,6 +1942,11 @@ paymentRouter.post(
               transactionRef: rowRef,
               issuedDate: d.paymentDate,
               issuedBy: actorId,
+              isShared: isSharedAlloc,
+              sharePct: meta.share_pct ?? null,
+              holderSharePaise: isSharedAlloc ? meta.installment_paise : null,
+              sharedTotalPaise: isSharedAlloc ? (meta.shared_total_paise ?? null) : null,
+              slotHolderName: meta.slot_holder_name ?? null,
             },
             client,
           );

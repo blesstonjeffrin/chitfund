@@ -9,6 +9,8 @@ export function IndirectSlotSelector({
   mode,
   indirectCustomerId,
   newIndirectName,
+  radioName = 'slotHolderMode',
+  title,
   onChangeMode,
   onChangeIndirectCustomerId,
   onChangeNewIndirectName,
@@ -17,6 +19,8 @@ export function IndirectSlotSelector({
   mode: SlotSelectionMode;
   indirectCustomerId: string;
   newIndirectName: string;
+  radioName?: string;
+  title?: string;
   onChangeMode: (mode: SlotSelectionMode) => void;
   onChangeIndirectCustomerId: (id: string) => void;
   onChangeNewIndirectName: (name: string) => void;
@@ -28,14 +32,14 @@ export function IndirectSlotSelector({
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50/80 p-3 space-y-2.5 text-xs">
       <div className="font-semibold text-[#14243A]">
-        {t('Chit Member Holder (Direct or Indirect Customer)')}
+        {title || t('Chit Member Holder (Direct or Indirect Customer)')}
       </div>
 
       <div className="space-y-1.5">
         <label className="flex items-center gap-2 cursor-pointer">
           <input
             type="radio"
-            name="slotHolderMode"
+            name={radioName}
             checked={mode === 'direct'}
             onChange={() => onChangeMode('direct')}
           />
@@ -51,7 +55,7 @@ export function IndirectSlotSelector({
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="radio"
-              name="slotHolderMode"
+              name={radioName}
               checked={mode === 'existing_indirect'}
               onChange={() => onChangeMode('existing_indirect')}
             />
@@ -64,7 +68,7 @@ export function IndirectSlotSelector({
         <label className="flex items-center gap-2 cursor-pointer">
           <input
             type="radio"
-            name="slotHolderMode"
+            name={radioName}
             checked={mode === 'new_indirect'}
             onChange={() => onChangeMode('new_indirect')}
           />

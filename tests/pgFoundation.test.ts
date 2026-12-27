@@ -38,8 +38,8 @@ describe('Phase 6B.1 PostgreSQL Foundation & Test Isolation', () => {
     const status = await verifyPostgresConnection();
     expect(status.ok).toBe(true);
     expect(status.database).toBe('alaiammanchitfund_test');
-    expect(status.publicTableCount).toBe(25);
-    expect(status.rlsTablesCount).toBe(25);
+    expect(status.publicTableCount).toBe(28);
+    expect(status.rlsTablesCount).toBe(28);
     expect(status.appliedMigrations.map((m) => m.name)).toEqual([
       '001_initial_schema',
       '002_kyc_documents',
@@ -47,6 +47,7 @@ describe('Phase 6B.1 PostgreSQL Foundation & Test Isolation', () => {
       '004_schema_alignment_and_security',
       '005_reference_seed_data',
       '006_final_seven_requirements_alignment',
+      '009_shared_memberships',
     ]);
     expect(status.userRolesCount).toBe(2);
     expect(status.fixedSeriesCount).toBe(4);
