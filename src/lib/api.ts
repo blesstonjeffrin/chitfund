@@ -39,9 +39,11 @@ export async function apiRequest<T>(
 
   const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
   const baseHeaders: Record<string, string> = isFormData ? {} : { 'Content-Type': 'application/json' };
+  const isReadMethod = method === 'GET' || method === 'HEAD';
 
   const res = await fetch(path, {
     credentials: 'include',
+    ...(isReadMethod ? { cache: 'no-store' as RequestCache } : {}),
     ...options,
     method,
     headers: { ...baseHeaders, ...devHeaders, ...(options.headers || {}) },

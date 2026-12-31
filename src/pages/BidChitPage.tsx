@@ -321,6 +321,8 @@ export function BidChitPage({
     setGroupDetail(null);
     setSelectedMemberId(null);
     setMemberDetail(null);
+    setBidDeleteTarget(null);
+    setBidDeleteError(null);
     setBidMemberSearch('');
     setBidMemberStatusFilter('ALL');
     setTab('groups');
@@ -352,6 +354,7 @@ export function BidChitPage({
   const [bidDeleteTarget, setBidDeleteTarget] = useState<{ kind: 'group' | 'member'; id: number; label: string } | null>(null);
   const [bidDeleteSaving, setBidDeleteSaving] = useState(false);
   const [bidDeleteError, setBidDeleteError] = useState<string | null>(null);
+  const [bidDeleteSuccess, setBidDeleteSuccess] = useState<string | null>(null);
   const [winnerError, setWinnerError] = useState<string | null>(null);
   const [winnerSuccess, setWinnerSuccess] = useState<string | null>(null);
   const [groupDetail, setGroupDetail] = useState<{
@@ -468,8 +471,10 @@ export function BidChitPage({
     setTab(defaultFocus === 'auctions' ? 'auctions' : 'groups');
   }, [defaultFocus]);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (opts: { silent?: boolean } = {}) => {
+    if (!opts.silent) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const [schRes, grpRes] = await Promise.all([
@@ -485,7 +490,9 @@ export function BidChitPage({
     } catch (err) {
       setError(err instanceof Error ? err.message : tr("Failed to load Bid Chit module"));
     } finally {
-      setLoading(false);
+      if (!opts.silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -598,6 +605,8 @@ export function BidChitPage({
     setGroupDetail(null);
     setSelectedMemberId(null);
     setMemberDetail(null);
+    setBidDeleteTarget(null);
+    setBidDeleteError(null);
     setBidMemberSearch('');
     setBidMemberStatusFilter('ALL');
     if (activeSchemeParam !== null) {
@@ -1040,6 +1049,73 @@ export function BidChitPage({
     );
   };
 
+  const renderDeleteConfirmModal = () => (
+    <Modal
+      open={Boolean(bidDeleteTarget)}
+      onClose={() => { if (!bidDeleteSaving) setBidDeleteTarget(null); }}
+      title={bidDeleteTarget?.kind === 'group' ? tr('Delete Bid Chit Group') : tr('Remove Bid Chit Member')}
+      subtitle={bidDeleteTarget?.label}
+      size="sm"
+    >
+      <div className="space-y-4 text-xs">
+        {bidDeleteError && <ErrorBanner message={bidDeleteError} />}
+        <p className="text-[#475569]">
+          {bidDeleteTarget?.kind === 'group'
+            ? tr('Groups can only be deleted when no members, finalized auctions, or payments exist.')
+            : tr('Members can only be removed if they have not won an auction and have no recorded payments.')}
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="secondary" disabled={bidDeleteSaving} onClick={() => setBidDeleteTarget(null)}>
+            {tr('Cancel')}
+          </Button>
+          <Button
+            type="button"
+            variant="danger"
+            loading={bidDeleteSaving}
+            disabled={bidDeleteSaving}
+            icon={<Trash2 className="w-3.5 h-3.5" />}
+            onClick={async () => {
+              if (!bidDeleteTarget || bidDeleteSaving) return;
+              const target = bidDeleteTarget;
+              setBidDeleteSaving(true);
+              setBidDeleteError(null);
+              try {
+                if (target.kind === 'group') {
+                  await api.delete(`/api/bid-chit/groups/${target.id}`);
+                  setGroups((prev) => prev.filter((g) => g.id !== target.id));
+                  setSelectedGroupId(null);
+                  setSelectedMonthNumber(null);
+                  setGroupDetail(null);
+                  if (Number(auctionGroupId) === target.id || auctionDetail?.group.id === target.id) {
+                    setAuctionGroupId('');
+                    setAuctionDetail(null);
+                  }
+                  setBidDeleteTarget(null);
+                  setBidDeleteSuccess(`${tr('Deleted group')} ${target.label}.`);
+                  await loadAll({ silent: true });
+                } else {
+                  await api.delete(`/api/bid-chit/members/${target.id}`);
+                  setSelectedMemberId(null);
+                  setMemberDetail(null);
+                  setBidDeleteTarget(null);
+                  setBidDeleteSuccess(`${tr('Removed member')} ${target.label}.`);
+                  if (selectedGroupId) await loadGroupDetail(selectedGroupId, 'detail');
+                  await loadAll({ silent: true });
+                }
+              } catch (err) {
+                setBidDeleteError(err instanceof Error ? err.message : tr('Delete operation blocked.'));
+              } finally {
+                setBidDeleteSaving(false);
+              }
+            }}
+          >
+            {tr('Confirm Delete')}
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+
   if (loading) return <LoadingState label={tr("Loading Bid Chit schemes and groups...")} />;
   if (error) return <ErrorBanner message={error} onRetry={loadAll} />;
 
@@ -1178,6 +1254,7 @@ export function BidChitPage({
             </div>
           </form>
         </Modal>
+        {renderDeleteConfirmModal()}
       </div>
     );
   }
@@ -2060,7 +2137,23 @@ export function BidChitPage({
               </div>
             </div>
 
-            {enrollSuccess && (
+            {bidDeleteSuccess && (
+        <div className="p-3.5 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-semibold">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{bidDeleteSuccess}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBidDeleteSuccess(null)}
+            className="text-[#106344] hover:underline font-semibold cursor-pointer"
+          >
+            {tr('Dismiss')}
+          </button>
+        </div>
+      )}
+
+      {enrollSuccess && (
               <div className="p-3.5 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
@@ -2472,6 +2565,7 @@ export function BidChitPage({
             </div>
           </form>
         </Modal>
+        {renderDeleteConfirmModal()}
       </div>
     );
   }
@@ -2531,6 +2625,22 @@ export function BidChitPage({
           )}
         </div>
       </div>
+
+      {bidDeleteSuccess && (
+        <div className="p-3.5 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-semibold">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{bidDeleteSuccess}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBidDeleteSuccess(null)}
+            className="text-[#106344] hover:underline font-semibold cursor-pointer"
+          >
+            {tr('Dismiss')}
+          </button>
+        </div>
+      )}
 
       {enrollSuccess && (
         <div className="p-3.5 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] flex flex-wrap items-center justify-between gap-2">
@@ -2738,59 +2848,7 @@ export function BidChitPage({
         </form>
       </Modal>
       {renderEnrollModal()}
-
-      <Modal
-        open={Boolean(bidDeleteTarget)}
-        onClose={() => { if (!bidDeleteSaving) setBidDeleteTarget(null); }}
-        title={bidDeleteTarget?.kind === 'group' ? tr('Delete Bid Chit Group') : tr('Remove Bid Chit Member')}
-        subtitle={bidDeleteTarget?.label}
-        size="sm"
-      >
-        <div className="space-y-4 text-xs">
-          {bidDeleteError && <ErrorBanner message={bidDeleteError} />}
-          <p className="text-[#475569]">
-            {bidDeleteTarget?.kind === 'group'
-              ? tr('Groups can only be deleted when no members, finalized auctions, or payments exist.')
-              : tr('Members can only be removed if they have not won an auction and have no recorded payments.')}
-          </p>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="secondary" disabled={bidDeleteSaving} onClick={() => setBidDeleteTarget(null)}>
-              {tr('Cancel')}
-            </Button>
-            <Button
-              type="button"
-              variant="danger"
-              loading={bidDeleteSaving}
-              icon={<Trash2 className="w-3.5 h-3.5" />}
-              onClick={async () => {
-                if (!bidDeleteTarget) return;
-                setBidDeleteSaving(true);
-                setBidDeleteError(null);
-                try {
-                  if (bidDeleteTarget.kind === 'group') {
-                    await api.delete(`/api/bid-chit/groups/${bidDeleteTarget.id}`);
-                    setSelectedGroupId(null);
-                    setGroupDetail(null);
-                  } else {
-                    await api.delete(`/api/bid-chit/members/${bidDeleteTarget.id}`);
-                    setSelectedMemberId(null);
-                    setMemberDetail(null);
-                    if (selectedGroupId) await loadGroupDetail(selectedGroupId, 'detail');
-                  }
-                  setBidDeleteTarget(null);
-                  await loadAll();
-                } catch (err) {
-                  setBidDeleteError(err instanceof Error ? err.message : tr('Delete operation blocked.'));
-                } finally {
-                  setBidDeleteSaving(false);
-                }
-              }}
-            >
-              {tr('Confirm Delete')}
-            </Button>
-          </div>
-        </div>
-      </Modal>
+      {renderDeleteConfirmModal()}
     </div>
   );
 }

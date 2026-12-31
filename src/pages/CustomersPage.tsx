@@ -260,23 +260,43 @@ interface LedgerRow {
   sharePct?: number | null;
 }
 
-const EMPTY_FORM = {
-  fullName: '',
-  fatherHusbandName: '',
-  gender: '',
-  mobile: '',
-  alternateMobile: '',
-  email: '',
-  address: '',
-  city: '',
-  district: '',
-  state: '',
-  pinCode: '',
-  dateOfBirth: '',
-  registrationDate: businessNow().date,
-  status: 'ACTIVE' as CustomerStatus,
-  notes: '',
-};
+export function buildCustomerFormValues(c: {
+  full_name?: string | null;
+  father_husband_name?: string | null;
+  gender?: string | null;
+  mobile?: string | null;
+  alternate_mobile?: string | null;
+  email?: string | null;
+  address?: string | null;
+  city?: string | null;
+  district?: string | null;
+  state?: string | null;
+  pin_code?: string | null;
+  date_of_birth?: string | null;
+  registration_date?: string | null;
+  status?: CustomerStatus;
+  notes?: string | null;
+}) {
+  return {
+    fullName: c.full_name || '',
+    fatherHusbandName: c.father_husband_name || '',
+    gender: c.gender || '',
+    mobile: c.mobile || '',
+    alternateMobile: c.alternate_mobile || '',
+    email: c.email || '',
+    address: c.address || '',
+    city: c.city || '',
+    district: c.district || '',
+    state: c.state || '',
+    pinCode: c.pin_code || '',
+    dateOfBirth: c.date_of_birth || '',
+    registrationDate: c.registration_date || businessNow().date,
+    status: c.status || ('ACTIVE' as CustomerStatus),
+    notes: c.notes || '',
+  };
+}
+
+const EMPTY_FORM = buildCustomerFormValues({});
 
 function formatTelHref(phone: string): string {
   const cleaned = (phone || '').replace(/[^\d+]/g, '');
@@ -324,6 +344,8 @@ export function CustomersPage({
   // Create / Edit modal state
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<CustomerRow | null>(null);
+  const editingCustomerIdRef = React.useRef<number | null>(null);
+  const [editHydrating, setEditHydrating] = useState(false);
   const [regStep, setRegStep] = useState<'details' | 'kyc'>('details');
   const [newlyCreatedCustomerId, setNewlyCreatedCustomerId] = useState<number | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
@@ -491,7 +513,15 @@ export function CustomersPage({
     setChitGroupFilter('ALL');
   };
 
+  const closeCustomerModal = () => {
+    editingCustomerIdRef.current = null;
+    setEditHydrating(false);
+    setModalOpen(false);
+  };
+
   const openCreateModal = () => {
+    editingCustomerIdRef.current = null;
+    setEditHydrating(false);
     setEditingCustomer(null);
     setRegStep('details');
     setNewlyCreatedCustomerId(null);
@@ -511,28 +541,48 @@ export function CustomersPage({
   };
 
   const openEditModal = (c: CustomerRow) => {
-    setEditingCustomer(c);
+    const preloadedSource =
+      profile?.customer?.id === c.id && typeof profile.customer.address === 'string'
+        ? profile.customer
+        : c;
+    const needsHydration = typeof preloadedSource.address !== 'string';
+
+    editingCustomerIdRef.current = c.id;
+    setEditingCustomer(preloadedSource);
     setRegStep('details');
     setNewlyCreatedCustomerId(null);
-    setForm({
-      fullName: c.full_name || '',
-      fatherHusbandName: c.father_husband_name || '',
-      gender: c.gender || '',
-      mobile: c.mobile || '',
-      alternateMobile: c.alternate_mobile || '',
-      email: c.email || '',
-      address: c.address || '',
-      city: c.city || '',
-      district: c.district || '',
-      state: c.state || '',
-      pinCode: c.pin_code || '',
-      dateOfBirth: c.date_of_birth || '',
-      registrationDate: c.registration_date || businessNow().date,
-      status: c.status,
-      notes: c.notes || '',
-    });
+    setForm(buildCustomerFormValues(preloadedSource));
     setFormError(null);
+    setBillFillNotice(null);
+    setBillFillWarning(false);
+    setGasBillUploadFile(null);
+    setGasBillCompressionNote(null);
+    setEditHydrating(needsHydration);
     setModalOpen(true);
+
+    if (needsHydration) {
+      void api
+        .get<CustomerProfileData>(`/api/customers/${c.id}`)
+        .then((res) => {
+          if (editingCustomerIdRef.current !== c.id || !res?.customer) return;
+          setEditingCustomer(res.customer);
+          setForm(buildCustomerFormValues(res.customer));
+          setCustomers((prev) =>
+            prev.map((row) => (row.id === res.customer.id ? { ...row, ...res.customer } : row)),
+          );
+        })
+        .catch((err) => {
+          if (editingCustomerIdRef.current !== c.id) return;
+          setFormError(
+            err instanceof Error ? err.message : tr('Unable to load full saved customer details.'),
+          );
+        })
+        .finally(() => {
+          if (editingCustomerIdRef.current === c.id) {
+            setEditHydrating(false);
+          }
+        });
+    }
   };
 
   const validateCustomerForm = (): string | null => {
@@ -656,6 +706,7 @@ export function CustomersPage({
   };
 
   const saveCustomerRecord = async (continueToKyc: boolean) => {
+    if (saving || editHydrating) return;
     const validationErr = validateCustomerForm();
     if (validationErr) {
       setFormError(validationErr);
@@ -684,8 +735,22 @@ export function CustomersPage({
           status: form.status,
           notes: form.notes.trim() || null,
         };
-        await api.put(`/api/customers/${editingCustomer.id}`, payload);
-        setModalOpen(false);
+        const updatedRes = await api.put<{ customer?: CustomerRow }>(
+          `/api/customers/${editingCustomer.id}`,
+          payload,
+        );
+        const updatedCustomer = updatedRes?.customer;
+        if (updatedCustomer) {
+          setCustomers((prev) =>
+            prev.map((row) => (row.id === updatedCustomer.id ? { ...row, ...updatedCustomer } : row)),
+          );
+          setProfile((prev) =>
+            prev && prev.customer.id === updatedCustomer.id
+              ? { ...prev, customer: { ...prev.customer, ...updatedCustomer } }
+              : prev,
+          );
+        }
+        closeCustomerModal();
         setBannerSuccess(tr('Customer profile updated successfully.'));
         await loadCustomers();
         if (selectedId && editingCustomer.id === selectedId) {
@@ -2377,7 +2442,7 @@ export function CustomersPage({
       {/* CREATE / EDIT CUSTOMER MODAL */}
       <Modal
         open={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={closeCustomerModal}
         title={
           editingCustomer
             ? `${tr('Edit Customer')} (${editingCustomer.customer_code})`
@@ -2413,6 +2478,10 @@ export function CustomersPage({
         ) : (
           <form onSubmit={handleSave} className="space-y-4">
             {formError && <ErrorBanner message={formError} />}
+
+            {editHydrating && (
+              <LoadingState label={tr('Loading saved customer details...')} />
+            )}
 
             {editingCustomer && (
               <div className="p-2.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-between text-xs">
@@ -2691,7 +2760,7 @@ export function CustomersPage({
             </div>
 
             <div className="flex flex-wrap justify-end gap-2.5 pt-2">
-              <Button type="button" variant="secondary" onClick={() => setModalOpen(false)}>
+              <Button type="button" variant="secondary" onClick={closeCustomerModal}>
                 {tr('Cancel')}
               </Button>
               {!editingCustomer && (
@@ -2704,7 +2773,7 @@ export function CustomersPage({
                   {tr('Save & add KYC')}
                 </Button>
               )}
-              <Button type="submit" loading={saving} icon={<UserCheck className="w-4 h-4" />}>
+              <Button type="submit" loading={saving} disabled={editHydrating} icon={<UserCheck className="w-4 h-4" />}>
                 {editingCustomer ? tr('Save Changes') : tr('Save Customer')}
               </Button>
             </div>
