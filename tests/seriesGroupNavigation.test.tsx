@@ -427,4 +427,59 @@ describe('App History API, Rules-of-Hooks, Error Boundary, SPA rewrites, and PWA
     expect(viteConfig).toContain("navigateFallback: '/index.html'");
     expect(viteConfig).toContain('NetworkOnly');
   });
+
+  it('places Customer Details & Monthly Payment Details at the top when selected in Fixed Chit and Bid Chit', async () => {
+    const fixedSrc = fs.readFileSync(path.join(root, 'src/pages/FixedChitPage.tsx'), 'utf8');
+    expect(fixedSrc).toContain('fixed-customer-details-section');
+    expect(fixedSrc).toContain('selectedMembershipId !== null');
+    expect(fixedSrc.indexOf('selectedMembershipId !== null ? (')).toBeLessThan(
+      fixedSrc.indexOf('activeGroup ? ('),
+    );
+
+    const bidSrc = fs.readFileSync(path.join(root, 'src/pages/BidChitPage.tsx'), 'utf8');
+    expect(bidSrc).toContain('bid-customer-details-section');
+    expect(bidSrc).toContain('if (selectedMemberId !== null)');
+    expect(bidSrc.indexOf('if (selectedMemberId !== null)')).toBeLessThan(
+      bidSrc.indexOf('if (selectedGroupId && groupDetail)'),
+    );
+
+    const { MemberInstallmentManager } = await import('../src/components/MemberInstallmentManager');
+    const detailsHtml = renderToStaticMarkup(
+      <MemberInstallmentManager
+        info={{
+          chitCategory: 'FIXED',
+          customerName: 'RAMESH BABU',
+          customerCode: 'CUS-0099',
+          customerMobile: '9876543210',
+          memberNumber: 'FXM-A-0099',
+          groupName: 'A6',
+          groupCode: 'FX-A-06',
+          chitValuePaise: 10_000_000,
+          registrationDate: '2026-01-01',
+          totalPayablePaise: 10_000_000,
+          totalPaidPaise: 500_000,
+          remainingPaise: 9_500_000,
+          withdrawalMonth: 5,
+        }}
+        dues={[
+          {
+            id: 1,
+            month_number: 1,
+            due_date: '2026-01-15',
+            installment_type: 'BEFORE',
+            installment_paise: 500_000,
+            amount_paid_paise: 500_000,
+            balance_paise: 0,
+            status: 'PAID',
+          },
+        ]}
+        onReload={() => {}}
+      />,
+    );
+    expect(detailsHtml).toContain('Customer Details');
+    expect(detailsHtml).toContain('Monthly Payment Details');
+    expect(detailsHtml.indexOf('Customer Details')).toBeLessThan(
+      detailsHtml.indexOf('Monthly Payment Details'),
+    );
+  });
 });

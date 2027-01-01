@@ -438,7 +438,7 @@ export function MemberInstallmentManager({
   const canDownloadReceipt = hasPermission('receipts.view');
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-testid="member-installment-manager">
       {actionError && (
         <ErrorBanner message={actionError} onRetry={() => setActionError(null)} />
       )}
@@ -458,9 +458,10 @@ export function MemberInstallmentManager({
         </div>
       )}
 
-      {/* 1. COMPACT CUSTOMER INFORMATION CARD */}
+      {/* 1. CUSTOMER DETAILS & MEMBERSHIP INFORMATION CARD */}
       <Card
-        title={tr('Customer & Chit Membership Information')}
+        title={tr('Customer Details')}
+        subtitle={tr('Customer & Chit Membership Information')}
         action={headerAction}
       >
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
@@ -790,10 +791,10 @@ export function MemberInstallmentManager({
         </div>
       )}
 
-      {/* 3. INSTALLMENT & PAYMENT MANAGEMENT TABLE */}
+      {/* 3. MONTHLY PAYMENT DETAILS & INSTALLMENT TABLE */}
       <Card
-        title={tr('Installment Schedule & Payment Management')}
-        subtitle={tr('Mark installments as paid, prepare WhatsApp messages, and download receipts')}
+        title={tr('Monthly Payment Details')}
+        subtitle={tr('Installment schedule, Mark as Paid, WhatsApp, receipts & bills')}
         noPadding
       >
         {/* Simple Payment Status Filters */}

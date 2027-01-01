@@ -443,6 +443,9 @@ export function CustomersPage({
 
   useEffect(() => {
     if (selectedId) {
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
       setPaySearch('');
       setPayGroupFilter('ALL');
       setPayDateFrom('');

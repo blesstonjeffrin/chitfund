@@ -368,6 +368,8 @@ export function BidChitPage({
   const [bidMemberSearch, setBidMemberSearch] = useState('');
   const [bidMemberStatusFilter, setBidMemberStatusFilter] = useState<PaymentFilter>('ALL');
   const [selectedMemberId, setSelectedMemberId] = useState<number | null>(null);
+  const customerDetailsRef = useRef<HTMLElement | null>(null);
+  const [memberDetailError, setMemberDetailError] = useState<string | null>(null);
   const [memberDetail, setMemberDetail] = useState<{
     member: BidMemberProfileDetail;
     dues: InstallmentDueItem[];
@@ -531,6 +533,7 @@ export function BidChitPage({
   }, [selectedGroupId, loadGroupDetail]);
 
   const loadMemberDetail = useCallback(async (memberId: number) => {
+    setMemberDetailError(null);
     try {
       const res = await api.get<{
         member: BidMemberProfileDetail;
@@ -541,13 +544,28 @@ export function BidChitPage({
       }>(`/api/bid-chit/members/${memberId}`);
       setMemberDetail(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : tr("Failed to load member payment history"));
+      setMemberDetailError(err instanceof Error ? err.message : tr("Failed to load member payment history"));
     }
+  }, []);
+
+  const openMemberDetails = useCallback((memberId: number) => {
+    setMemberDetail(null);
+    setMemberDetailError(null);
+    setSelectedMemberId(memberId);
   }, []);
 
   useEffect(() => {
     if (selectedMemberId) void loadMemberDetail(selectedMemberId);
   }, [selectedMemberId, loadMemberDetail]);
+
+  useEffect(() => {
+    if (selectedMemberId !== null || selectedGroupId !== null || selectedMonthNumber !== null) {
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+      customerDetailsRef.current?.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+    }
+  }, [selectedMemberId, selectedGroupId, selectedMonthNumber]);
 
   const filteredGroupMembers = useMemo(() => {
     if (!groupDetail) return [];
@@ -1131,49 +1149,72 @@ export function BidChitPage({
   if (error) return <ErrorBanner message={error} onRetry={loadAll} />;
 
   // Level 3: Member Installment & Payment Management View
-  if (selectedMemberId && memberDetail) {
-    const bm = memberDetail.member;
+  if (selectedMemberId !== null) {
+    const bm = memberDetail?.member ?? null;
     return (
-      <div className="space-y-5">
+      <section ref={customerDetailsRef} data-testid="bid-customer-details-section" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<ArrowLeft className="w-3.5 h-3.5" />}
-            onClick={() => {
-              setSelectedMemberId(null);
-              setMemberDetail(null);
-            }}
-          >
-            {tr("Back to")} {bm.group_name} {tr("Members")}
-          </Button>
-          <div className="flex items-center gap-2">
-            <div className="text-xs font-semibold text-[#758195] flex items-center gap-1.5">
-              <Layers className="w-3.5 h-3.5 text-[#3676B8]" />
-              <span>
-                {tr("Bid Chit")} → {bm.group_name} → {bm.customer_name}
-              </span>
-            </div>
-            {hasPermission('bid_chit.manage') && !bm.has_won && (
-              <Button
-                size="sm"
-                variant="danger"
-                icon={<Trash2 className="w-3.5 h-3.5" />}
-                onClick={() => {
-                  setBidDeleteError(null);
-                  setBidDeleteTarget({
-                    kind: 'member',
-                    id: bm.id,
-                    label: `${bm.customer_name} (${bm.membership_code})`,
-                  });
-                }}
-              >
-                {tr('Remove Member')}
-              </Button>
-            )}
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<ArrowLeft className="w-3.5 h-3.5" />}
+              onClick={() => {
+                setSelectedMemberId(null);
+                setMemberDetail(null);
+                setMemberDetailError(null);
+              }}
+            >
+              {bm
+                ? `${tr("Back to")} ${bm.group_name} ${tr("Members")}`
+                : groupDetail?.group
+                  ? `${tr("Back to")} ${groupDetail.group.group_name} ${tr("Members")}`
+                  : tr("Back to Bid Chit")}
+            </Button>
+            <h2 className="text-base sm:text-lg font-bold text-[#14243A]">
+              {tr("Customer Details")}
+            </h2>
           </div>
+          {bm && (
+            <div className="flex items-center gap-2">
+              <div className="text-xs font-semibold text-[#758195] flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-[#3676B8]" />
+                <span>
+                  {tr("Bid Chit")} → {bm.group_name} → {bm.customer_name}
+                </span>
+              </div>
+              {hasPermission('bid_chit.manage') && !bm.has_won && (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  icon={<Trash2 className="w-3.5 h-3.5" />}
+                  onClick={() => {
+                    setBidDeleteError(null);
+                    setBidDeleteTarget({
+                      kind: 'member',
+                      id: bm.id,
+                      label: `${bm.customer_name} (${bm.membership_code})`,
+                    });
+                  }}
+                >
+                  {tr('Remove Member')}
+                </Button>
+              )}
+            </div>
+          )}
         </div>
 
+        {memberDetailError ? (
+          <ErrorBanner
+            message={memberDetailError}
+            onRetry={() => {
+              if (selectedMemberId) void loadMemberDetail(selectedMemberId);
+            }}
+          />
+        ) : !memberDetail || !bm ? (
+          <LoadingState label={tr('Loading customer details...')} />
+        ) : (
+        <>
         <MemberInstallmentManager
           info={{
             chitCategory: 'BID',
@@ -1230,10 +1271,10 @@ export function BidChitPage({
           }}
         />
         <Modal
-          open={editBidMonthOpen}
+          open={editBidMonthOpen && Boolean(bm)}
           onClose={() => { if (!editBidMonthSaving) setEditBidMonthOpen(false); }}
           title={tr('Edit Collection / Withdrawal Month')}
-          subtitle={`${bm.customer_name} · ${bm.group_name}`}
+          subtitle={bm ? `${bm.customer_name} · ${bm.group_name}` : undefined}
           size="sm"
         >
           <form onSubmit={handleSaveBidWithdrawalMonth} className="space-y-4">
@@ -1265,8 +1306,10 @@ export function BidChitPage({
             </div>
           </form>
         </Modal>
+        </>
+        )}
         {renderDeleteConfirmModal()}
-      </div>
+      </section>
     );
   }
 
@@ -2077,7 +2120,7 @@ export function BidChitPage({
                                 size="sm"
                                 variant="secondary"
                                 icon={<Eye className="w-3.5 h-3.5" />}
-                                onClick={() => setSelectedMemberId(d.bid_member_id)}
+                                onClick={() => openMemberDetails(d.bid_member_id)}
                               >
                                 {tr("Manage Payments")}
                               </Button>
@@ -2372,7 +2415,7 @@ export function BidChitPage({
             <DataTable
               rows={filteredGroupMembers}
               keyExtractor={(r) => r.id}
-              onRowClick={(r) => setSelectedMemberId(r.id)}
+              onRowClick={(r) => openMemberDetails(r.id)}
               columns={[
                 { key: 'slot', header: tr('Slot #'), render: (r) => `#${r.slot_number}` },
                 { key: 'code', header: tr("Member #"), render: (r) => <span className="font-semibold text-[#14243A]">{r.membership_code}</span> },
@@ -2444,7 +2487,7 @@ export function BidChitPage({
                       icon={<Eye className="w-3.5 h-3.5" />}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setSelectedMemberId(r.id);
+                        openMemberDetails(r.id);
                       }}
                     >
                       {tr("View Details")}

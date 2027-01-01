@@ -475,6 +475,8 @@ export function FixedChitPage({
 
   // Selected membership schedule view
   const [selectedMembershipId, setSelectedMembershipId] = useState<number | null>(null);
+  const customerDetailsRef = useRef<HTMLElement | null>(null);
+  const [memberDetailError, setMemberDetailError] = useState<string | null>(null);
   const [memberDetail, setMemberDetail] = useState<{
     membership: FixedMembershipRow;
     dues: FixedDueRow[];
@@ -656,6 +658,7 @@ export function FixedChitPage({
   }, [loadAll]);
 
   const loadMembershipDetail = useCallback(async (id: number) => {
+    setMemberDetailError(null);
     try {
       const res = await api.get<{
         membership: FixedMembershipRow;
@@ -666,13 +669,28 @@ export function FixedChitPage({
       }>(`/api/fixed-chit/memberships/${id}`);
       setMemberDetail(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : tr("Failed to load schedule"));
+      setMemberDetailError(err instanceof Error ? err.message : tr("Failed to load schedule"));
     }
+  }, []);
+
+  const openMembershipDetails = useCallback((id: number) => {
+    setMemberDetail(null);
+    setMemberDetailError(null);
+    setSelectedMembershipId(id);
   }, []);
 
   useEffect(() => {
     if (selectedMembershipId) void loadMembershipDetail(selectedMembershipId);
   }, [selectedMembershipId, loadMembershipDetail]);
+
+  useEffect(() => {
+    if (selectedMembershipId !== null || selectedGroupId !== null) {
+      if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+      customerDetailsRef.current?.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+    }
+  }, [selectedMembershipId, selectedGroupId]);
 
 
   useEffect(() => {
@@ -1225,27 +1243,48 @@ export function FixedChitPage({
     today < payoutUnlockDate;
 
   const renderLevel3 = () => {
-    if (!selectedMembershipId || !memberDetail) return null;
-    const m = memberDetail.membership;
+    if (selectedMembershipId === null) return null;
+    const m = memberDetail?.membership ?? null;
 
     return (
-      <div className="space-y-5">
+      <section ref={customerDetailsRef} data-testid="fixed-customer-details-section" className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <Button
-            size="sm"
-            variant="secondary"
-            icon={<ArrowLeft className="w-3.5 h-3.5" />}
-            onClick={() => {
-              setSelectedMembershipId(null);
-              setMemberDetail(null);
-            }}
-          >
-            {activeGroup
-              ? `${tr('Back to')} ${activeGroup.group_name} ${tr('Members')}`
-              : tr('Back to Fixed Chit')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<ArrowLeft className="w-3.5 h-3.5" />}
+              onClick={() => {
+                setSelectedMembershipId(null);
+                setMemberDetail(null);
+                setMemberDetailError(null);
+              }}
+            >
+              {activeGroup
+                ? `${tr('Back to')} ${activeGroup.group_name} ${tr('Members')}`
+                : tr('Back to Fixed Chit')}
+            </Button>
+            <h2 className="text-base sm:text-lg font-bold text-[#14243A] flex items-center gap-2">
+              <span>{tr('Customer Details')}</span>
+              {m && (
+                <span className="text-xs sm:text-sm font-semibold text-[#64748B]">
+                  · {m.group_name} → {m.customer_name}
+                </span>
+              )}
+            </h2>
+          </div>
         </div>
 
+        {memberDetailError ? (
+          <ErrorBanner
+            message={memberDetailError}
+            onRetry={() => {
+              if (selectedMembershipId) void loadMembershipDetail(selectedMembershipId);
+            }}
+          />
+        ) : !memberDetail || !m ? (
+          <LoadingState label={tr('Loading customer details...')} />
+        ) : (
         <MemberInstallmentManager
           info={{
             chitCategory: 'FIXED',
@@ -1341,7 +1380,8 @@ export function FixedChitPage({
             await loadAll();
           }}
         />
-      </div>
+        )}
+      </section>
     );
   };
 
@@ -1559,7 +1599,7 @@ export function FixedChitPage({
             month={collectionMonth}
             setMonth={setCollectionMonth}
             filter={memberStatusFilter}
-            details={setSelectedMembershipId}
+            details={openMembershipDetails}
             refresh={async () => {
               const res = await api.get<{ memberships: FixedMembershipRow[] }>('/api/fixed-chit/memberships');
               setMemberships(res.memberships);
@@ -1572,7 +1612,7 @@ export function FixedChitPage({
 
   return (
     <div className="space-y-5">
-      {selectedMembershipId && memberDetail ? (
+      {selectedMembershipId !== null ? (
         renderLevel3()
       ) : activeGroup ? (
         renderLevel2()

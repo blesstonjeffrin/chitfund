@@ -98,6 +98,12 @@ function MainApp() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  useEffect(() => {
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [appLoc.route, appLoc.fixedSeriesParam, appLoc.bidSchemeParam, selectedCustomerId]);
+
   const updateLocation = useCallback((next: AppLocation) => {
     setAppLoc(next);
     if (next.route !== 'customers') {
