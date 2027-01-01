@@ -651,20 +651,6 @@ bidChitRouter.post(
           }
         }
 
-        const currentCountRow = await pgQueryOne<{ cnt: number }>(
-          `SELECT COUNT(*) as cnt FROM bid_members WHERE bid_group_id = $1 AND status != 'REMOVED'`,
-          [groupId],
-          client,
-        );
-        const currentCount = currentCountRow?.cnt ?? 0;
-        const maxCapacity = group.member_count || group.duration_months;
-        if (currentCount >= maxCapacity) {
-          throw new EnrollmentValidationError(
-            'This chit group has reached its maximum member capacity.',
-            409,
-          );
-        }
-
         const resolvedCustomer = await resolveOrCreateCustomerInTx({
           client,
           customerId: d.customerId,

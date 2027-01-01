@@ -460,4 +460,165 @@ describe('Complete Change Request — PostgreSQL End-to-End Integration', () => 
     expect(dashRes.body.metrics.totalMembersCount).toBe(9);
     expect(dashRes.body.charts.chitComparison.fixed.members).toBe(9);
   });
+
+  it('allows Fixed Chit 20th, 21st, and 32+ memberships and Bid Chit memberships beyond scheme minimums with immediate count/status updates', async () => {
+    const custPrimary = (
+      await req<{ customer: { id: number } }>('/api/customers', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: 'MURUGAN PRIMARY',
+          mobile: '9555510001',
+          address: '10 RACE COURSE, MADURAI',
+          registrationDate: '2026-12-01',
+        }),
+      })
+    ).body.customer;
+
+    const custPartner = (
+      await req<{ customer: { id: number } }>('/api/customers', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: 'SELVI PARTNER',
+          mobile: '9555510002',
+          address: '12 KK NAGAR, MADURAI',
+          registrationDate: '2026-12-01',
+        }),
+      })
+    ).body.customer;
+
+    // 1. Fixed Chit Group A (initial configured member_capacity = 20)
+    const fgA = (
+      await req<{ group: { id: number; member_capacity: number } }>('/api/fixed-chit/groups', {
+        method: 'POST',
+        body: JSON.stringify({ seriesCode: 'A', startDate: '2026-12-01', memberCapacity: 20 }),
+      })
+    ).body.group;
+    expect(fgA.member_capacity).toBe(20);
+
+    // Enroll 19 memberships -> Below Minimum (19 < 20)
+    for (let i = 1; i <= 19; i += 1) {
+      const r = await req('/api/fixed-chit/memberships', {
+        method: 'POST',
+        body: JSON.stringify({
+          customerId: custPrimary.id,
+          groupId: fgA.id,
+          indirectName: i > 1 ? `Slot ${i}` : undefined,
+          withdrawalMonth: ((i - 1) % 19) + 2,
+          registrationDate: '2026-12-01',
+        }),
+      });
+      expect(r.status).toBe(201);
+    }
+
+    let fxGroups = await req<{ groups: Array<{ id: number; member_count: number; active_members: number; min_members: number; minimum_requirement_met: boolean }> }>('/api/fixed-chit/groups');
+    let fgState = fxGroups.body.groups.find((g) => g.id === fgA.id)!;
+    expect(fgState.member_count).toBe(19);
+    expect(fgState.min_members).toBe(20);
+    expect(fgState.minimum_requirement_met).toBe(false);
+
+    // 20th membership transitions group from Below Minimum -> Minimum Met
+    const m20 = await req('/api/fixed-chit/memberships', {
+      method: 'POST',
+      body: JSON.stringify({
+        customerId: custPrimary.id,
+        groupId: fgA.id,
+        indirectName: 'Slot 20',
+        withdrawalMonth: 20,
+        registrationDate: '2026-12-01',
+      }),
+    });
+    expect(m20.status).toBe(201);
+
+    fxGroups = await req('/api/fixed-chit/groups');
+    fgState = fxGroups.body.groups.find((g) => g.id === fgA.id)!;
+    expect(fgState.member_count).toBe(20);
+    expect(fgState.minimum_requirement_met).toBe(true);
+
+    // 21st..31st individual memberships + 32nd shared membership (counts as 1 slot) all succeed!
+    for (let i = 21; i <= 31; i += 1) {
+      const r = await req('/api/fixed-chit/memberships', {
+        method: 'POST',
+        body: JSON.stringify({
+          customerId: custPrimary.id,
+          groupId: fgA.id,
+          indirectName: `Extra ${i}`,
+          withdrawalMonth: ((i - 1) % 19) + 2,
+          registrationDate: '2026-12-01',
+        }),
+      });
+      expect(r.status).toBe(201);
+    }
+    const m32Shared = await req('/api/fixed-chit/memberships', {
+      method: 'POST',
+      body: JSON.stringify({
+        customerId: custPrimary.id,
+        isShared: true,
+        secondaryCustomerId: custPartner.id,
+        primarySharePct: 50,
+        groupId: fgA.id,
+        withdrawalMonth: 10,
+        registrationDate: '2026-12-01',
+      }),
+    });
+    expect(m32Shared.status).toBe(201);
+
+    fxGroups = await req('/api/fixed-chit/groups');
+    fgState = fxGroups.body.groups.find((g) => g.id === fgA.id)!;
+    expect(fgState.member_count).toBe(32);
+    expect(fgState.active_members).toBe(32);
+    expect(fgState.minimum_requirement_met).toBe(true);
+
+    // 2. Bid Chit schemes (₹1L min 10, ₹3L min 15, ₹4L min 16, ₹4.8L min 16): enroll beyond min!
+    const schemesRes = await req<{
+      schemes: Array<{ id: number; scheme_code: string; min_members: number }>;
+    }>('/api/bid-chit/schemes');
+    const bidTargets = [
+      { code: 'BID_1L', min: 10, enrollTotal: 14 },
+      { code: 'BID_3L', min: 15, enrollTotal: 18 },
+      { code: 'BID_4L', min: 16, enrollTotal: 19 },
+      { code: 'BID_4_8L', min: 16, enrollTotal: 20 },
+    ];
+    let totalBidMemberships = 0;
+    for (const target of bidTargets) {
+      const sch = schemesRes.body.schemes.find((s) => s.scheme_code === target.code)!;
+      const bg = (
+        await req<{ group: { id: number } }>('/api/bid-chit/groups', {
+          method: 'POST',
+          body: JSON.stringify({ schemeId: sch.id, memberCount: target.min, startDate: '2026-12-01' }),
+        })
+      ).body.group;
+
+      for (let i = 1; i <= target.enrollTotal; i += 1) {
+        const res = await req(`/api/bid-chit/groups/${bg.id}/members`, {
+          method: 'POST',
+          body: JSON.stringify({
+            customerId: custPrimary.id,
+            indirectName: i > 1 ? `${target.code} Slot ${i}` : undefined,
+            joinedDate: '2026-12-01',
+          }),
+        });
+        expect(res.status).toBe(201);
+      }
+
+      const bgDetail = await req<{
+        group: { active_members: number; min_members: number; minimum_requirement_met: boolean };
+      }>(`/api/bid-chit/groups/${bg.id}`);
+      expect(bgDetail.body.group.active_members).toBe(target.enrollTotal);
+      expect(bgDetail.body.group.min_members).toBe(target.min);
+      expect(bgDetail.body.group.minimum_requirement_met).toBe(true);
+      totalBidMemberships += target.enrollTotal;
+    }
+
+    // Dashboard totals reflect actual membership counts (32 Fixed + 71 Bid = 103) while customers = 2
+    const dash = await req<{
+      metrics: { totalCustomers: number; activeMembersCount: number; totalMembersCount: number };
+      charts: { chitComparison: { fixed: { members: number }; bid: { members: number } } };
+    }>('/api/dashboard/summary');
+    expect(dash.status).toBe(200);
+    expect(dash.body.metrics.totalCustomers).toBe(2);
+    expect(dash.body.metrics.activeMembersCount).toBe(32 + totalBidMemberships);
+    expect(dash.body.metrics.totalMembersCount).toBe(32 + totalBidMemberships);
+    expect(dash.body.charts.chitComparison.fixed.members).toBe(32);
+    expect(dash.body.charts.chitComparison.bid.members).toBe(totalBidMemberships);
+  });
 });

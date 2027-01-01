@@ -21,6 +21,8 @@ export interface GroupCapacityEvaluation {
   configuredCapacity: number;
   remainingToMinimum: number;
   remainingCapacity: number;
+  hasMaximumLimit: false;
+  minimumStatus: 'MINIMUM_MET' | 'BELOW_MINIMUM';
   minimumMet: boolean;
   eligibleForActivation: boolean;
   minimumProgressPct: number;
@@ -28,13 +30,14 @@ export interface GroupCapacityEvaluation {
 }
 
 /**
- * Evaluates membership requirement & client-configured capacity using actual membership record counts.
+ * Evaluates membership requirement using actual membership record counts.
+ * Minimum requirement never acts as a maximum limit.
  */
 export function evaluateGroupMembershipCapacity(params: {
   minMembers: number;
   activeMembers: number;
   totalMembers: number;
-  configuredCapacity: number;
+  configuredCapacity?: number;
 }): GroupCapacityEvaluation {
   const minMembers = Math.max(1, Number(params.minMembers) || FIXED_MIN_CAPACITY);
   const activeMembers = Math.max(0, Number(params.activeMembers) || 0);
@@ -50,6 +53,8 @@ export function evaluateGroupMembershipCapacity(params: {
     configuredCapacity,
     remainingToMinimum,
     remainingCapacity,
+    hasMaximumLimit: false,
+    minimumStatus: minimumMet ? 'MINIMUM_MET' : 'BELOW_MINIMUM',
     minimumMet,
     eligibleForActivation: minimumMet,
     minimumProgressPct: Math.min(100, Math.round((activeMembers / minMembers) * 100)),

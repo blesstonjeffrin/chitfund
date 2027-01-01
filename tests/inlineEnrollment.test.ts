@@ -457,17 +457,17 @@ describe('Customer Registration, Mandatory KYC Anti-Bypass & Enrollment (Fixed C
       expect(fill.status).toBe(201);
     }
 
-    const failedBid = await req(`/api/bid-chit/groups/${bidGroup1Id}/members`, {
+    // Enrolling beyond the configured minimum (16th member in a 15-minimum Bid group) is allowed (no maximum limit).
+    const beyondMinBid = await req(`/api/bid-chit/groups/${bidGroup1Id}/members`, {
       method: 'POST',
       cookie: superCookie,
       body: JSON.stringify({
         customerId: c2.body.customer.id,
-        indirectName: 'Overflow Slot 16',
+        indirectName: 'Beyond Min Slot 16',
         joinedDate: '2026-09-01',
       }),
     });
-    expect(failedBid.status).toBe(409);
-    expect(failedBid.body.error).toBe('This chit group has reached its maximum member capacity.');
+    expect(beyondMinBid.status).toBe(201);
   });
 
   it('keeps payment records accurately associated after inline enrollment', async () => {
@@ -557,8 +557,8 @@ describe('Fixed group numbering', () => {
     expect((await enroll(null, 2)).status).toBe(201); // Optional / unassigned withdrawal month
     expect((await enroll(2, 3)).status).toBe(201);
     expect((await enroll(2, 4)).status).toBe(201); // Multiple customers allowed in Month 2
-    for (let i = 5; i <= 21; i++) expect((await enroll(5, i)).status).toBe(201); // Any number can collect in Month 5 up to group capacity 20
-    expect((await enroll(5, 22)).status).toBe(409); // Capacity 20 reached
+    for (let i = 5; i <= 21; i++) expect((await enroll(5, i)).status).toBe(201); // Enrolling through and beyond min 20 is allowed
+    expect((await enroll(5, 22)).status).toBe(201); // No maximum membership limit above 20
     expect((await create()).body.group.group_name).toBe('C2');
   });
 
@@ -589,7 +589,7 @@ describe('Fixed group numbering', () => {
     expect(second.group_name).toBe('D2');
     expect((await enroll(second.id, 21)).body.group.group_name).toBe('D2');
     for (let i = 2; i <= 20; i++) expect((await enroll(first.id, i)).body.group.group_name).toBe('D1');
-    expect((await enroll(first.id, 22)).status).toBe(409);
+    expect((await enroll(first.id, 22)).status).toBe(201); // No maximum membership cap on D1
     expect((await enroll(second.id, 23)).body.group.group_name).toBe('D2');
   });
 });

@@ -1110,20 +1110,7 @@ fixedChitRouter.post(
 
         const groupCapacity = Number(group.member_capacity || FIXED_CAPACITY);
         const groupDuration = Number(group.duration_months || 20);
-        const seats = await pgQueryOne<{ used: number }>(
-          `SELECT COUNT(*) AS used
-           FROM fixed_customers WHERE group_id = $1 AND membership_status != 'CANCELLED'`,
-          [group.id],
-          client,
-        );
-        const usedSeats = seats?.used ?? 0;
-
-        if (usedSeats >= groupCapacity) {
-          throw new EnrollmentValidationError(
-            `${group.group_name} is full (${usedSeats}/${groupCapacity} members). Expand member capacity or open another group.`,
-            409,
-          );
-        }
+        // Minimum membership requirement is an eligibility threshold only — never a maximum cap.
 
         const withdrawalMonth = d.withdrawalMonth ?? null;
         if (withdrawalMonth !== null && (withdrawalMonth < 2 || withdrawalMonth > groupDuration)) {

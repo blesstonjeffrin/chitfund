@@ -749,13 +749,6 @@ export function BidChitPage({
         return;
       }
     }
-    const targetGroup = groups.find((g) => g.id === targetGroupId);
-    const targetCap = targetGroup ? (targetGroup.member_count || targetGroup.duration_months) : 0;
-    if (targetGroup && targetGroup.enrolled_members >= targetCap) {
-      setAddMemberError(tr('This chit group has reached its maximum member capacity.'));
-      return;
-    }
-
     setAddMemberError(null);
     setAddMemberSaving(true);
     try {
@@ -1571,9 +1564,6 @@ export function BidChitPage({
       totalMembers: totalMemberCount,
       configuredCapacity: maxCapacity,
     });
-    const availableSlots = Math.max(0, maxCapacity - totalMemberCount);
-    const isGroupFull = totalMemberCount >= maxCapacity;
-    const isOverCapacity = totalMemberCount > maxCapacity;
 
     const renderGroupSummaryCards = () => (
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-xs">
@@ -1604,14 +1594,10 @@ export function BidChitPage({
             <span>{tr("Members")}</span>
           </div>
           <div className="font-bold text-sm text-[#182230] mt-1 tabular-nums">
-            {totalMemberCount} / {maxCapacity} ({capEval.capacityProgressPct}%)
+            {totalMemberCount}
           </div>
-          <div className={`text-[11px] mt-0.5 font-medium ${isOverCapacity ? 'text-[#B91C1C]' : isGroupFull ? 'text-amber-700' : 'text-[#758195]'}`}>
-            {isOverCapacity
-              ? tr('Existing group exceeds configured capacity.')
-              : isGroupFull
-                ? tr('Group Full')
-                : `${tr('Min')}: ${minRequiredMembers} · ${tr('Available Slots')}: ${availableSlots}`}
+          <div className="text-[11px] mt-0.5 font-medium text-[#758195]">
+            {tr('Minimum Required')}: {minRequiredMembers} · {capEval.minimumMet ? tr('No maximum limit') : `${tr('Need')} ${capEval.remainingToMinimum} ${tr('more')}`}
           </div>
         </div>
 
@@ -1652,9 +1638,9 @@ export function BidChitPage({
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5 items-center">
             {statusBadge(group.status)}
-            {!capEval.minimumMet && (
-              <Badge tone="warning">{tr('Below Minimum')}</Badge>
-            )}
+            {capEval.minimumMet
+              ? <Badge tone="success">{tr('Minimum Met')}</Badge>
+              : <Badge tone="warning">{tr('Below Minimum')}</Badge>}
           </div>
         </div>
       </div>
@@ -2149,34 +2135,21 @@ export function BidChitPage({
                   {tr("Auction Report PDF")}
                 </Button>
                 {hasPermission('bid_chit.manage') && (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={() => {
-                        setEditBidCapError(null);
-                        setEditBidCapValue(maxCapacity);
-                        setEditBidCapOpen(true);
-                      }}
-                    >
-                      {tr('Edit Capacity')}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="danger"
-                      icon={<Trash2 className="w-3.5 h-3.5" />}
-                      onClick={() => {
-                        setBidDeleteError(null);
-                        setBidDeleteTarget({
-                          kind: 'group',
-                          id: group.id,
-                          label: `${group.group_name} (${group.group_code})`,
-                        });
-                      }}
-                    >
-                      {tr('Delete Group')}
-                    </Button>
-                  </>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                    onClick={() => {
+                      setBidDeleteError(null);
+                      setBidDeleteTarget({
+                        kind: 'group',
+                        id: group.id,
+                        label: `${group.group_name} (${group.group_code})`,
+                      });
+                    }}
+                  >
+                    {tr('Delete Group')}
+                  </Button>
                 )}
               </div>
             </div>
@@ -2226,19 +2199,6 @@ export function BidChitPage({
                 {tr('Current')}: <strong>{activeMemberCount}</strong> · {tr('Required minimum')}:{' '}
                 <strong>{minRequiredMembers}</strong>.{' '}
                 {tr('Add')} {capEval.remainingToMinimum} {tr('more active membership(s) before group activation or completion.')}
-              </div>
-            )}
-
-            {isOverCapacity && (
-              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900 flex items-start gap-2.5">
-                <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-bold">{tr('Existing group exceeds configured capacity.')}</div>
-                  <div className="mt-0.5">
-                    {tr('Members')}: {activeMemberCount} / {maxCapacity}.{' '}
-                    {tr('Existing members, enrollments, and payments remain preserved, and new enrollments are prevented.')}
-                  </div>
-                </div>
               </div>
             )}
 
@@ -2370,16 +2330,10 @@ export function BidChitPage({
         <Card
           title={tr('Members')}
           action={
-            group.status === 'ACTIVE' && (
-              isGroupFull ? (
-                <Badge tone={isOverCapacity ? 'danger' : 'warning'}>{tr('Group Full')}</Badge>
-              ) : (
-                hasPermission('bid_chit.manage') && (
-                  <Button size="sm" icon={<UserPlus size={16}/>} onClick={() => openEnrollModal(group.id)}>
-                    {tr('Add Customer')}
-                  </Button>
-                )
-              )
+            group.status === 'ACTIVE' && hasPermission('bid_chit.manage') && (
+              <Button size="sm" icon={<UserPlus size={16}/>} onClick={() => openEnrollModal(group.id)}>
+                {tr('Add Member')}
+              </Button>
             )
           }
           subtitle={tr("Click any customer row or View Details to manage installments, WhatsApp messages, and receipts")}
@@ -2781,6 +2735,7 @@ export function BidChitPage({
               schemes={schemes}
               groups={groups}
               selectedId={activeSchemeObj?.id ?? null}
+              canManage={hasPermission('bid_chit.manage')}
               select={(id) => {
                 if (id === null) {
                   goToSchemeOverview();
@@ -2794,6 +2749,7 @@ export function BidChitPage({
                 setBidMemberSearch('');
                 setBidMemberStatusFilter('ALL');
               }}
+              onAddMember={(groupId) => openEnrollModal(groupId)}
             />
           </div>
         )
@@ -2848,7 +2804,7 @@ export function BidChitPage({
               onChange={(e) => setCreateForm({ ...createForm, startDate: e.target.value })}
             />
             <InputField
-              label={`${tr("Member Capacity")} (Min ${createSchemeMinMembers} · No Maximum)`}
+              label={`${tr("Minimum Member Target")} (Min ${createSchemeMinMembers} · No Maximum)`}
               type="number"
               min={createSchemeMinMembers}
               step="1"
@@ -2965,53 +2921,98 @@ export function BidChitPage({
 type SchemeSummary = Pick<BidSchemeRow, 'id' | 'chit_value_paise' | 'bid_method' | 'duration_months' | 'base_installment_paise'>;
 type GroupSummary = Pick<BidGroupRow, 'id' | 'scheme_id' | 'group_name' | 'enrolled_members' | 'member_count' | 'status'> & {
   start_date?: string;
+  active_members?: number;
 };
 
-export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup }: {
+export function BidSchemeGroups({ schemes, groups, selectedId, canManage = false, select, openGroup, onAddMember }: {
   schemes: SchemeSummary[];
   groups: GroupSummary[];
   selectedId: number | null;
+  canManage?: boolean;
   select: (id: number | null) => void;
   openGroup: (id: number) => void;
+  onAddMember?: (groupId: number) => void;
 }) {
   const safeSchemes = Array.isArray(schemes) ? schemes : [];
   const safeGroups = Array.isArray(groups) ? groups : [];
   const selected = safeSchemes.find(s => s.id === selectedId);
   if (selected) {
     const matching = safeGroups.filter(g => g.scheme_id === selected.id).sort((a, b) => a.id - b.id);
+    const minRequired = getBidMinimumMemberCount(selected);
     return (
       <Card title={formatINR(selected.chit_value_paise) + ' · ' + tr('Bid Chit Groups')} noPadding>
-        {matching.length === 0 ? (
-          <p className="p-5 text-sm text-slate-600">{tr('No Bid Chit groups created')}</p>
-        ) : matching.map(group => {
-          const minRequired = getBidMinimumMemberCount(selected);
-          const maxCap = group.member_count || selected.duration_months;
-          const full = group.enrolled_members >= maxCap;
-          const overCap = group.enrolled_members > maxCap;
-          const belowMin = group.enrolled_members < minRequired;
-          const seatsAvailable = group.status === 'ACTIVE' ? Math.max(0, maxCap - group.enrolled_members) : null;
-          return (
-            <button key={group.id} type="button" onClick={() => openGroup(group.id)}
-              className="w-full flex flex-wrap gap-3 items-center px-5 py-4 text-left border-b last:border-b-0 border-slate-100 cursor-pointer hover:bg-blue-50">
-              <strong className="text-blue-800 flex-1 min-w-[100px]">{group.group_name}</strong>
-              <span className="text-sm text-slate-600 tabular-nums">{tr('Members')}: {group.enrolled_members} / {maxCap}</span>
-              {seatsAvailable !== null && (
-                full ? (
-                  <Badge tone={overCap ? 'danger' : 'warning'}>{tr('Group Full')}</Badge>
-                ) : (
-                  <span className="text-xs text-slate-500 tabular-nums">
-                    {belowMin ? `${tr('Min')} ${minRequired} · ` : ''}{tr('Available Slots')}: {seatsAvailable}
-                  </span>
-                )
-              )}
-              {group.start_date && (
-                <span className="text-xs text-slate-500">{formatDateDDMMYYYY(group.start_date)}</span>
-              )}
-              {statusBadge(group.status)}
-              <ChevronRight size={18} className="text-blue-700"/>
-            </button>
-          );
-        })}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm whitespace-nowrap">
+            <thead className="bg-slate-50 text-xs text-slate-600">
+              <tr>
+                {[
+                  'Group Name',
+                  'Members',
+                  'Minimum Required',
+                  'Group Start Date',
+                  'Status',
+                  'Actions',
+                ].map((h) => (
+                  <th className="px-3 py-3" key={h}>{tr(h)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {matching.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-sm text-slate-600">
+                    {tr('No Bid Chit groups created')}
+                  </td>
+                </tr>
+              ) : matching.map((group) => {
+                const used = Number(group.enrolled_members ?? 0);
+                const activeCount = Number(group.active_members ?? used);
+                const belowMin = activeCount < minRequired;
+                return (
+                  <tr key={group.id} className="hover:bg-slate-50">
+                    <td className="px-3 py-3 font-semibold text-[#14243A]">
+                      <button
+                        type="button"
+                        className="text-blue-700 hover:underline cursor-pointer"
+                        onClick={() => openGroup(group.id)}
+                      >
+                        {group.group_name}
+                      </button>
+                    </td>
+                    <td className="px-3 tabular-nums font-medium text-[#182230]">{used}</td>
+                    <td className="px-3 tabular-nums text-slate-600">{minRequired}</td>
+                    <td className="px-3 tabular-nums">
+                      {group.start_date ? formatDateDDMMYYYY(group.start_date) : '—'}
+                    </td>
+                    <td className="px-3">
+                      {group.status === 'ACTIVE'
+                        ? belowMin
+                          ? <Badge tone="warning">{tr('Below Minimum')}</Badge>
+                          : <Badge tone="success">{tr('Minimum Met')}</Badge>
+                        : statusBadge(group.status)}
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button size="sm" variant="secondary" onClick={() => openGroup(group.id)}>
+                          {tr('View Members')}
+                        </Button>
+                        {canManage && group.status === 'ACTIVE' && (
+                          <Button
+                            size="sm"
+                            icon={<Plus className="w-3.5 h-3.5" />}
+                            onClick={() => onAddMember?.(group.id)}
+                          >
+                            {tr('Add Member')}
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </Card>
     );
   }

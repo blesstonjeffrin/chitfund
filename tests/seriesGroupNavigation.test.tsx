@@ -199,16 +199,22 @@ describe('Fixed Chit overview vs dedicated Series Group List views', () => {
 
       expect(html).toContain(`Series ${series.series_code}`);
       expect(html).toContain('Group Name');
-      expect(html).toContain('Available seats');
-      expect(html).toContain('Group start date');
+      expect(html).toContain('Members');
+      expect(html).toContain('Minimum Required');
+      expect(html).toContain('Group Start Date');
       expect(html).toContain('Status');
+      expect(html).not.toContain('Available seats');
+      expect(html).not.toContain('>Full<');
 
       const matching = sampleFixedGroups.filter((g) => g.series_code === series.series_code);
       if (matching.length === 0) {
         expect(html).toContain('No groups created in this series yet.');
       } else {
         expect(html).toContain('View Members');
-        expect(html).toContain('15/0');
+        expect(html).toContain('Add Member');
+        expect(html).toContain(`>${matching[0].member_count}<`);
+        expect(html).toContain('>20<');
+        expect(html).toContain('Below Minimum');
       }
 
       for (const group of sampleFixedGroups) {
@@ -246,21 +252,23 @@ describe('Bid Chit overview vs dedicated Scheme Group List views', () => {
           schemes={bidSchemes}
           groups={sampleBidGroups}
           selectedId={scheme.id}
+          canManage={true}
           select={() => {}}
           openGroup={() => {}}
         />,
       );
 
       expect(html).toContain('Bid Chit Groups');
+      expect(html).toContain('Group Name');
+      expect(html).toContain('Members');
+      expect(html).toContain('Minimum Required');
+      expect(html).toContain('Group Start Date');
+      expect(html).not.toContain('Group Full');
+      expect(html).not.toContain('Available Slots');
       const matching = sampleBidGroups.filter((g) => g.scheme_id === scheme.id);
       if (matching.some((g) => g.status === 'ACTIVE')) {
-        const activeGroup = matching.find((g) => g.status === 'ACTIVE')!;
-        const groupCap = activeGroup.member_count || scheme.duration_months;
-        if (activeGroup.enrolled_members >= groupCap) {
-          expect(html).toContain('Group Full');
-        } else {
-          expect(html).toContain(`Available Slots: ${groupCap - activeGroup.enrolled_members}`);
-        }
+        expect(html).toContain('View Members');
+        expect(html).toContain('Add Member');
       } else {
         expect(html).toContain('Closed');
       }
@@ -311,6 +319,62 @@ describe('Bid Chit overview vs dedicated Scheme Group List views', () => {
 
     const fixedHtml = renderToStaticMarkup(<FixedChitPage selectedSeriesParam="A" />);
     expect(fixedHtml).toContain('Loading Fixed Chit schedules...');
+  });
+
+  it('renders A6-A10 Fixed groups and Bid Chit groups above/below minimum without Full status or Available seats column', () => {
+    const fixedRows = [
+      { id: 6, group_code: 'FX-A-06', group_name: 'A6', series_code: 'A' as const, series_name: 'Series A', chit_value_paise: 10_000_000, payout_paise: 9_600_000, start_date: '2025-06-01', enforce_unique_withdrawal_month: 0, status: 'ACTIVE', member_count: 20, active_members: 20, taken_months_csv: null },
+      { id: 7, group_code: 'FX-A-07', group_name: 'A7', series_code: 'A' as const, series_name: 'Series A', chit_value_paise: 10_000_000, payout_paise: 9_600_000, start_date: '2025-08-01', enforce_unique_withdrawal_month: 0, status: 'ACTIVE', member_count: 19, active_members: 19, taken_months_csv: null },
+      { id: 8, group_code: 'FX-A-08', group_name: 'A8', series_code: 'A' as const, series_name: 'Series A', chit_value_paise: 10_000_000, payout_paise: 9_600_000, start_date: '2025-11-01', enforce_unique_withdrawal_month: 0, status: 'ACTIVE', member_count: 25, active_members: 25, taken_months_csv: null },
+      { id: 9, group_code: 'FX-A-09', group_name: 'A9', series_code: 'A' as const, series_name: 'Series A', chit_value_paise: 10_000_000, payout_paise: 9_600_000, start_date: '2026-01-01', enforce_unique_withdrawal_month: 0, status: 'ACTIVE', member_count: 35, active_members: 35, taken_months_csv: null },
+      { id: 10, group_code: 'FX-A-10', group_name: 'A10', series_code: 'A' as const, series_name: 'Series A', chit_value_paise: 10_000_000, payout_paise: 9_600_000, start_date: '2026-04-01', enforce_unique_withdrawal_month: 0, status: 'ACTIVE', member_count: 18, active_members: 18, taken_months_csv: null },
+    ];
+    const fixedHtml = renderToStaticMarkup(
+      <FixedSeriesGroupList
+        series={fixedSeriesRows[0]}
+        groups={fixedRows}
+        canManage={true}
+        onOpenMembers={() => {}}
+        onAddMember={() => {}}
+        onCreateGroup={() => {}}
+      />,
+    );
+    expect(fixedHtml).toContain('Minimum Required');
+    expect(fixedHtml).toContain('Group Start Date');
+    expect(fixedHtml).not.toContain('Available seats');
+    expect(fixedHtml).not.toContain('>Full<');
+    expect(fixedHtml).toContain('01/06/2025');
+    expect(fixedHtml).toContain('>25<');
+    expect(fixedHtml).toContain('>35<');
+    expect(fixedHtml.match(/Minimum Met/g)).toHaveLength(3);
+    expect(fixedHtml.match(/Below Minimum/g)).toHaveLength(2);
+    expect(fixedHtml.match(/Add Member/g)).toHaveLength(5);
+
+    const bidHtml = renderToStaticMarkup(
+      <BidSchemeGroups
+        schemes={bidSchemes}
+        groups={[
+          { id: 301, scheme_id: 1, group_name: 'BID1', enrolled_members: 9, active_members: 9, member_count: 10, status: 'ACTIVE', start_date: '2026-01-01' },
+          { id: 302, scheme_id: 1, group_name: 'BID2', enrolled_members: 10, active_members: 10, member_count: 10, status: 'ACTIVE', start_date: '2026-02-01' },
+          { id: 303, scheme_id: 1, group_name: 'BID3', enrolled_members: 18, active_members: 18, member_count: 10, status: 'ACTIVE', start_date: '2026-03-01' },
+        ]}
+        selectedId={1}
+        canManage={true}
+        select={() => {}}
+        openGroup={() => {}}
+        onAddMember={() => {}}
+      />,
+    );
+    expect(bidHtml).toContain('Group Name');
+    expect(bidHtml).toContain('Members');
+    expect(bidHtml).toContain('Minimum Required');
+    expect(bidHtml).toContain('Group Start Date');
+    expect(bidHtml).not.toContain('Available Slots');
+    expect(bidHtml).not.toContain('Group Full');
+    expect(bidHtml).toContain('>18<');
+    expect(bidHtml.match(/Minimum Met/g)).toHaveLength(2);
+    expect(bidHtml.match(/Below Minimum/g)).toHaveLength(1);
+    expect(bidHtml.match(/Add Member/g)).toHaveLength(3);
   });
 });
 

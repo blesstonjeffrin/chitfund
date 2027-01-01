@@ -25,8 +25,11 @@ describe('Bid groups by amount', () => {
   it.each(schemes)('shows only names for the selected scheme $id', scheme => {
     const html = render(scheme.id);
     expect(html).toContain('Bid Chit Groups');
+    expect(html).toContain('Group Name');
+    expect(html).toContain('Minimum Required');
     expect(html).not.toContain('Base Installment');
-    expect(html.match(/<button/g)).toHaveLength(groups.filter(g => g.scheme_id === scheme.id).length);
+    const matching = groups.filter(g => g.scheme_id === scheme.id);
+    expect(html.match(/<tr/g)).toHaveLength(matching.length + 1);
     for (const group of groups) {
       expect(html.includes(group.group_name)).toBe(group.scheme_id === scheme.id);
     }

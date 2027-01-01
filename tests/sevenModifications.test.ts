@@ -398,7 +398,7 @@ describe('Seven Functional Modifications — End-to-End PostgreSQL & UI Invarian
       expect(m.status).toBe(201);
     }
 
-    // Two concurrent enrollment attempts for the 15th (last) slot -> exactly 1 succeeds (201) and 1 fails (409)
+    // Two concurrent enrollment attempts for slots 15 & 16 -> both succeed cleanly with distinct slot numbers (no maximum cap)
     const [raceA, raceB] = await Promise.all([
       jsonReq(`/api/bid-chit/groups/${g15.body.group.id}/members`, {
         method: 'POST',
@@ -412,9 +412,9 @@ describe('Seven Functional Modifications — End-to-End PostgreSQL & UI Invarian
       }),
     ]);
     const statuses = [raceA.status, raceB.status].sort((a, b) => a - b);
-    expect(statuses).toEqual([201, 409]);
+    expect(statuses).toEqual([201, 201]);
 
-    // Mod 5b: 25-month group test via isolated scheme fixture in test DB -> 24, 25 allowed, 26th rejected
+    // Mod 5b: 25-month group test via isolated scheme fixture in test DB -> 25th and 26th+ memberships allowed
     const scheme25Row = await pgQueryOne<{ id: number }>(
       `INSERT INTO bid_scheme (scheme_code, name, chit_value_paise, duration_months, base_installment_paise, bid_method, commission_bps, reserved_months_json)
        VALUES ('BID_25M_TEST', '25-Month Test Scheme', 25000000, 25, 1000000, 'LIVE_AUCTION', 300, '[2, 25]'::jsonb)
@@ -439,15 +439,14 @@ describe('Seven Functional Modifications — End-to-End PostgreSQL & UI Invarian
       });
       expect(m.status).toBe(201);
     }
-    const reject26 = await jsonReq(`/api/bid-chit/groups/${g25.body.group.id}/members`, {
+    const allow26 = await jsonReq(`/api/bid-chit/groups/${g25.body.group.id}/members`, {
       method: 'POST',
       cookie: adminCookie,
-      body: JSON.stringify({ customerId: holderId, indirectName: 'F25 Overflow 26', joinedDate: '2026-12-01' }),
+      body: JSON.stringify({ customerId: holderId, indirectName: 'F25 Beyond Min 26', joinedDate: '2026-12-01' }),
     });
-    expect(reject26.status).toBe(409);
-    expect(reject26.body.error).toBe('This chit group has reached its maximum member capacity.');
+    expect(allow26.status).toBe(201);
 
-    // Mod 5c: Over-capacity pre-existing group -> preserves existing members, blocks new enrollments
+    // Mod 5c: Group exceeding initial configured count -> preserves existing members & historical Month 1 snapshot, and allows additional enrollments
     const maxMemberRow = await pgQueryOne<{ max_id: number }>('SELECT COALESCE(MAX(id), 0)::int AS max_id FROM bid_members');
     let nextMemId = (maxMemberRow?.max_id ?? 0) + 1;
     for (let s = 7; s <= 12; s += 1) {
@@ -458,6 +457,9 @@ describe('Seven Functional Modifications — End-to-End PostgreSQL & UI Invarian
       );
       nextMemId += 1;
     }
+    await pgExecute(
+      `SELECT setval(pg_get_serial_sequence('bid_members', 'id'), (SELECT COALESCE(MAX(id), 1) FROM bid_members))`,
+    );
     const detailOver = await jsonReq(`/api/bid-chit/groups/${g1L.body.group.id}`, { cookie: adminCookie });
     expect(detailOver.body.members).toHaveLength(12);
     expect(detailOver.body.group.duration_months).toBe(10);
@@ -466,13 +468,12 @@ describe('Seven Functional Modifications — End-to-End PostgreSQL & UI Invarian
     const month1 = detailOver.body.months.find((m: { month_number: number }) => m.month_number === 1);
     expect(month1.installment_paise).toBe(550_000);
 
-    const rejectOver = await jsonReq(`/api/bid-chit/groups/${g1L.body.group.id}/members`, {
+    const allowAdditional = await jsonReq(`/api/bid-chit/groups/${g1L.body.group.id}/members`, {
       method: 'POST',
       cookie: adminCookie,
-      body: JSON.stringify({ customerId: holderId, indirectName: 'Over Try', joinedDate: '2026-12-01' }),
+      body: JSON.stringify({ customerId: holderId, indirectName: 'Additional Member 13', joinedDate: '2026-12-01' }),
     });
-    expect(rejectOver.status).toBe(409);
-    expect(rejectOver.body.error).toBe('This chit group has reached its maximum member capacity.');
+    expect(allowAdditional.status).toBe(201);
   });
 
   it('Mod 6 & 7: verifies Monthly Bill / Download Details retention, removal of Download Statement PDF, and Tamil translations', () => {
