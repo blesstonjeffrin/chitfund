@@ -1,6 +1,7 @@
 import type { FixedPlanCode, FixedSeriesCode } from './types';
 
 export const FIXED_CAPACITY = 20;
+export const FIXED_MIN_CAPACITY = 20;
 export const MIN_SUGGESTED_GROUPS = 20;
 
 export function getMinimumPlanDuration(planCode?: FixedPlanCode | null): number {
@@ -10,7 +11,50 @@ export function getMinimumPlanDuration(planCode?: FixedPlanCode | null): number 
 
 export function getMinimumPlanCapacity(planCode?: FixedPlanCode | null): number {
   if (planCode === 'E25') return 25;
-  return 20;
+  return FIXED_MIN_CAPACITY;
+}
+
+export interface GroupCapacityEvaluation {
+  minMembers: number;
+  activeMembers: number;
+  totalMembers: number;
+  configuredCapacity: number;
+  remainingToMinimum: number;
+  remainingCapacity: number;
+  minimumMet: boolean;
+  eligibleForActivation: boolean;
+  minimumProgressPct: number;
+  capacityProgressPct: number;
+}
+
+/**
+ * Evaluates membership requirement & client-configured capacity using actual membership record counts.
+ */
+export function evaluateGroupMembershipCapacity(params: {
+  minMembers: number;
+  activeMembers: number;
+  totalMembers: number;
+  configuredCapacity: number;
+}): GroupCapacityEvaluation {
+  const minMembers = Math.max(1, Number(params.minMembers) || FIXED_MIN_CAPACITY);
+  const activeMembers = Math.max(0, Number(params.activeMembers) || 0);
+  const totalMembers = Math.max(0, Number(params.totalMembers) || 0);
+  const configuredCapacity = Math.max(minMembers, Number(params.configuredCapacity) || minMembers);
+  const remainingToMinimum = Math.max(0, minMembers - activeMembers);
+  const remainingCapacity = Math.max(0, configuredCapacity - totalMembers);
+  const minimumMet = activeMembers >= minMembers;
+  return {
+    minMembers,
+    activeMembers,
+    totalMembers,
+    configuredCapacity,
+    remainingToMinimum,
+    remainingCapacity,
+    minimumMet,
+    eligibleForActivation: minimumMet,
+    minimumProgressPct: Math.min(100, Math.round((activeMembers / minMembers) * 100)),
+    capacityProgressPct: Math.min(100, Math.round((totalMembers / configuredCapacity) * 100)),
+  };
 }
 
 export function parseFixedGroupNumber(groupName: string, series?: FixedSeriesCode): number {

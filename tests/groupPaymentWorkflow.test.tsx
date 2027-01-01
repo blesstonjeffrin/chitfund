@@ -96,7 +96,7 @@ describe('WhatsApp Click-to-Chat message generation', () => {
     expect(built!.message).toContain('Hello Arjun & Sons,');
     expect(built!.message).toContain('Month 2');
     expect(built!.message).toContain('Series A — Batch #1? (2026)');
-    expect(built!.message).toContain('Payment Date: 02-08-2026');
+    expect(built!.message).toContain('Payment Date: 02/08/2026');
     expect(built!.message).toContain('Receipt Number: RCP-2026-00012');
     expect(built!.message).toContain('Alaiamman Chit Fund');
     // URL query must encode &, ?, # safely
@@ -120,7 +120,7 @@ describe('WhatsApp Click-to-Chat message generation', () => {
     expect(pending!.url).toContain('https://wa.me/919845011223?text=');
     expect(pending!.message).toContain('Greetings from Alaiamman Chit Fund!');
     expect(pending!.message).toContain('Hello Meenakshi,');
-    expect(pending!.message).toContain('Due date: 01-01-2027.');
+    expect(pending!.message).toContain('Due date: 01/01/2027.');
     expect(pending!.message).not.toContain('Payment Date:');
 
     const overdue = buildInstallmentWhatsAppLink({
@@ -134,7 +134,7 @@ describe('WhatsApp Click-to-Chat message generation', () => {
     });
     expect(overdue).not.toBeNull();
     expect(overdue!.message).toContain('Greetings from Alaiamman Chit Fund!');
-    expect(overdue!.message).toContain('Due date: 01-10-2026.');
+    expect(overdue!.message).toContain('Due date: 01/10/2026.');
     expect(overdue!.message).toContain('Alaiamman Chit Fund');
   });
 
@@ -225,7 +225,7 @@ describe('MemberInstallmentManager component UI', () => {
     expect(html).toContain('FXM-0001');
     expect(html).toContain('Unpaid');
     expect(html).toContain('Partially Paid');
-    expect(html).toContain('02-07-2026');
+    expect(html).toContain('02/07/2026');
   });
 });
 
@@ -647,7 +647,7 @@ describe('End-to-End Fixed Chit & Bid Chit Group -> Member -> Payment -> Receipt
       body: JSON.stringify({ winnerMemberId: mem1Id }),
     });
     expect(selWinner1.status).toBe(200);
-    expect(selWinner1.body.winner.winner_customer_name).toBe('Winner Candidate One');
+    expect(selWinner1.body.winner.winner_customer_name).toBe('WINNER CANDIDATE ONE');
 
     // Change Winner to Member 2 before payout and confirm Member 1's has_won resets cleanly
     const selWinner2 = await req(`/api/bid-chit/months/${month1Id}/winner`, {
@@ -656,10 +656,10 @@ describe('End-to-End Fixed Chit & Bid Chit Group -> Member -> Payment -> Receipt
       body: JSON.stringify({ winnerMemberId: mem2Id }),
     });
     expect(selWinner2.status).toBe(200);
-    expect(selWinner2.body.winner.winner_customer_name).toBe('Winner Candidate Two');
+    expect(selWinner2.body.winner.winner_customer_name).toBe('WINNER CANDIDATE TWO');
 
     const gMid = await req(`/api/bid-chit/groups/${groupId}`, { cookie: superCookie });
-    expect(gMid.body.months[0].winner_customer_name).toBe('Winner Candidate Two');
+    expect(gMid.body.months[0].winner_customer_name).toBe('WINNER CANDIDATE TWO');
     expect(gMid.body.months[0].winner_customer_mobile).toBe('9876511102');
     const refreshedMem1 = gMid.body.members.find((m: { id: number }) => m.id === mem1Id);
     const refreshedMem2 = gMid.body.members.find((m: { id: number }) => m.id === mem2Id);

@@ -1,4 +1,5 @@
 import { formatDirectIndirectName } from '@shared/indirectCustomers';
+import { toUppercaseInput } from '@shared/textNormalization';
 import { t } from '@/lib/language';
 import type { MemberPickerCustomer } from './MemberPicker';
 
@@ -97,7 +98,7 @@ export function IndirectSlotSelector({
           <input
             type="text"
             value={newIndirectName}
-            onChange={(e) => onChangeNewIndirectName(e.target.value)}
+            onChange={(e) => onChangeNewIndirectName(toUppercaseInput(e.target.value))}
             placeholder={t('Enter indirect customer name (e.g., Nithya)')}
             className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:outline-none focus:ring-2 focus:ring-[#3676B8]/25"
           />

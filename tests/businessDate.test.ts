@@ -55,10 +55,10 @@ describe('IST (UTC+05:30) Business Date Consistency (AUD-06)', () => {
     });
   });
 
-  it('preserves DD-MM-YYYY user display and month shifting across year boundaries', () => {
-    expect(formatDateDDMMYYYY('2026-12-15')).toBe('15-12-2026');
-    expect(formatDateDDMMYYYY(new Date('2026-12-31T18:31:00.000Z'))).toBe('01-01-2027');
-    expect(formatDateTimeDDMMYYYY('2026-12-31T18:31:00.000Z')).toBe('01-01-2027 00:01');
+  it('preserves DD/MM/YYYY user display and month shifting across year boundaries', () => {
+    expect(formatDateDDMMYYYY('2026-12-15')).toBe('15/12/2026');
+    expect(formatDateDDMMYYYY(new Date('2026-12-31T18:31:00.000Z'))).toBe('01/01/2027');
+    expect(formatDateTimeDDMMYYYY('2026-12-31T18:31:00.000Z')).toBe('01/01/2027 00:01');
     expect(shiftYearMonth('2026-01', -1)).toBe('2025-12');
     expect(shiftYearMonth('2026-12', 1)).toBe('2027-01');
   });

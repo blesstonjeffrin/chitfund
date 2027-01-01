@@ -74,14 +74,14 @@ describe('Frontend Bugfix 2 — Customer Edit Residential Address Preservation',
       notes: 'Long-term member',
     });
 
-    expect(form.address).toBe('42 East Car Street, Madurai');
-    expect(form.city).toBe('Madurai');
-    expect(form.district).toBe('Madurai');
-    expect(form.state).toBe('Tamil Nadu');
+    expect(form.address).toBe('42 EAST CAR STREET, MADURAI');
+    expect(form.city).toBe('MADURAI');
+    expect(form.district).toBe('MADURAI');
+    expect(form.state).toBe('TAMIL NADU');
     expect(form.pinCode).toBe('625001');
     expect(form.dateOfBirth).toBe('1988-05-12');
-    expect(form.fatherHusbandName).toBe('Sundaram');
-    expect(form.notes).toBe('Long-term member');
+    expect(form.fatherHusbandName).toBe('SUNDARAM');
+    expect(form.notes).toBe('LONG-TERM MEMBER');
   });
 
   it('hydrates summary customer rows via /api/customers/:id before editing and updates local caches on save', () => {

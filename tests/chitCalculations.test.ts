@@ -241,11 +241,11 @@ describe('Bid Chit Specification V1.1', () => {
     ).toThrow(/decimal bid values are not allowed/i);
   });
 
-  it('formats business dates strictly in DD-MM-YYYY without UTC/IST day shift', () => {
-    expect(formatDateDDMMYYYY('2026-12-01')).toBe('01-12-2026');
-    expect(formatDateDDMMYYYY('2024-02-29')).toBe('29-02-2024');
-    expect(formatDateDDMMYYYY('2026-04-05T18:30:00.000Z')).toBe('05-04-2026');
-    expect(formatDateDDMMYYYY('2026-12-01 00:00:00')).toBe('01-12-2026');
+  it('formats business dates strictly in DD/MM/YYYY without UTC/IST day shift', () => {
+    expect(formatDateDDMMYYYY('2026-12-01')).toBe('01/12/2026');
+    expect(formatDateDDMMYYYY('2024-02-29')).toBe('29/02/2024');
+    expect(formatDateDDMMYYYY('2026-04-05T18:30:00.000Z')).toBe('05/04/2026');
+    expect(formatDateDDMMYYYY('2026-12-01 00:00:00')).toBe('01/12/2026');
     expect(formatDateDDMMYYYY('', '—')).toBe('—');
     expect(formatDateDDMMYYYY(null, '—')).toBe('—');
     expect(formatDateDDMMYYYY(new Date('invalid'), 'Invalid')).toBe('Invalid');

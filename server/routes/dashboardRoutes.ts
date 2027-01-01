@@ -16,7 +16,9 @@ dashboardRouter.get('/summary', requireAuth, async (_req: AuthenticatedRequest, 
     fixed_pending_count: number;
     bid_pending_count: number;
     fixed_members_count: number;
+    fixed_total_members_count: number;
     bid_members_count: number;
+    bid_total_members_count: number;
     fixed_collected: number;
     bid_collected: number;
     demo_count: number;
@@ -38,7 +40,9 @@ dashboardRouter.get('/summary', requireAuth, async (_req: AuthenticatedRequest, 
       (SELECT COUNT(*) FROM fixed_dues WHERE status IN ('PENDING', 'PARTIALLY_PAID', 'OVERDUE')) AS fixed_pending_count,
       (SELECT COUNT(*) FROM member_dues WHERE status != 'PAID' AND installment_paise > amount_paid_paise) AS bid_pending_count,
       (SELECT COUNT(*) FROM fixed_customers WHERE membership_status = 'ACTIVE') AS fixed_members_count,
+      (SELECT COUNT(*) FROM fixed_customers WHERE membership_status != 'CANCELLED') AS fixed_total_members_count,
       (SELECT COUNT(*) FROM bid_members WHERE status = 'ACTIVE') AS bid_members_count,
+      (SELECT COUNT(*) FROM bid_members WHERE status != 'REMOVED') AS bid_total_members_count,
       (SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE payment_status = 'COMPLETED' AND chit_category = 'FIXED') AS fixed_collected,
       (SELECT COALESCE(SUM(amount_paise), 0) FROM payments WHERE payment_status = 'COMPLETED' AND chit_category = 'BID') AS bid_collected,
       ((SELECT COUNT(*) FROM customers WHERE is_demo = TRUE) +
@@ -167,6 +171,8 @@ dashboardRouter.get('/summary', requireAuth, async (_req: AuthenticatedRequest, 
   res.json({
     metrics: {
       totalCustomers: counts?.total_customers ?? 0,
+      activeMembersCount: (counts?.fixed_members_count ?? 0) + (counts?.bid_members_count ?? 0),
+      totalMembersCount: (counts?.fixed_total_members_count ?? 0) + (counts?.bid_total_members_count ?? 0),
       activeChitGroups: activeFixedGroups + activeBidGroups,
       activeFixedGroups,
       activeBidGroups,
@@ -182,11 +188,13 @@ dashboardRouter.get('/summary', requireAuth, async (_req: AuthenticatedRequest, 
       chitComparison: {
         fixed: {
           members: counts?.fixed_members_count ?? 0,
+          totalMembers: counts?.fixed_total_members_count ?? 0,
           collectedPaise: counts?.fixed_collected ?? 0,
           groups: activeFixedGroups,
         },
         bid: {
           members: counts?.bid_members_count ?? 0,
+          totalMembers: counts?.bid_total_members_count ?? 0,
           collectedPaise: counts?.bid_collected ?? 0,
           groups: activeBidGroups,
         },

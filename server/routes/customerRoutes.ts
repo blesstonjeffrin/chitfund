@@ -46,6 +46,10 @@ import {
   parseIndirectCustomers,
   type IndirectCustomerEntry,
 } from '../../shared/indirectCustomers';
+import {
+  normalizeOptionalUppercaseText,
+  normalizeUppercaseText,
+} from '../../shared/textNormalization';
 
 export const customerRouter = Router();
 
@@ -115,6 +119,10 @@ function cleanOptionalText(val: string | null | undefined): string | null {
   if (!val) return null;
   const t = val.trim();
   return t.length > 0 ? t : null;
+}
+
+function cleanOptionalUpperText(val: string | null | undefined): string | null {
+  return normalizeOptionalUppercaseText(val);
 }
 
 function computeGroupPaymentStatus(
@@ -718,12 +726,12 @@ customerRouter.post(
       if (detectedPan) maskedPan = maskPanNumber(detectedPan);
     }
 
-    let resolvedAddress = (body.address || '').trim();
+    let resolvedAddress = normalizeUppercaseText(body.address);
     let resolvedPin = (body.pinCode || '').trim();
     if (gasBillFile && verifiedGasMime === 'application/pdf' && compressedGas) {
       const parsedGasPdf = extractAddressFromGasBillPdfBuffer(compressedGas);
       if (!resolvedAddress && parsedGasPdf?.address) {
-        resolvedAddress = parsedGasPdf.address;
+        resolvedAddress = normalizeUppercaseText(parsedGasPdf.address);
       }
       if (!resolvedPin && parsedGasPdf?.pinCode) {
         resolvedPin = parsedGasPdf.pinCode;
@@ -793,22 +801,22 @@ customerRouter.post(
           [
             createdId,
             customerCode,
-            d.fullName.trim(),
-            cleanOptionalText(d.fatherHusbandName),
-            cleanOptionalText(d.gender),
+            normalizeUppercaseText(d.fullName),
+            cleanOptionalUpperText(d.fatherHusbandName),
+            cleanOptionalUpperText(d.gender),
             mobile,
             alternateMobile,
             d.email ? d.email.trim().toLowerCase() : null,
-            d.address.trim(),
-            cleanOptionalText(d.city),
-            cleanOptionalText(d.district),
-            cleanOptionalText(d.state),
+            normalizeUppercaseText(d.address),
+            cleanOptionalUpperText(d.city),
+            cleanOptionalUpperText(d.district),
+            cleanOptionalUpperText(d.state),
             cleanOptionalText(d.pinCode),
             d.dateOfBirth || null,
             maskedAadhaar || maskedPan || null,
             d.registrationDate,
             'ACTIVE',
-            cleanOptionalText(d.notes),
+            cleanOptionalUpperText(d.notes),
             hasAnyDoc ? 'PENDING_VERIFICATION' : 'NOT_SUBMITTED',
           ],
           client,
@@ -991,22 +999,22 @@ customerRouter.post(
         [
           createdId,
           customerCode,
-          d.fullName.trim(),
-          cleanOptionalText(d.fatherHusbandName),
-          cleanOptionalText(d.gender),
+          normalizeUppercaseText(d.fullName),
+          cleanOptionalUpperText(d.fatherHusbandName),
+          cleanOptionalUpperText(d.gender),
           mobile,
           alternateMobile,
           d.email ? d.email.trim().toLowerCase() : null,
-          d.address.trim(),
-          cleanOptionalText(d.city),
-          cleanOptionalText(d.district),
-          cleanOptionalText(d.state),
+          normalizeUppercaseText(d.address),
+          cleanOptionalUpperText(d.city),
+          cleanOptionalUpperText(d.district),
+          cleanOptionalUpperText(d.state),
           cleanOptionalText(d.pinCode),
           d.dateOfBirth || null,
           safeGovRef,
           d.registrationDate,
           isDraft ? 'INACTIVE' : d.status,
-          cleanOptionalText(d.notes),
+          cleanOptionalUpperText(d.notes),
           isDraft ? 'INCOMPLETE' : 'NOT_SUBMITTED',
           d.kycIdentityMode || 'AADHAAR_AND_PAN',
           d.kycIdentityMode === 'ALTERNATIVE_ID_AND_PAN' ? d.kycAlternativeIdType || 'PASSPORT' : null,
@@ -1072,7 +1080,7 @@ customerRouter.post(
         };
       }
 
-      const nextAddress = body.address?.trim();
+      const nextAddress = normalizeOptionalUppercaseText(body.address);
       const nextPin = body.pinCode?.trim();
       if (nextAddress && nextAddress.length < 3) {
         return { errorStatus: 400, error: 'Residential address must be at least 3 characters.' };
@@ -1294,10 +1302,11 @@ customerRouter.put(
       return;
     }
 
-    const nextFullName = d.fullName.trim();
+    const nextFullName = normalizeUppercaseText(d.fullName);
     const oldIndirects = parseIndirectCustomers(existing.indirect_customers_json);
     const updatedIndirects = oldIndirects.map((item) => ({
       ...item,
+      indirectName: normalizeUppercaseText(item.indirectName),
       fullName: formatDirectIndirectName(nextFullName, item.indirectName),
     }));
 
@@ -1313,21 +1322,21 @@ customerRouter.put(
          RETURNING *`,
         [
           nextFullName,
-          cleanOptionalText(d.fatherHusbandName),
-          cleanOptionalText(d.gender),
+          cleanOptionalUpperText(d.fatherHusbandName),
+          cleanOptionalUpperText(d.gender),
           mobile,
           alternateMobile,
           d.email ? d.email.trim().toLowerCase() : null,
-          d.address.trim(),
-          cleanOptionalText(d.city),
-          cleanOptionalText(d.district),
-          cleanOptionalText(d.state),
+          normalizeUppercaseText(d.address),
+          cleanOptionalUpperText(d.city),
+          cleanOptionalUpperText(d.district),
+          cleanOptionalUpperText(d.state),
           cleanOptionalText(d.pinCode),
           d.dateOfBirth || null,
           sanitizeGovIdRef(d.governmentIdRef),
           d.registrationDate,
           d.status,
-          cleanOptionalText(d.notes),
+          cleanOptionalUpperText(d.notes),
           JSON.stringify(updatedIndirects),
           id,
         ],
@@ -1420,9 +1429,10 @@ customerRouter.post(
         return { errorStatus: 404, error: 'Direct customer not found.' };
       }
 
+      const directUpperName = normalizeUppercaseText(direct.full_name);
       const existing = parseIndirectCustomers(direct.indirect_customers_json);
-      const formattedName = formatDirectIndirectName(direct.full_name, parsed.data.indirectName);
-      const cleanIndirect = formattedName.slice(direct.full_name.trim().length + 1).trim();
+      const formattedName = formatDirectIndirectName(directUpperName, parsed.data.indirectName);
+      const cleanIndirect = formattedName.slice(directUpperName.length + 1).trim();
       if (!cleanIndirect) {
         return { errorStatus: 400, error: 'Indirect customer name cannot be empty.' };
       }

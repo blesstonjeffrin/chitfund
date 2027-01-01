@@ -20,7 +20,7 @@ it('uses the selected customer and balance in either language',()=>{
   expect(text.startsWith('Greetings from Alaiamman Chit Fund!')).toBe(true);
   expect(text).toContain('A & B');
   expect(text).toContain('Group A, Month 7');
-  expect(text).toContain('15-12-2026');
+  expect(text).toContain('15/12/2026');
   expect(text.match(/Greetings from Alaiamman Chit Fund!/g)).toHaveLength(1);
   expect(draft.text).toContain('1,234.50');
   expect(reminder(due,true).text).toContain('7ஆம்');

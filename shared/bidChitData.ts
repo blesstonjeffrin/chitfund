@@ -1,6 +1,38 @@
 import type { BidScheme, BidStandardScheduleRow } from './types';
 
 /**
+ * Exact minimum memberships required per Bid Chit series.
+ * Maximum membership capacity is chosen by the client with no hardcoded upper limit.
+ */
+export const BID_SCHEME_MIN_MEMBERS: Record<string, number> = {
+  BID_1L: 10,
+  BID_3L: 15,
+  BID_4L: 16,
+  BID_4_8L: 16,
+};
+
+export function getBidMinimumMemberCount(scheme: {
+  schemeCode?: string | null;
+  scheme_code?: string | null;
+  chitValuePaise?: number | null;
+  chit_value_paise?: number | null;
+  durationMonths?: number | null;
+  duration_months?: number | null;
+}): number {
+  const code = String(scheme.schemeCode ?? scheme.scheme_code ?? '').trim().toUpperCase();
+  if (code && BID_SCHEME_MIN_MEMBERS[code] !== undefined) {
+    return BID_SCHEME_MIN_MEMBERS[code];
+  }
+  const value = Number(scheme.chitValuePaise ?? scheme.chit_value_paise ?? 0);
+  if (value === 100_000 * 100) return 10;
+  if (value === 300_000 * 100) return 15;
+  if (value === 400_000 * 100) return 16;
+  if (value === 480_000 * 100) return 16;
+  const dur = Number(scheme.durationMonths ?? scheme.duration_months ?? 10);
+  return Number.isSafeInteger(dur) && dur > 0 ? dur : 10;
+}
+
+/**
  * Bid Chit Schemes (Specification V1.1 - Page 3)
  * All amounts in integer paise (INR * 100).
  * Reserved months: Month 2 and Final month.

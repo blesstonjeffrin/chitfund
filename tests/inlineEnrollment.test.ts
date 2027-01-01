@@ -92,7 +92,7 @@ beforeAll(async () => {
     cookie: superCookie,
     body: JSON.stringify({
       schemeId: scheme3L.id,
-      memberCount: 2,
+      memberCount: 15,
       roundingPolicy: 'FLOOR',
       startDate: '2026-09-01',
     }),
@@ -216,7 +216,7 @@ describe('Customer Registration, Mandatory KYC Anti-Bypass & Enrollment (Fixed C
     });
 
     expect(res.status).toBe(201);
-    expect(res.body.customer.full_name).toBe('Meera Krishnan');
+    expect(res.body.customer.full_name).toBe('MEERA KRISHNAN');
     expect(res.body.customer.customer_code).toMatch(/^CUS-/);
     expect(res.body.membership.total_payable_paise).toBe(109_120 * 100);
     expect(res.body.membership.payout_amount_paise).toBe(96_000 * 100);
@@ -252,7 +252,7 @@ describe('Customer Registration, Mandatory KYC Anti-Bypass & Enrollment (Fixed C
 
     const profile = await req(`/api/customers/${fixedCustomerId}`, { cookie: superCookie });
     expect(profile.status).toBe(200);
-    expect(profile.body.customer.city).toBe('Chennai');
+    expect(profile.body.customer.city).toBe('CHENNAI');
     expect(profile.body.fixedMemberships).toHaveLength(1);
     expect(profile.body.fixedMemberships[0].group_name).toBe('A1');
   });
@@ -323,7 +323,7 @@ describe('Customer Registration, Mandatory KYC Anti-Bypass & Enrollment (Fixed C
       }),
     });
     expect(res.status).toBe(201);
-    expect(res.body.customer.full_name).toBe('Senthil Nathan');
+    expect(res.body.customer.full_name).toBe('SENTHIL NATHAN');
     expect(res.body.member.slot_number).toBe(2);
 
     // Enroll same customer TWICE directly in Bid group 2 with independent memberships + idempotency

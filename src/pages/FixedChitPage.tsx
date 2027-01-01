@@ -1,6 +1,7 @@
 import { PaymentStatusFilter, type PaymentFilter } from '@/components/PaymentStatusFilter';
 import { FixedCollections, defaultCollectionMonth } from '@/components/FixedCollections';
 import {
+  evaluateGroupMembershipCapacity,
   FIXED_CAPACITY,
   getMinimumPlanCapacity,
   getMinimumPlanDuration,
@@ -340,11 +341,14 @@ export function FixedSeriesGroupList({
               </tr>
             )}
             {tableRows.map((group) => {
-              const used = group.member_count;
-              const capacity = Number(group.member_capacity || FIXED_CAPACITY);
+              const used = Number(group.member_count ?? 0);
+              const activeCount = Number(group.active_members ?? used);
+              const minRequired = getMinimumPlanCapacity(group.plan_code);
+              const capacity = Number(group.member_capacity || minRequired);
               const duration = Number(group.duration_months || series.duration_months || 20);
               const minDur = group.plan_code === 'E25' ? 25 : 20;
               const full = used >= capacity;
+              const belowMin = activeCount < minRequired;
               return (
                 <tr key={group.id} className="hover:bg-slate-50">
                   <td className="px-3 py-3 font-semibold text-[#14243A]">
@@ -367,10 +371,23 @@ export function FixedSeriesGroupList({
                       </div>
                     </td>
                   )}
-                  <td className="px-3 tabular-nums">{`${used} / ${capacity}`}</td>
+                  <td className="px-3 tabular-nums">
+                    <div>{`${used} / ${capacity}`}</div>
+                    {belowMin && (
+                      <div className="text-[11px] text-amber-700 font-medium">
+                        {tr('Min')} {minRequired} ({activeCount}/{minRequired})
+                      </div>
+                    )}
+                  </td>
                   <td className="px-3 tabular-nums">{group?.status === 'ACTIVE' ? Math.max(0, capacity - used) : '—'}</td>
                   <td className="px-3">{group?.start_date ? formatDateDDMMYYYY(group.start_date) : '—'}</td>
-                  <td className="px-3">{group.status === 'ACTIVE' && full ? tr('Full') : statusBadge(group.status)}</td>
+                  <td className="px-3">
+                    {group.status === 'ACTIVE' && full
+                      ? tr('Full')
+                      : belowMin && group.status === 'ACTIVE'
+                        ? <Badge tone="warning">{tr('Below Minimum')}</Badge>
+                        : statusBadge(group.status)}
+                  </td>
                   <td className="px-3 py-2">
                     <div className="flex items-center gap-2">
                       <Button size="sm" variant="secondary" onClick={() => onOpenMembers(group.id, group.start_date)}>
@@ -601,6 +618,12 @@ export function FixedChitPage({
   const [editMonthSaving, setEditMonthSaving] = useState(false);
   const [editMonthError, setEditMonthError] = useState<string | null>(null);
 
+  // Edit Fixed Group Capacity Modal (all series)
+  const [editCapOpen, setEditCapOpen] = useState(false);
+  const [editCapValue, setEditCapValue] = useState<number>(20);
+  const [editCapSaving, setEditCapSaving] = useState(false);
+  const [editCapError, setEditCapError] = useState<string | null>(null);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -713,14 +736,14 @@ export function FixedChitPage({
     const minDuration = getMinimumPlanDuration(planCode);
     const minCapacity = getMinimumPlanCapacity(planCode);
     const durationMonths = isSeriesE ? Number(groupForm.durationMonths) : 20;
-    const memberCapacity = isSeriesE ? Number(groupForm.memberCapacity) : 20;
+    const memberCapacity = Number(groupForm.memberCapacity);
 
     if (!Number.isSafeInteger(durationMonths) || durationMonths < minDuration) {
       setGroupError(`${planCode} requires at least ${minDuration} months.`);
       return;
     }
     if (!Number.isSafeInteger(memberCapacity) || memberCapacity < minCapacity) {
-      setGroupError(`${planCode} requires a capacity of at least ${minCapacity} members.`);
+      setGroupError(`Minimum membership requirement for Series ${groupForm.seriesCode} is ${minCapacity} members.`);
       return;
     }
 
@@ -763,10 +786,10 @@ export function FixedChitPage({
         groupNumber: num,
         startDate: groupForm.startDate,
         enforceUniqueWithdrawalMonth: groupForm.enforceUniqueWithdrawalMonth,
+        memberCapacity,
         ...(isSeriesE
           ? {
               durationMonths,
-              memberCapacity,
               extensionReason: groupForm.extensionReason.trim() || undefined,
               extensionSchedules,
             }
@@ -1322,7 +1345,18 @@ export function FixedChitPage({
 
   const renderLevel2 = () => {
     if (!activeGroup) return null;
-    const totalGroupMembers = memberships.filter((m) => m.group_id === activeGroup.id).length;
+    const groupAllMemberships = memberships.filter((m) => m.group_id === activeGroup.id);
+    const totalGroupMembers = groupAllMemberships.filter((m) => m.membership_status !== 'CANCELLED').length;
+    const activeMembersCount = groupAllMemberships.filter((m) => m.membership_status === 'ACTIVE').length;
+    const completedMembersCount = groupAllMemberships.filter((m) => m.membership_status === 'COMPLETED').length;
+    const minRequired = getMinimumPlanCapacity(activeGroup.plan_code);
+    const configuredCap = Number(activeGroup.member_capacity || minRequired);
+    const capEval = evaluateGroupMembershipCapacity({
+      minMembers: minRequired,
+      activeMembers: activeMembersCount,
+      totalMembers: totalGroupMembers,
+      configuredCapacity: configuredCap,
+    });
 
     return (
       <div className="space-y-5">
@@ -1352,7 +1386,7 @@ export function FixedChitPage({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {activeGroup.series_code === 'E' && (
+            {activeGroup.series_code === 'E' ? (
               <Button
                 size="sm"
                 variant="secondary"
@@ -1361,6 +1395,21 @@ export function FixedChitPage({
               >
                 {hasPermission('fixed_chit.manage') ? tr('Schedule & Expand') : tr('View Schedule')}
               </Button>
+            ) : (
+              hasPermission('fixed_chit.manage') && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  icon={<SlidersHorizontal className="w-3.5 h-3.5" />}
+                  onClick={() => {
+                    setEditCapError(null);
+                    setEditCapValue(configuredCap);
+                    setEditCapOpen(true);
+                  }}
+                >
+                  {tr('Edit Capacity')}
+                </Button>
+              )
             )}
             {hasPermission('fixed_chit.manage') && (
               <Button
@@ -1409,27 +1458,49 @@ export function FixedChitPage({
             <div>
               <div className="text-[#758195]">{tr("Total Enrolled")}</div>
               <div className="font-bold text-sm text-[#182230] mt-0.5 tabular-nums">
-                {totalGroupMembers} / {activeGroup.member_capacity ?? FIXED_CAPACITY}
+                {totalGroupMembers} / {configuredCap} ({capEval.capacityProgressPct}%)
+              </div>
+              <div className="text-[11px] text-[#758195] tabular-nums">
+                {tr("Min")}: {minRequired} · {tr("Remaining")}: {capEval.remainingCapacity}
               </div>
             </div>
             <div>
               <div className="text-[#758195]">{tr("Active Members")}</div>
-              <div className="font-bold text-sm text-[#16865C] mt-0.5">
-                {activeGroup.active_members ?? totalGroupMembers}
+              <div className="font-bold text-sm text-[#16865C] mt-0.5 tabular-nums">
+                {activeMembersCount}
+              </div>
+              <div className="text-[11px] text-[#758195]">
+                {capEval.minimumMet
+                  ? tr('Minimum met')
+                  : `${tr('Need')} ${capEval.remainingToMinimum} ${tr('more for min')} (${minRequired})`}
               </div>
             </div>
             <div>
               <div className="text-[#758195]">{tr("Completed Members")}</div>
-              <div className="font-bold text-sm text-[#14243A] mt-0.5">
-                {activeGroup.completed_members ?? 0}
+              <div className="font-bold text-sm text-[#14243A] mt-0.5 tabular-nums">
+                {completedMembersCount}
               </div>
             </div>
             <div>
               <div className="text-[#758195]">{tr("Group Status")}</div>
-              <div className="mt-1">{statusBadge(activeGroup.status)}</div>
+              <div className="mt-1 flex flex-wrap gap-1.5 items-center">
+                {statusBadge(activeGroup.status)}
+                {!capEval.minimumMet && (
+                  <Badge tone="warning">{tr('Below Minimum')}</Badge>
+                )}
+              </div>
             </div>
           </div>
         </Card>
+
+        {!capEval.minimumMet && (
+          <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900">
+            <strong>{tr('Minimum membership requirement not met')}:</strong>{' '}
+            {tr('Current')}: <strong>{activeMembersCount}</strong> · {tr('Required minimum')}:{' '}
+            <strong>{minRequired}</strong>.{' '}
+            {tr('Add')} {capEval.remainingToMinimum} {tr('more active membership(s) before group activation or completion.')}
+          </div>
+        )}
 
         {enrollSuccess && (
           <div className="p-3.5 rounded-lg bg-[#16865C]/10 border border-[#16865C]/30 text-xs text-[#106344] flex flex-wrap items-center justify-between gap-2">
@@ -2068,6 +2139,20 @@ export function FixedChitPage({
               {tr('Series')} {s.series_code} · {formatINR(s.chit_value_paise)}
             </option>)}
           </SelectField>
+          {groupForm.seriesCode !== 'E' && (
+            <InputField
+              label={`${tr('Member Capacity')} (Min 20 · No Maximum)`}
+              type="number"
+              min={20}
+              step="1"
+              required
+              value={groupForm.memberCapacity || ''}
+              onChange={(e) => {
+                setGroupError(null);
+                setGroupForm({ ...groupForm, memberCapacity: Number(e.target.value) });
+              }}
+            />
+          )}
           {groupForm.seriesCode === 'E' && (
             <>
               <SelectField
@@ -2385,6 +2470,62 @@ export function FixedChitPage({
             </Button>
             <Button type="submit" loading={editMonthSaving}>
               {tr('Save Withdrawal Month')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Edit Fixed Group Capacity Modal */}
+      <Modal
+        open={editCapOpen && Boolean(activeGroup)}
+        onClose={() => { if (!editCapSaving) setEditCapOpen(false); }}
+        title={`${activeGroup?.group_name || ''} · ${tr('Edit Member Capacity')}`}
+        size="sm"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!activeGroup || editCapSaving) return;
+            const minReq = getMinimumPlanCapacity(activeGroup.plan_code);
+            if (!Number.isInteger(editCapValue) || editCapValue < minReq) {
+              setEditCapError(`Minimum membership requirement is ${minReq}.`);
+              return;
+            }
+            setEditCapSaving(true);
+            setEditCapError(null);
+            try {
+              await api.patch(`/api/fixed-chit/groups/${activeGroup.id}/capacity`, {
+                memberCapacity: editCapValue,
+              });
+              setEditCapOpen(false);
+              await loadAll();
+            } catch (err) {
+              setEditCapError(err instanceof Error ? err.message : tr('Failed to update group capacity.'));
+            } finally {
+              setEditCapSaving(false);
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          {editCapError && <ErrorBanner message={editCapError} />}
+          <InputField
+            label={`${tr('Member Capacity')} (Min ${getMinimumPlanCapacity(activeGroup?.plan_code)})`}
+            type="number"
+            min={getMinimumPlanCapacity(activeGroup?.plan_code)}
+            step="1"
+            required
+            value={editCapValue || ''}
+            onChange={(e) => setEditCapValue(Number(e.target.value))}
+          />
+          <p className="text-[#64748B]">
+            {tr('Client-selected capacity has no upper limit and must be at least the series minimum and current enrolled memberships.')}
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" disabled={editCapSaving} onClick={() => setEditCapOpen(false)}>
+              {tr('Cancel')}
+            </Button>
+            <Button type="submit" loading={editCapSaving}>
+              {tr('Save Capacity')}
             </Button>
           </div>
         </form>

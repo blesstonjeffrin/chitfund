@@ -24,6 +24,7 @@ import {
   validateSharedMembershipInput,
 } from '../shared/sharedMembership';
 import { pgExecute, pgQuery, pgQueryOne } from '../server/db/postgres';
+import { businessNow } from '../shared/businessDate';
 import {
   apiReq,
   assertIsolatedTestDatabase,
@@ -161,7 +162,7 @@ describe('Shared Membership Unit Validation & Rounding Rules', () => {
             membership_code: 'FXM-A-0001',
             group_name: 'A12',
             month_number: 3,
-            due_date: '2026-12-15',
+            due_date: `${businessNow().date.slice(0, 7)}-15`,
             installment_paise: 300_000,
             amount_paid_paise: 150_000,
             balance_paise: 150_000,
@@ -369,7 +370,7 @@ describe('Shared Membership PostgreSQL Integration (Fixed Chit & Bid Chit)', () 
     expect(sharedRes.body.membership.is_shared).toBe(true);
     expect(sharedRes.body.membership.primary_share_pct).toBe(60);
     expect(sharedRes.body.membership.secondary_share_pct).toBe(40);
-    expect(sharedRes.body.membership.secondary_slot_holder_name).toBe('Priya Secondary/Lakshmi');
+    expect(sharedRes.body.membership.secondary_slot_holder_name).toBe('PRIYA SECONDARY/LAKSHMI');
 
     const groupsList = await req<{ groups: Array<{ id: number; member_count: number }> }>(
       '/api/fixed-chit/groups',
@@ -855,7 +856,7 @@ describe('Shared Membership PostgreSQL Integration (Fixed Chit & Bid Chit)', () 
         onReload: async () => {},
       }),
     );
-    expect(singleHtml).toContain('Anitha A8 Primary');
+    expect(singleHtml).toContain('ANITHA A8 PRIMARY');
     expect(singleHtml).toContain('A8');
 
     // 2. Exact A8 Shared Membership repro: 50/50 split, withdrawalMonth=null, 0 payments, no payout yet
@@ -927,8 +928,8 @@ describe('Shared Membership PostgreSQL Integration (Fixed Chit & Bid Chit)', () 
       }),
     );
     expect(unpaidHtml).toContain('Shared Membership Details');
-    expect(unpaidHtml).toContain('Anitha A8 Primary');
-    expect(unpaidHtml).toContain('Kavitha A8 Secondary');
+    expect(unpaidHtml).toContain('ANITHA A8 PRIMARY');
+    expect(unpaidHtml).toContain('KAVITHA A8 SECONDARY');
     expect(unpaidHtml).toContain('50%');
     expect(unpaidHtml).toContain('2,500');
 

@@ -158,7 +158,7 @@ describe('Phase 6B.3 & 6B.4 PostgreSQL Customers, Idempotency & Private KYC Stor
       }),
     });
     expect(updateRes.status).toBe(200);
-    expect(updateRes.body.customer.full_name).toBe('Synthetic Aravind Updated');
+    expect(updateRes.body.customer.full_name).toBe('SYNTHETIC ARAVIND UPDATED');
 
     // Unverified inline customerDetails bypass is blocked in resolveOrCreateCustomerInTx
     await expect(
@@ -321,6 +321,6 @@ describe('Phase 6B.3 & 6B.4 PostgreSQL Customers, Idempotency & Private KYC Stor
     });
     expect(gasUpload.status).toBe(201);
     const gasBody = (await gasUpload.json()) as { updatedAddress?: string };
-    expect(gasBody.updatedAddress).toContain('99 Draft Completion Street');
+    expect(gasBody.updatedAddress).toContain('99 DRAFT COMPLETION STREET');
   });
 });

@@ -177,7 +177,7 @@ export function reminder(due: ReminderDue, tamil: boolean) {
   const group = due.group_name.trim();
   const month = String(due.month_number);
   const amount = formatINR(due.balance_paise);
-  const date = due.due_date.split('-').reverse().join('-');
+  const date = formatDateDDMMYYYY(due.due_date, '');
   const text = tamil
     ? [
         'அலையம்மன் சிட் பண்ட் நல்வாழ்த்துக்கள்!',
@@ -234,8 +234,8 @@ export function buildInstallmentWhatsAppLink(params: InstallmentWhatsAppParams) 
   const group = params.groupName.trim();
   const month = String(params.monthNumber);
   const amount = formatINR(params.amountPaise);
-  const dueDate = params.dueDate ? params.dueDate.split('-').reverse().join('-') : '';
-  const paymentDate = params.paymentDate ? params.paymentDate.split('-').reverse().join('-') : dueDate;
+  const dueDate = params.dueDate ? formatDateDDMMYYYY(params.dueDate, '') : '';
+  const paymentDate = params.paymentDate ? formatDateDDMMYYYY(params.paymentDate, dueDate) : dueDate;
   const phone = whatsappNumber(params.customerMobile);
 
   let message: string;

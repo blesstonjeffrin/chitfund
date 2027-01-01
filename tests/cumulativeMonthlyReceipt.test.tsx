@@ -221,7 +221,7 @@ describe('Cumulative Monthly Balance Calculation Engine (Unit & Edge Scenarios)'
     expect(doc.getNumberOfPages()).toBeGreaterThan(1);
     const pdfOut = doc.output();
     expect(pdfOut).toContain('MONTHLY STATEMENT & PAYMENT SUMMARY');
-    expect(pdfOut).toContain('21-01-2027');
+    expect(pdfOut).toContain('21/01/2027');
     expect(pdfOut).toContain('July 2025 pending');
     expect(pdfOut).toContain('January 2027 current bill');
     expect(pdfOut).toContain("Previous unpaid monthly dues are carried forward into the current month's outstanding balance.");

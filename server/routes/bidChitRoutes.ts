@@ -13,6 +13,7 @@ import {
   toJsonString,
 } from '../db/postgres';
 import { calculateBidMonth } from '../../shared/bidChitEngine';
+import { getBidMinimumMemberCount } from '../../shared/bidChitData';
 import { computeMonthlyDueDate15th } from '../../shared/fixedChitEngine';
 import type { RoundingPolicy } from '../../shared/money';
 import type { BidMethod, BidScheme, BidStandardScheduleRow } from '../../shared/types';
@@ -104,6 +105,7 @@ bidChitRouter.get('/schemes', requireAuth, requirePermission('bid_chit.view'), a
   const schemes = (await pgQuery<Record<string, unknown>>('SELECT * FROM bid_scheme ORDER BY chit_value_paise ASC')).map(
     (s) => ({
       ...s,
+      min_members: getBidMinimumMemberCount(s),
       reserved_months_json: toJsonString(s.reserved_months_json, '[]'),
     }),
   );
@@ -115,10 +117,15 @@ bidChitRouter.get('/schemes', requireAuth, requirePermission('bid_chit.view'), a
 });
 
 bidChitRouter.get('/groups', requireAuth, requirePermission('bid_chit.view'), async (_req, res) => {
-  const groups = await pgQuery(
+  const rawGroups = await pgQuery<{
+    scheme_code: string;
+    chit_value_paise: number;
+    duration_months: number;
+    active_members: number;
+  } & Record<string, unknown>>(
     `SELECT bg.*, bs.scheme_code, bs.name as scheme_name, bs.chit_value_paise,
             bs.duration_months, bs.base_installment_paise, bs.bid_method, bs.commission_bps,
-            (SELECT COUNT(*) FROM bid_members bm WHERE bm.bid_group_id = bg.id AND bm.status = 'ACTIVE') as enrolled_members,
+            (SELECT COUNT(*) FROM bid_members bm WHERE bm.bid_group_id = bg.id AND bm.status != 'REMOVED') as enrolled_members,
             (SELECT COUNT(*) FROM bid_members bm WHERE bm.bid_group_id = bg.id AND bm.status = 'ACTIVE') as active_members,
             (SELECT COUNT(*) FROM bid_members bm WHERE bm.bid_group_id = bg.id AND bm.status = 'COMPLETED') as completed_members,
             (SELECT COUNT(*) FROM bid_month bmo WHERE bmo.bid_group_id = bg.id AND bmo.status = 'FINALIZED') as finalized_months
@@ -126,6 +133,15 @@ bidChitRouter.get('/groups', requireAuth, requirePermission('bid_chit.view'), as
      JOIN bid_scheme bs ON bs.id = bg.scheme_id
      ORDER BY bg.id DESC`,
   );
+
+  const groups = rawGroups.map((g) => {
+    const minMembers = getBidMinimumMemberCount(g);
+    return {
+      ...g,
+      min_members: minMembers,
+      minimum_requirement_met: Number(g.active_members ?? 0) >= minMembers,
+    };
+  });
 
   res.json({ groups, nextGroupName: await nextBidGroupNamePg() });
 });
@@ -137,7 +153,7 @@ bidChitRouter.post(
   async (req: AuthenticatedRequest, res) => {
     const schema = z.object({
       schemeId: z.number().int().positive(),
-      memberCount: z.number().int().min(2).max(100).optional(),
+      memberCount: z.number().int().positive().optional(),
       roundingPolicy: z.enum(['FLOOR', 'ROUND_HALF_UP', 'CEIL']).default('FLOOR'),
       winnerReceivesDividend: z.boolean().default(true),
       allowDuplicateWinners: z.boolean().default(false),
@@ -146,7 +162,7 @@ bidChitRouter.post(
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid Bid Chit group configuration', issues: parsed.error.issues });
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Bid Chit group configuration', issues: parsed.error.issues });
       return;
     }
 
@@ -159,6 +175,15 @@ bidChitRouter.post(
       return;
     }
 
+    const minMembers = getBidMinimumMemberCount(scheme);
+    const configuredCapacity = d.memberCount ?? Math.max(minMembers, scheme.durationMonths);
+    if (configuredCapacity < minMembers) {
+      res.status(400).json({
+        error: `Minimum membership requirement for ${scheme.name} is ${minMembers} memberships (received ${configuredCapacity}).`,
+      });
+      return;
+    }
+
     const created = await runPgTransaction(async (client) => {
       // Lock bid_scheme rows cleanly to serialize BID<N> name allocation across schemes
       await client.query(`SELECT id FROM bid_scheme ORDER BY id FOR UPDATE`);
@@ -167,7 +192,6 @@ bidChitRouter.post(
       const groupCode = `BD-${scheme.schemeCode.replace('BID_', '')}-${String(newGroupId).padStart(3, '0')}`;
       const groupName = await nextBidGroupNamePg(client);
 
-      const configuredCapacity = scheme.durationMonths;
       const groupRow = await pgQueryOne<{ id: number; group_name: string } & Record<string, unknown>>(
         `INSERT INTO bid_group (
           id, group_code, group_name, scheme_id, member_count, rounding_policy,
@@ -426,7 +450,20 @@ bidChitRouter.get('/groups/:id', requireAuth, requirePermission('bid_chit.view')
     };
   });
 
-  res.json({ group, members, months, monthDues });
+  const minMembers = getBidMinimumMemberCount(group as Record<string, unknown>);
+  const activeMembers = members.filter((m: Record<string, unknown>) => m.status === 'ACTIVE').length;
+
+  res.json({
+    group: {
+      ...group,
+      min_members: minMembers,
+      active_members: activeMembers,
+      minimum_requirement_met: activeMembers >= minMembers,
+    },
+    members,
+    months,
+    monthDues,
+  });
 });
 
 bidChitRouter.get('/members/:memberId', requireAuth, requirePermission('bid_chit.view'), async (req, res) => {
@@ -615,12 +652,12 @@ bidChitRouter.post(
         }
 
         const currentCountRow = await pgQueryOne<{ cnt: number }>(
-          `SELECT COUNT(*) as cnt FROM bid_members WHERE bid_group_id = $1 AND status = 'ACTIVE'`,
+          `SELECT COUNT(*) as cnt FROM bid_members WHERE bid_group_id = $1 AND status != 'REMOVED'`,
           [groupId],
           client,
         );
         const currentCount = currentCountRow?.cnt ?? 0;
-        const maxCapacity = group.duration_months;
+        const maxCapacity = group.member_count || group.duration_months;
         if (currentCount >= maxCapacity) {
           throw new EnrollmentValidationError(
             'This chit group has reached its maximum member capacity.',
@@ -848,6 +885,182 @@ bidChitRouter.delete(
       return;
     }
     res.json({ ok: true, deletedGroup: outcome.group });
+  },
+);
+
+bidChitRouter.patch(
+  '/groups/:id/capacity',
+  requireAuth,
+  requirePermission('bid_chit.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid Bid Chit group ID.' });
+      return;
+    }
+    const schema = z.object({
+      memberCount: z.number().int().positive(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid whole-number membership capacity.' });
+      return;
+    }
+
+    const outcome = await runPgTransaction(async (client) => {
+      const group = await pgQueryOne<{
+        id: number;
+        group_code: string;
+        group_name: string;
+        member_count: number;
+        scheme_code: string;
+        chit_value_paise: number;
+        duration_months: number;
+      }>(
+        `SELECT bg.id, bg.group_code, bg.group_name, bg.member_count,
+                bs.scheme_code, bs.chit_value_paise, bs.duration_months
+         FROM bid_group bg
+         JOIN bid_scheme bs ON bs.id = bg.scheme_id
+         WHERE bg.id = $1 FOR UPDATE OF bg`,
+        [id],
+        client,
+      );
+      if (!group) {
+        return { errorStatus: 404, error: 'Bid Chit group not found.' };
+      }
+
+      const minMembers = getBidMinimumMemberCount(group);
+      if (parsed.data.memberCount < minMembers) {
+        return {
+          errorStatus: 400,
+          error: `Minimum membership requirement for ${group.group_name} is ${minMembers} memberships.`,
+        };
+      }
+
+      const usedRow = await pgQueryOne<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM bid_members WHERE bid_group_id = $1 AND status != 'REMOVED'`,
+        [id],
+        client,
+      );
+      const currentCount = usedRow?.cnt ?? 0;
+      if (parsed.data.memberCount < currentCount) {
+        return {
+          errorStatus: 409,
+          error: `Cannot reduce capacity to ${parsed.data.memberCount} because ${currentCount} memberships are already enrolled.`,
+        };
+      }
+
+      const updated = await pgQueryOne(
+        `UPDATE bid_group SET member_count = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+        [parsed.data.memberCount, id],
+        client,
+      );
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'BID_GROUP_CAPACITY_UPDATED',
+          entityType: 'bid_group',
+          entityId: id,
+          details: {
+            groupCode: group.group_code,
+            previousMemberCount: group.member_count,
+            newMemberCount: parsed.data.memberCount,
+          },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+      return { group: updated };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome);
+  },
+);
+
+bidChitRouter.patch(
+  '/groups/:id/status',
+  requireAuth,
+  requirePermission('bid_chit.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid Bid Chit group ID.' });
+      return;
+    }
+    const schema = z.object({
+      status: z.enum(['ACTIVE', 'COMPLETED', 'ARCHIVED']),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid group status.' });
+      return;
+    }
+
+    const outcome = await runPgTransaction(async (client) => {
+      const group = await pgQueryOne<{
+        id: number;
+        group_code: string;
+        group_name: string;
+        status: string;
+        scheme_code: string;
+        chit_value_paise: number;
+        duration_months: number;
+      }>(
+        `SELECT bg.id, bg.group_code, bg.group_name, bg.status,
+                bs.scheme_code, bs.chit_value_paise, bs.duration_months
+         FROM bid_group bg
+         JOIN bid_scheme bs ON bs.id = bg.scheme_id
+         WHERE bg.id = $1 FOR UPDATE OF bg`,
+        [id],
+        client,
+      );
+      if (!group) {
+        return { errorStatus: 404, error: 'Bid Chit group not found.' };
+      }
+
+      const minMembers = getBidMinimumMemberCount(group);
+      const countRow = await pgQueryOne<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM bid_members WHERE bid_group_id = $1 AND status != 'REMOVED'`,
+        [id],
+        client,
+      );
+      const currentCount = countRow?.cnt ?? 0;
+
+      if (parsed.data.status === 'COMPLETED' && currentCount < minMembers) {
+        return {
+          errorStatus: 409,
+          error: `Minimum membership requirement not met for ${group.group_name}: current ${currentCount}, required minimum ${minMembers}.`,
+        };
+      }
+
+      const updated = await pgQueryOne(
+        `UPDATE bid_group SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+        [parsed.data.status, id],
+        client,
+      );
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'BID_GROUP_STATUS_UPDATED',
+          entityType: 'bid_group',
+          entityId: id,
+          details: { groupCode: group.group_code, previousStatus: group.status, status: parsed.data.status },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+      return { group: updated };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome);
   },
 );
 
@@ -1266,7 +1479,7 @@ bidChitRouter.post(
         ...calc,
         groupConfig: {
           memberCount: activeMembers.length,
-          maxCapacity: scheme.durationMonths,
+          maxCapacity: group.member_count || scheme.durationMonths,
           roundingPolicy: group.rounding_policy,
           winnerReceivesDividend: Boolean(group.winner_receives_dividend),
           allowDuplicateWinners: Boolean(group.allow_duplicate_winners),

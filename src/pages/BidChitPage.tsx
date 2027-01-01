@@ -69,6 +69,8 @@ import { useAuth } from '@/context/AuthContext';
 import { formatINR } from '@shared/money';
 import { isDemoContactMobile } from '@shared/reminders';
 import { previewBid, type BidSchemeRow } from '@/lib/bidCalculator';
+import { getBidMinimumMemberCount } from '@shared/bidChitData';
+import { evaluateGroupMembershipCapacity } from '@shared/fixedGroups';
 
 const roundingLabel = { FLOOR: 'Round down', ROUND_HALF_UP: 'Nearest paise', CEIL: 'Round up' };
 
@@ -399,7 +401,7 @@ export function BidChitPage({
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm, setCreateForm] = useState({
     schemeId: '',
-    memberCount: 20,
+    memberCount: 10,
     roundingPolicy: 'FLOOR' as 'FLOOR' | 'ROUND_HALF_UP' | 'CEIL',
     winnerReceivesDividend: true,
     allowDuplicateWinners: false,
@@ -408,6 +410,12 @@ export function BidChitPage({
   });
   const [createSaving, setCreateSaving] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+
+  // Edit Bid Group Capacity Modal
+  const [editBidCapOpen, setEditBidCapOpen] = useState(false);
+  const [editBidCapValue, setEditBidCapValue] = useState(10);
+  const [editBidCapSaving, setEditBidCapSaving] = useState(false);
+  const [editBidCapError, setEditBidCapError] = useState<string | null>(null);
 
   // Add Customer Modal
   const [addMemberOpen, setAddMemberOpen] = useState(false);
@@ -626,17 +634,26 @@ export function BidChitPage({
 
   const selectedCreateScheme =
     schemes.find((s) => String(s.id) === String(createForm.schemeId)) ?? schemes[0];
-  const createSchemeDurationCapacity = selectedCreateScheme?.duration_months ?? 10;
+  const createSchemeMinMembers = selectedCreateScheme
+    ? getBidMinimumMemberCount(selectedCreateScheme)
+    : 10;
 
   const handleCreateGroup = async (e: React.FormEvent) => {
     e.preventDefault();
+    const chosenCapacity = Number(createForm.memberCount);
+    if (!Number.isInteger(chosenCapacity) || chosenCapacity < createSchemeMinMembers) {
+      setCreateError(
+        `Minimum membership requirement for ${selectedCreateScheme?.name || 'this scheme'} is ${createSchemeMinMembers} memberships.`,
+      );
+      return;
+    }
     setCreateError(null);
     setCreateSaving(true);
     try {
       const created = await api.post<{ group: Pick<BidGroupRow, 'scheme_id'> }>('/api/bid-chit/groups', {
         ...createForm,
         schemeId: Number(createForm.schemeId),
-        memberCount: createSchemeDurationCapacity,
+        memberCount: chosenCapacity,
         maxBidBps: Number(createForm.maxBidBps),
       });
       selectScheme(created.group.scheme_id);
@@ -733,7 +750,8 @@ export function BidChitPage({
       }
     }
     const targetGroup = groups.find((g) => g.id === targetGroupId);
-    if (targetGroup && targetGroup.enrolled_members >= targetGroup.duration_months) {
+    const targetCap = targetGroup ? (targetGroup.member_count || targetGroup.duration_months) : 0;
+    if (targetGroup && targetGroup.enrolled_members >= targetCap) {
       setAddMemberError(tr('This chit group has reached its maximum member capacity.'));
       return;
     }
@@ -1544,10 +1562,18 @@ export function BidChitPage({
         : null;
 
     const activeMemberCount = members.filter((m) => m.status === 'ACTIVE').length;
-    const maxCapacity = group.duration_months;
-    const availableSlots = Math.max(0, maxCapacity - activeMemberCount);
-    const isGroupFull = activeMemberCount >= maxCapacity;
-    const isOverCapacity = activeMemberCount > maxCapacity;
+    const totalMemberCount = members.filter((m) => m.status !== 'REMOVED').length;
+    const minRequiredMembers = getBidMinimumMemberCount(group);
+    const maxCapacity = group.member_count || group.duration_months;
+    const capEval = evaluateGroupMembershipCapacity({
+      minMembers: minRequiredMembers,
+      activeMembers: activeMemberCount,
+      totalMembers: totalMemberCount,
+      configuredCapacity: maxCapacity,
+    });
+    const availableSlots = Math.max(0, maxCapacity - totalMemberCount);
+    const isGroupFull = totalMemberCount >= maxCapacity;
+    const isOverCapacity = totalMemberCount > maxCapacity;
 
     const renderGroupSummaryCards = () => (
       <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-xs">
@@ -1578,14 +1604,14 @@ export function BidChitPage({
             <span>{tr("Members")}</span>
           </div>
           <div className="font-bold text-sm text-[#182230] mt-1 tabular-nums">
-            {activeMemberCount} / {maxCapacity}
+            {totalMemberCount} / {maxCapacity} ({capEval.capacityProgressPct}%)
           </div>
           <div className={`text-[11px] mt-0.5 font-medium ${isOverCapacity ? 'text-[#B91C1C]' : isGroupFull ? 'text-amber-700' : 'text-[#758195]'}`}>
             {isOverCapacity
               ? tr('Existing group exceeds configured capacity.')
               : isGroupFull
                 ? tr('Group Full')
-                : `${tr('Available Slots')}: ${availableSlots}`}
+                : `${tr('Min')}: ${minRequiredMembers} · ${tr('Available Slots')}: ${availableSlots}`}
           </div>
         </div>
 
@@ -1624,7 +1650,12 @@ export function BidChitPage({
             <CircleCheck className="w-3.5 h-3.5 text-[#16865C]" />
             <span>{tr("Group Status")}</span>
           </div>
-          <div className="mt-1.5">{statusBadge(group.status)}</div>
+          <div className="mt-1.5 flex flex-wrap gap-1.5 items-center">
+            {statusBadge(group.status)}
+            {!capEval.minimumMet && (
+              <Badge tone="warning">{tr('Below Minimum')}</Badge>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -2118,21 +2149,34 @@ export function BidChitPage({
                   {tr("Auction Report PDF")}
                 </Button>
                 {hasPermission('bid_chit.manage') && (
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                    onClick={() => {
-                      setBidDeleteError(null);
-                      setBidDeleteTarget({
-                        kind: 'group',
-                        id: group.id,
-                        label: `${group.group_name} (${group.group_code})`,
-                      });
-                    }}
-                  >
-                    {tr('Delete Group')}
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setEditBidCapError(null);
+                        setEditBidCapValue(maxCapacity);
+                        setEditBidCapOpen(true);
+                      }}
+                    >
+                      {tr('Edit Capacity')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      icon={<Trash2 className="w-3.5 h-3.5" />}
+                      onClick={() => {
+                        setBidDeleteError(null);
+                        setBidDeleteTarget({
+                          kind: 'group',
+                          id: group.id,
+                          label: `${group.group_name} (${group.group_code})`,
+                        });
+                      }}
+                    >
+                      {tr('Delete Group')}
+                    </Button>
+                  </>
                 )}
               </div>
             </div>
@@ -2173,6 +2217,15 @@ export function BidChitPage({
                 >
                   {tr('Dismiss')}
                 </button>
+              </div>
+            )}
+
+            {!capEval.minimumMet && (
+              <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-900">
+                <strong>{tr('Minimum membership requirement not met')}:</strong>{' '}
+                {tr('Current')}: <strong>{activeMemberCount}</strong> · {tr('Required minimum')}:{' '}
+                <strong>{minRequiredMembers}</strong>.{' '}
+                {tr('Add')} {capEval.remainingToMinimum} {tr('more active membership(s) before group activation or completion.')}
               </div>
             )}
 
@@ -2610,7 +2663,7 @@ export function BidChitPage({
                 setCreateError(null);
                 setCreateForm({
                   schemeId: String(defaultScheme?.id ?? ''),
-                  memberCount: defaultScheme?.duration_months ?? 10,
+                  memberCount: defaultScheme ? getBidMinimumMemberCount(defaultScheme) : 10,
                   roundingPolicy: 'FLOOR',
                   winnerReceivesDividend: true,
                   allowDuplicateWinners: false,
@@ -2777,7 +2830,7 @@ export function BidChitPage({
                 setCreateForm({
                   ...createForm,
                   schemeId: e.target.value,
-                  memberCount: nextScheme?.duration_months ?? createForm.memberCount,
+                  memberCount: nextScheme ? getBidMinimumMemberCount(nextScheme) : createForm.memberCount,
                 });
               }}
             >
@@ -2795,10 +2848,13 @@ export function BidChitPage({
               onChange={(e) => setCreateForm({ ...createForm, startDate: e.target.value })}
             />
             <InputField
-              label={tr("Maximum Members (Duration)")}
+              label={`${tr("Member Capacity")} (Min ${createSchemeMinMembers} · No Maximum)`}
               type="number"
-              readOnly
-              value={createSchemeDurationCapacity}
+              min={createSchemeMinMembers}
+              step="1"
+              required
+              value={createForm.memberCount || ''}
+              onChange={(e) => setCreateForm({ ...createForm, memberCount: Number(e.target.value) })}
             />
             <SelectField
               label={tr("Dividend Rounding Policy")}
@@ -2847,6 +2903,59 @@ export function BidChitPage({
           </div>
         </form>
       </Modal>
+      {/* Edit Bid Group Capacity Modal */}
+      <Modal
+        open={editBidCapOpen && Boolean(groupDetail)}
+        onClose={() => { if (!editBidCapSaving) setEditBidCapOpen(false); }}
+        title={`${groupDetail?.group.group_name || ''} · ${tr('Edit Member Capacity')}`}
+        size="sm"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!groupDetail || editBidCapSaving) return;
+            const minReq = getBidMinimumMemberCount(groupDetail.group);
+            if (!Number.isInteger(editBidCapValue) || editBidCapValue < minReq) {
+              setEditBidCapError(`Minimum membership requirement is ${minReq}.`);
+              return;
+            }
+            setEditBidCapSaving(true);
+            setEditBidCapError(null);
+            try {
+              await api.patch(`/api/bid-chit/groups/${groupDetail.group.id}/capacity`, {
+                memberCount: editBidCapValue,
+              });
+              setEditBidCapOpen(false);
+              await loadGroupDetail(groupDetail.group.id, 'detail');
+              await loadAll({ silent: true });
+            } catch (err) {
+              setEditBidCapError(err instanceof Error ? err.message : tr('Failed to update group capacity.'));
+            } finally {
+              setEditBidCapSaving(false);
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          {editBidCapError && <ErrorBanner message={editBidCapError} />}
+          <InputField
+            label={`${tr('Member Capacity')} (Min ${groupDetail ? getBidMinimumMemberCount(groupDetail.group) : 10})`}
+            type="number"
+            min={groupDetail ? getBidMinimumMemberCount(groupDetail.group) : 10}
+            step="1"
+            required
+            value={editBidCapValue || ''}
+            onChange={(e) => setEditBidCapValue(Number(e.target.value))}
+          />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" disabled={editBidCapSaving} onClick={() => setEditBidCapOpen(false)}>
+              {tr('Cancel')}
+            </Button>
+            <Button type="submit" loading={editBidCapSaving}>
+              {tr('Save Capacity')}
+            </Button>
+          </div>
+        </form>
+      </Modal>
       {renderEnrollModal()}
       {renderDeleteConfirmModal()}
     </div>
@@ -2875,9 +2984,11 @@ export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup
         {matching.length === 0 ? (
           <p className="p-5 text-sm text-slate-600">{tr('No Bid Chit groups created')}</p>
         ) : matching.map(group => {
-          const maxCap = selected.duration_months;
+          const minRequired = getBidMinimumMemberCount(selected);
+          const maxCap = group.member_count || selected.duration_months;
           const full = group.enrolled_members >= maxCap;
           const overCap = group.enrolled_members > maxCap;
+          const belowMin = group.enrolled_members < minRequired;
           const seatsAvailable = group.status === 'ACTIVE' ? Math.max(0, maxCap - group.enrolled_members) : null;
           return (
             <button key={group.id} type="button" onClick={() => openGroup(group.id)}
@@ -2888,7 +2999,9 @@ export function BidSchemeGroups({ schemes, groups, selectedId, select, openGroup
                 full ? (
                   <Badge tone={overCap ? 'danger' : 'warning'}>{tr('Group Full')}</Badge>
                 ) : (
-                  <span className="text-xs text-slate-500 tabular-nums">{tr('Available Slots')}: {seatsAvailable}</span>
+                  <span className="text-xs text-slate-500 tabular-nums">
+                    {belowMin ? `${tr('Min')} ${minRequired} · ` : ''}{tr('Available Slots')}: {seatsAvailable}
+                  </span>
                 )
               )}
               {group.start_date && (

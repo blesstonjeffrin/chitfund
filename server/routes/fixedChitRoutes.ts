@@ -137,7 +137,7 @@ fixedChitRouter.get('/series', requireAuth, requirePermission('fixed_chit.view')
 });
 
 fixedChitRouter.get('/groups', requireAuth, requirePermission('fixed_chit.view'), async (_req, res) => {
-  const rawGroups = await pgQuery<{ group_name: string } & Record<string, unknown>>(
+  const rawGroups = await pgQuery<{ group_name: string; active_members: number; plan_code?: string } & Record<string, unknown>>(
     `SELECT fg.*, fs.name as series_name, fs.chit_value_paise, fs.payout_paise, fs.company_cut_paise,
             (SELECT COUNT(*) FROM fixed_customers fc WHERE fc.group_id = fg.id AND fc.membership_status != 'CANCELLED') as member_count,
             (SELECT COUNT(*) FROM fixed_customers fc WHERE fc.group_id = fg.id AND fc.membership_status = 'ACTIVE') as active_members,
@@ -148,7 +148,17 @@ fixedChitRouter.get('/groups', requireAuth, requirePermission('fixed_chit.view')
      ORDER BY fg.id DESC`,
   );
 
-  res.json({ groups: sortFixedGroupsNaturally(rawGroups) });
+  const enriched = rawGroups.map((g) => {
+    const minMembers = getMinimumPlanCapacity((g.plan_code as FixedPlanCode | undefined) ?? 'STANDARD_20');
+    const activeMembers = Number(g.active_members ?? 0);
+    return {
+      ...g,
+      min_members: minMembers,
+      minimum_requirement_met: activeMembers >= minMembers,
+    };
+  });
+
+  res.json({ groups: sortFixedGroupsNaturally(enriched) });
 });
 
 fixedChitRouter.post(
@@ -189,8 +199,8 @@ fixedChitRouter.post(
     const durationMonths = d.durationMonths ?? minDuration;
     const memberCapacity = d.memberCapacity ?? minCapacity;
 
-    if (d.seriesCode !== 'E' && (durationMonths !== 20 || memberCapacity !== 20)) {
-      res.status(400).json({ error: `Series ${d.seriesCode} has a fixed 20-month duration and 20-member capacity.` });
+    if (d.seriesCode !== 'E' && durationMonths !== 20) {
+      res.status(400).json({ error: `Series ${d.seriesCode} has a fixed 20-month schedule duration.` });
       return;
     }
     if (durationMonths < minDuration) {
@@ -198,7 +208,9 @@ fixedChitRouter.post(
       return;
     }
     if (memberCapacity < minCapacity) {
-      res.status(400).json({ error: `${planCode} requires a capacity of at least ${minCapacity} members.` });
+      res.status(400).json({
+        error: `Minimum membership requirement for Series ${d.seriesCode} (${planCode}) is ${minCapacity} members (received ${memberCapacity}).`,
+      });
       return;
     }
 
@@ -1857,6 +1869,167 @@ fixedChitRouter.delete(
       return;
     }
     res.json({ ok: true, deletedGroup: outcome.group });
+  },
+);
+
+fixedChitRouter.patch(
+  '/groups/:id/capacity',
+  requireAuth,
+  requirePermission('fixed_chit.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid Fixed Chit group ID.' });
+      return;
+    }
+    const schema = z.object({
+      memberCapacity: z.number().int().positive(),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Enter a valid whole-number membership capacity.' });
+      return;
+    }
+
+    const outcome = await runPgTransaction(async (client) => {
+      const group = await pgQueryOne<{
+        id: number;
+        group_code: string;
+        group_name: string;
+        series_code: FixedSeriesCode;
+        plan_code: FixedPlanCode;
+        member_capacity: number;
+      }>(
+        'SELECT id, group_code, group_name, series_code, plan_code, member_capacity FROM fixed_groups WHERE id = $1 FOR UPDATE',
+        [id],
+        client,
+      );
+      if (!group) {
+        return { errorStatus: 404, error: 'Fixed Chit group not found.' };
+      }
+
+      const minCapacity = getMinimumPlanCapacity(group.plan_code);
+      if (parsed.data.memberCapacity < minCapacity) {
+        return {
+          errorStatus: 400,
+          error: `Minimum membership capacity for ${group.group_name} (${group.series_code}) is ${minCapacity} members.`,
+        };
+      }
+
+      const usedRow = await pgQueryOne<{ used: number }>(
+        `SELECT COUNT(*) AS used FROM fixed_customers WHERE group_id = $1 AND membership_status != 'CANCELLED'`,
+        [id],
+        client,
+      );
+      const usedSeats = usedRow?.used ?? 0;
+      if (parsed.data.memberCapacity < usedSeats) {
+        return {
+          errorStatus: 409,
+          error: `Cannot reduce capacity to ${parsed.data.memberCapacity} because ${usedSeats} memberships are already enrolled.`,
+        };
+      }
+
+      const updated = await pgQueryOne(
+        `UPDATE fixed_groups SET member_capacity = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+        [parsed.data.memberCapacity, id],
+        client,
+      );
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'FIXED_GROUP_CAPACITY_UPDATED',
+          entityType: 'fixed_groups',
+          entityId: id,
+          details: {
+            groupCode: group.group_code,
+            previousCapacity: group.member_capacity,
+            newCapacity: parsed.data.memberCapacity,
+          },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+      return { group: updated };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome);
+  },
+);
+
+fixedChitRouter.patch(
+  '/groups/:id/status',
+  requireAuth,
+  requirePermission('fixed_chit.manage'),
+  async (req: AuthenticatedRequest, res) => {
+    const id = Number(req.params.id);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid Fixed Chit group ID.' });
+      return;
+    }
+    const schema = z.object({
+      status: z.enum(['ACTIVE', 'COMPLETED', 'ARCHIVED']),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid group status.' });
+      return;
+    }
+
+    const outcome = await runPgTransaction(async (client) => {
+      const group = await pgQueryOne<{
+        id: number;
+        group_code: string;
+        group_name: string;
+        plan_code: FixedPlanCode;
+        status: string;
+      }>('SELECT id, group_code, group_name, plan_code, status FROM fixed_groups WHERE id = $1 FOR UPDATE', [id], client);
+      if (!group) {
+        return { errorStatus: 404, error: 'Fixed Chit group not found.' };
+      }
+
+      const minMembers = getMinimumPlanCapacity(group.plan_code);
+      const countRow = await pgQueryOne<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM fixed_customers WHERE group_id = $1 AND membership_status != 'CANCELLED'`,
+        [id],
+        client,
+      );
+      const currentCount = countRow?.cnt ?? 0;
+
+      if (parsed.data.status === 'COMPLETED' && currentCount < minMembers) {
+        return {
+          errorStatus: 409,
+          error: `Minimum membership requirement not met for ${group.group_name}: current ${currentCount}, required minimum ${minMembers}.`,
+        };
+      }
+
+      const updated = await pgQueryOne(
+        `UPDATE fixed_groups SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *`,
+        [parsed.data.status, id],
+        client,
+      );
+      await recordAuditLog(
+        {
+          user: req.user,
+          action: 'FIXED_GROUP_STATUS_UPDATED',
+          entityType: 'fixed_groups',
+          entityId: id,
+          details: { groupCode: group.group_code, previousStatus: group.status, status: parsed.data.status },
+          ipAddress: req.ip,
+        },
+        client,
+      );
+      return { group: updated };
+    });
+
+    if ('error' in outcome) {
+      res.status(outcome.errorStatus!).json({ error: outcome.error });
+      return;
+    }
+    res.json(outcome);
   },
 );
 

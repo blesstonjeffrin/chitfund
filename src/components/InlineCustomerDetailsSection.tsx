@@ -11,6 +11,11 @@ import {
   UserRound,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import {
+  normalizeOptionalUppercaseText,
+  normalizeUppercaseText,
+  toUppercaseInput,
+} from '@shared/textNormalization';
 import { Badge, Button, InputField, SelectField } from '@/components/ui/Primitives';
 
 export interface MatchedCustomerOption {
@@ -103,17 +108,17 @@ export function buildEnrollmentCustomerPayload(
   }
   return {
     customerDetails: {
-      fullName: form.fullName.trim(),
-      fatherHusbandName: form.fatherHusbandName.trim() || null,
+      fullName: normalizeUppercaseText(form.fullName),
+      fatherHusbandName: normalizeOptionalUppercaseText(form.fatherHusbandName),
       dateOfBirth: form.dateOfBirth || null,
-      gender: form.gender.trim() || null,
+      gender: normalizeOptionalUppercaseText(form.gender),
       mobile: form.mobile.trim(),
       alternateMobile: form.alternateMobile.trim() || null,
       email: form.email.trim() || null,
-      address: form.address.trim(),
-      city: form.city.trim() || null,
-      district: form.district.trim() || null,
-      state: form.state.trim() || null,
+      address: normalizeUppercaseText(form.address),
+      city: normalizeOptionalUppercaseText(form.city),
+      district: normalizeOptionalUppercaseText(form.district),
+      state: normalizeOptionalUppercaseText(form.state),
       pinCode: form.pinCode.trim() || null,
     },
   };
@@ -317,13 +322,13 @@ export function InlineCustomerDetailsSection({
                 label={tr('Customer Full Name')}
                 required
                 value={form.fullName}
-                onChange={(e) => onChange({ ...form, fullName: e.target.value })}
+                onChange={(e) => onChange({ ...form, fullName: toUppercaseInput(e.target.value) })}
                 placeholder={tr('e.g. Rajesh Kumar')}
               />
               <InputField
                 label={tr("Father's / Husband's Name")}
                 value={form.fatherHusbandName}
-                onChange={(e) => onChange({ ...form, fatherHusbandName: e.target.value })}
+                onChange={(e) => onChange({ ...form, fatherHusbandName: toUppercaseInput(e.target.value) })}
                 placeholder={tr('Optional')}
               />
               <InputField
@@ -334,13 +339,13 @@ export function InlineCustomerDetailsSection({
               />
               <SelectField
                 label={tr('Gender')}
-                value={form.gender}
-                onChange={(e) => onChange({ ...form, gender: e.target.value })}
+                value={form.gender.toUpperCase()}
+                onChange={(e) => onChange({ ...form, gender: toUppercaseInput(e.target.value) })}
               >
                 <option value="">{tr('Optional')}</option>
-                <option value="Male">{tr('Male')}</option>
-                <option value="Female">{tr('Female')}</option>
-                <option value="Other">{tr('Other')}</option>
+                <option value="MALE">{tr('Male')}</option>
+                <option value="FEMALE">{tr('Female')}</option>
+                <option value="OTHER">{tr('Other')}</option>
               </SelectField>
             </div>
           </div>
@@ -355,26 +360,26 @@ export function InlineCustomerDetailsSection({
               label={tr('Residential Address')}
               required
               value={form.address}
-              onChange={(e) => onChange({ ...form, address: e.target.value })}
+              onChange={(e) => onChange({ ...form, address: toUppercaseInput(e.target.value) })}
               placeholder={tr('Door No, Street, Locality')}
             />
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <InputField
                 label={tr('City')}
                 value={form.city}
-                onChange={(e) => onChange({ ...form, city: e.target.value })}
+                onChange={(e) => onChange({ ...form, city: toUppercaseInput(e.target.value) })}
                 placeholder={tr('Optional')}
               />
               <InputField
                 label={tr('District')}
                 value={form.district}
-                onChange={(e) => onChange({ ...form, district: e.target.value })}
+                onChange={(e) => onChange({ ...form, district: toUppercaseInput(e.target.value) })}
                 placeholder={tr('Optional')}
               />
               <InputField
                 label={tr('State')}
                 value={form.state}
-                onChange={(e) => onChange({ ...form, state: e.target.value })}
+                onChange={(e) => onChange({ ...form, state: toUppercaseInput(e.target.value) })}
                 placeholder={tr('Optional')}
               />
               <InputField

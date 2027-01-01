@@ -208,7 +208,7 @@ describe('Fixed Chit overview vs dedicated Series Group List views', () => {
         expect(html).toContain('No groups created in this series yet.');
       } else {
         expect(html).toContain('View Members');
-        expect(html).toContain('15-0');
+        expect(html).toContain('15/0');
       }
 
       for (const group of sampleFixedGroups) {
@@ -255,10 +255,11 @@ describe('Bid Chit overview vs dedicated Scheme Group List views', () => {
       const matching = sampleBidGroups.filter((g) => g.scheme_id === scheme.id);
       if (matching.some((g) => g.status === 'ACTIVE')) {
         const activeGroup = matching.find((g) => g.status === 'ACTIVE')!;
-        if (activeGroup.enrolled_members >= scheme.duration_months) {
+        const groupCap = activeGroup.member_count || scheme.duration_months;
+        if (activeGroup.enrolled_members >= groupCap) {
           expect(html).toContain('Group Full');
         } else {
-          expect(html).toContain(`Available Slots: ${scheme.duration_months - activeGroup.enrolled_members}`);
+          expect(html).toContain(`Available Slots: ${groupCap - activeGroup.enrolled_members}`);
         }
       } else {
         expect(html).toContain('Closed');

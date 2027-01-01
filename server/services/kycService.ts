@@ -514,7 +514,7 @@ export async function saveUploadedCustomerDocumentInTx(
 
     let updatedAddress: string | null = null;
     if (params.documentType === 'GAS_CYLINDER_BILL' && params.extractedAddress?.trim()) {
-      const cleanAddr = params.extractedAddress.trim().slice(0, 400);
+      const cleanAddr = params.extractedAddress.trim().toUpperCase().slice(0, 400);
       const cleanPin =
         params.extractedPinCode && /^\d{6}$/.test(params.extractedPinCode.trim())
           ? params.extractedPinCode.trim()

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { api } from '@/lib/api';
+import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { formatINR } from '@shared/money';
 import { getInstallmentReceipt } from '@/lib/installmentReceipt';
 
@@ -164,12 +165,7 @@ export function AppShell({
   }, [searchTerm]);
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeRoute) || NAV_ITEMS[0];
-  const todayFormatted = new Date().toLocaleDateString('en-IN', {
-    weekday: 'short',
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  const todayFormatted = formatDateDDMMYYYY(businessNow().date);
 
   const SidebarContent = ({ isMobile = false }: { isMobile?: boolean }) => (
     <div className="flex flex-col h-full bg-[#14243A] text-white select-none">

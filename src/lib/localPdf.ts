@@ -129,7 +129,7 @@ export function localCustomerPdf(data: CustomerExportPayload) {
     `${c.customer_code}_customer_details`,
     `${data.company?.company_name || 'Alaiamman Chit Fund'} · ${c.full_name} (${c.customer_code})`,
     [
-      `${t('Mobile')}: ${c.mobile} | ${t('Status')}: ${c.status} | ${t('Registered')}: ${c.registration_date}`,
+      `${t('Mobile')}: ${c.mobile} | ${t('Status')}: ${c.status} | ${t('Registered')}: ${formatDateDDMMYYYY(c.registration_date)}`,
       `${t('Address')}: ${[c.address, c.city, c.district, c.state, c.pin_code].filter(Boolean).join(', ')}`,
       `${t('Aadhaar')}: ${data.kyc.aadhaar.status} (${data.kyc.aadhaar.maskedNumber || 'Not Provided'}) | ${t('PAN')}: ${data.kyc.pan.status} (${data.kyc.pan.maskedNumber || 'Not Provided'})`,
       `${t('Total Paid')}: ${formatINR(data.financialSummary.totalPaidPaise)} | ${t('Pending')}: ${formatINR(data.financialSummary.totalPendingPaise)} | ${t('Paid Installments')}: ${data.financialSummary.paidInstallmentsCount} | ${t('Pending Installments')}: ${data.financialSummary.pendingInstallmentsCount}`,

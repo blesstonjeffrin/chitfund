@@ -210,9 +210,9 @@ describe('KYC Pure Engine & Masking Unit Rules', () => {
     expect(altVerified.completionPercentage).toBe(100);
   });
 
-  it('formats dates as DD-MM-YYYY, schedules due dates on 15th, and extracts gas bill addresses', () => {
-    expect(formatDateDDMMYYYY('2026-12-01')).toBe('01-12-2026');
-    expect(formatDateDDMMYYYY('2026-12-15T10:30:00Z')).toBe('15-12-2026');
+  it('formats dates as DD/MM/YYYY, schedules due dates on 15th, and extracts gas bill addresses', () => {
+    expect(formatDateDDMMYYYY('2026-12-01')).toBe('01/12/2026');
+    expect(formatDateDDMMYYYY('2026-12-15T10:30:00Z')).toBe('15/12/2026');
     expect(computeMonthlyDueDate15th('2026-12-01', 1)).toBe('2026-12-15');
     expect(computeMonthlyDueDate15th('2026-12-01', 2)).toBe('2027-01-15');
 
@@ -353,7 +353,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     expect(gRes.status).toBe(201);
     gasBillDocId = gRes.body.documentId;
     expect(gRes.body.evaluation.overallStatus).toBe('PENDING_VERIFICATION');
-    expect(gRes.body.updatedAddress).toContain('42 Anna Salai');
+    expect(gRes.body.updatedAddress).toContain('42 ANNA SALAI');
 
     // Upload optional PAN Card WITHOUT manual idNumber -> server extracts PAN from PDF and auto-fills masked ID
     const panPdf = Buffer.from(
@@ -375,7 +375,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     const kycInfo = await jsonReq(`/api/kyc/customers/${customerId}`, { cookie: superCookie });
     expect(kycInfo.status).toBe(200);
     expect(kycInfo.body.documents).toHaveLength(4);
-    expect(kycInfo.body.customer.address).toContain('42 Anna Salai');
+    expect(kycInfo.body.customer.address).toContain('42 ANNA SALAI');
     expect(kycInfo.body.customer.pinCode).toBe('600045');
     for (const d of kycInfo.body.documents) {
       expect(d.storage_path).toBeUndefined();
@@ -591,7 +591,7 @@ describe('KYC Upload, Validation, Versioning, Approval/Rejection & Storage Secur
     });
     expect(validReg.status, JSON.stringify(validReg.body)).toBe(201);
     expect(validReg.body.customer.status).toBe('ACTIVE');
-    expect(validReg.body.customer.address).toContain('77 Gandhi Road');
+    expect(validReg.body.customer.address).toContain('77 GANDHI ROAD');
     expect(validReg.body.customer.pin_code).toBe('636001');
   });
 });

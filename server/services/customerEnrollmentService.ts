@@ -13,6 +13,7 @@ import {
   parseIndirectCustomers,
   type IndirectCustomerEntry,
 } from '../../shared/indirectCustomers';
+import { normalizeUppercaseText } from '../../shared/textNormalization';
 import { recordAuditLog } from '../security/auth';
 import type { AuthUser } from '../../shared/types';
 
@@ -248,7 +249,7 @@ export async function resolveIndirectSlotHolderInTx(params: {
     throw new EnrollmentValidationError('Direct customer not found.', 404);
   }
 
-  const directName = row.full_name || params.directCustomerName;
+  const directName = normalizeUppercaseText(row.full_name || params.directCustomerName);
   const entries = parseIndirectCustomers(row.indirect_customers_json);
 
   if (cleanId) {
@@ -262,11 +263,12 @@ export async function resolveIndirectSlotHolderInTx(params: {
     const slotHolderName = formatDirectIndirectName(directName, found.indirectName);
     return {
       slotHolderName,
-      indirectEntry: { ...found, fullName: slotHolderName },
+      indirectEntry: { ...found, indirectName: normalizeUppercaseText(found.indirectName), fullName: slotHolderName },
     };
   }
 
-  if (cleanIndirect.length < 2) {
+  const normalizedIndirect = normalizeUppercaseText(cleanIndirect);
+  if (normalizedIndirect.length < 2) {
     throw new EnrollmentValidationError(
       'Indirect customer name must be at least 2 characters.',
       400,
@@ -274,20 +276,20 @@ export async function resolveIndirectSlotHolderInTx(params: {
   }
 
   const existing = entries.find(
-    (e) => e.indirectName.toLowerCase() === cleanIndirect.toLowerCase(),
+    (e) => e.indirectName.toLowerCase() === normalizedIndirect.toLowerCase(),
   );
   if (existing) {
     const slotHolderName = formatDirectIndirectName(directName, existing.indirectName);
     return {
       slotHolderName,
-      indirectEntry: { ...existing, fullName: slotHolderName },
+      indirectEntry: { ...existing, indirectName: normalizeUppercaseText(existing.indirectName), fullName: slotHolderName },
     };
   }
 
   const newEntry: IndirectCustomerEntry = {
     id: randomUUID(),
-    indirectName: cleanIndirect,
-    fullName: formatDirectIndirectName(directName, cleanIndirect),
+    indirectName: normalizedIndirect,
+    fullName: formatDirectIndirectName(directName, normalizedIndirect),
     createdAt: new Date().toISOString(),
   };
 

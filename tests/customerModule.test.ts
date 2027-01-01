@@ -355,7 +355,7 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
     });
     expect(updated.status).toBe(200);
     expect(updated.body.customer.customer_code).toBe(origCode);
-    expect(updated.body.customer.full_name).toBe('Karthik Rao Updated');
+    expect(updated.body.customer.full_name).toBe('KARTHIK RAO UPDATED');
     expect(updated.body.customer.alternate_mobile).toBe('9800022202');
     expect(updated.body.customer.pin_code).toBe('560004');
 
@@ -462,7 +462,7 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
       body: JSON.stringify({ indirectName: 'Nithya' }),
     });
     expect(addRes.status).toBe(201);
-    expect(addRes.body.indirectCustomer.fullName).toBe('Ananya Sharma/Nithya');
+    expect(addRes.body.indirectCustomer.fullName).toBe('ANANYA SHARMA/NITHYA');
     const nithyaId = addRes.body.indirectCustomer.id as string;
 
     // 2. Duplicate indirect customer check
@@ -499,7 +499,7 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
       }),
     });
     expect(fxEnroll.status).toBe(201);
-    expect(fxEnroll.body.membership.slot_holder_name).toBe('Ananya Sharma/Nithya');
+    expect(fxEnroll.body.membership.slot_holder_name).toBe('ANANYA SHARMA/NITHYA');
 
     // Linked indirect customer cannot be deleted while chit slot is active
     const linkedDel = await req(`/api/customers/${custFixedOnlyId}/indirect/${nithyaId}`, {
@@ -529,7 +529,7 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
       }),
     });
     expect(bidIndirect.status).toBe(201);
-    expect(bidIndirect.body.member.slot_holder_name).toBe('Ananya Sharma/Lakshmi');
+    expect(bidIndirect.body.member.slot_holder_name).toBe('ANANYA SHARMA/LAKSHMI');
 
     // Search by indirect name finds direct customer
     const searchRes = await req('/api/customers?search=Lakshmi', { cookie: superCookie });
@@ -552,11 +552,11 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
 
     const profileAfterRename = await req(`/api/customers/${custFixedOnlyId}`, { cookie: superCookie });
     expect(profileAfterRename.body.indirectCustomers.map((i: { fullName: string }) => i.fullName)).toEqual([
-      'Ananya S/Nithya',
-      'Ananya S/Lakshmi',
+      'ANANYA S/NITHYA',
+      'ANANYA S/LAKSHMI',
     ]);
-    expect(profileAfterRename.body.fixedMemberships.some((m: { slot_holder_name?: string }) => m.slot_holder_name === 'Ananya S/Nithya')).toBe(true);
-    expect(profileAfterRename.body.bidMemberships.some((m: { slot_holder_name?: string }) => m.slot_holder_name === 'Ananya S/Lakshmi')).toBe(true);
+    expect(profileAfterRename.body.fixedMemberships.some((m: { slot_holder_name?: string }) => m.slot_holder_name === 'ANANYA S/NITHYA')).toBe(true);
+    expect(profileAfterRename.body.bidMemberships.some((m: { slot_holder_name?: string }) => m.slot_holder_name === 'ANANYA S/LAKSHMI')).toBe(true);
 
     // Monthly bill endpoint includes slot_holder_name for indirect slots
     const firstDue = profileAfterRename.body.outstandingDues.find((d: { chit_category: string }) => d.chit_category === 'FIXED');
@@ -564,7 +564,7 @@ describe('Customer Profile Details, Editing, and Independent Aadhaar/PAN KYC', (
     expect(billRes.status).toBe(200);
     expect(
       billRes.body.receipt.customer_month_slots.some(
-        (s: { slot_holder_name?: string }) => s.slot_holder_name === 'Ananya S/Nithya',
+        (s: { slot_holder_name?: string }) => s.slot_holder_name === 'ANANYA S/NITHYA',
       ),
     ).toBe(true);
 
@@ -592,7 +592,7 @@ describe('Authorized Customer Export & Multi-Page PDF Generation', () => {
     const exp = await req(`/api/customers/${custFixedOnlyId}/export`, { cookie: superCookie });
     expect(exp.status).toBe(200);
     expect(exp.body.customer.id).toBe(custFixedOnlyId);
-    expect(exp.body.customer.full_name).toBe('Ananya Sharma');
+    expect(exp.body.customer.full_name).toBe('ANANYA SHARMA');
     expect(exp.body.kyc.aadhaar.maskedNumber).toBe('XXXX-XXXX-9012');
     expect(exp.body.kyc.pan.maskedNumber).toBe('ABXXX1234F');
     // Ensure raw Aadhaar/PAN never leaks in export payload

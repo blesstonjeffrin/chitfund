@@ -101,7 +101,7 @@ describe('Change 2 & 3: Professional Alaiamman Chit Fund Payment Reminder Greeti
     expect(out.text.startsWith('Greetings from Alaiamman Chit Fund!')).toBe(true);
     expect(out.text).toContain('Hello D. Revathi/Sara,');
     expect(out.text).toContain('Your remaining payment for B1, Month 5, is ₹9,500.');
-    expect(out.text).toContain('Due date: 15-12-2026.');
+    expect(out.text).toContain('Due date: 15/12/2026.');
     expect(out.text).toContain('If you have already made the payment, please ignore this reminder.');
     expect(out.text).toContain('Thank you!');
     expect(out.text.trimEnd().endsWith('Alaiamman Chit Fund')).toBe(true);
@@ -121,7 +121,7 @@ describe('Change 2 & 3: Professional Alaiamman Chit Fund Payment Reminder Greeti
     );
     expect(taOut.text.startsWith('அலையம்மன் சிட் பண்ட் நல்வாழ்த்துக்கள்!')).toBe(true);
     expect(taOut.text).toContain('₹9,500');
-    expect(taOut.text).toContain('15-12-2026');
+    expect(taOut.text).toContain('15/12/2026');
 
     // Already paid customers receive no reminder link
     const paidOut = reminder(

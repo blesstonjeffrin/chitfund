@@ -39,6 +39,8 @@ import { useAuth } from '@/context/AuthContext';
 interface DashboardSummary {
   metrics: {
     totalCustomers: number;
+    activeMembersCount?: number;
+    totalMembersCount?: number;
     activeChitGroups: number;
     activeFixedGroups: number;
     activeBidGroups: number;
@@ -57,8 +59,8 @@ interface DashboardSummary {
     monthlyPayouts: Array<{ month: string; total_paise: number }>;
     paymentStatusDistribution: Array<{ status: string; count: number; total_paise: number }>;
     chitComparison: {
-      fixed: { members: number; collectedPaise: number; groups: number };
-      bid: { members: number; collectedPaise: number; groups: number };
+      fixed: { members: number; totalMembers?: number; collectedPaise: number; groups: number };
+      bid: { members: number; totalMembers?: number; collectedPaise: number; groups: number };
     };
   };
   lists: {
@@ -205,6 +207,10 @@ export function DashboardPage({
     {
       label: tr("Total Customers"),
       value: String(metrics.totalCustomers),
+      sub:
+        metrics.activeMembersCount !== undefined
+          ? `${metrics.activeMembersCount} ${tr("Active Members")} · ${metrics.totalMembersCount ?? metrics.activeMembersCount} ${tr("Total Memberships")}`
+          : undefined,
       icon: Users,
       accent: 'text-[#244A73] bg-[#244A73]/10',
       route: 'customers',
@@ -429,6 +435,8 @@ export function DashboardPage({
               </div>
               <div className="text-[11px] text-[#758195] mt-1">
                 {charts.chitComparison.fixed.groups} {tr("active groups ·")} {charts.chitComparison.fixed.members} {tr("active members")}
+                {charts.chitComparison.fixed.totalMembers !== undefined &&
+                  ` · ${charts.chitComparison.fixed.totalMembers} ${tr("total")}`}
               </div>
             </div>
 
@@ -442,6 +450,8 @@ export function DashboardPage({
               </div>
               <div className="text-[11px] text-[#758195] mt-1">
                 {charts.chitComparison.bid.groups} {tr("active groups ·")} {charts.chitComparison.bid.members} {tr("active members")}
+                {charts.chitComparison.bid.totalMembers !== undefined &&
+                  ` · ${charts.chitComparison.bid.totalMembers} ${tr("total")}`}
               </div>
             </div>
           </div>

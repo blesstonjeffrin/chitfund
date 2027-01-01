@@ -122,7 +122,7 @@ describe('Payment Receipt PDF + WhatsApp Sharing Helpers & UI', () => {
     const fixedPdf = createReceiptDocument(fixedPayload).output();
     expect(fixedPdf).toContain('PAYMENT RECEIPT');
     expect(fixedPdf).toContain('RCP-FX-001');
-    expect(fixedPdf).toContain('22-12-2026');
+    expect(fixedPdf).toContain('22/12/2026');
     expect(fixedPdf).toContain('Fixed Chit');
     expect(fixedPdf).toContain('INR 5,000');
     expect(fixedPdf).toContain('UPI-998877');

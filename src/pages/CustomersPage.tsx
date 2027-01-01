@@ -4,6 +4,11 @@ import { WhatsAppShareButton } from '@/components/ReceiptWhatsAppActions';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import { formatDirectIndirectName, type IndirectCustomerEntry } from '@shared/indirectCustomers';
 import { formatSharedGroupName } from '@shared/sharedMembership';
+import {
+  normalizeOptionalUppercaseText,
+  normalizeUppercaseText,
+  toUppercaseInput,
+} from '@shared/textNormalization';
 import { extractAddressFromGasBillFile, extractIdNumberFromKycFile } from '@/lib/gasBillExtractor';
 import { compressDocumentToMaxBytes } from '@/lib/documentCompressor';
 import { KYC_MAX_FILE_SIZE_BYTES } from '@shared/kycEngine';
@@ -278,21 +283,21 @@ export function buildCustomerFormValues(c: {
   notes?: string | null;
 }) {
   return {
-    fullName: c.full_name || '',
-    fatherHusbandName: c.father_husband_name || '',
-    gender: c.gender || '',
+    fullName: (c.full_name || '').toUpperCase(),
+    fatherHusbandName: (c.father_husband_name || '').toUpperCase(),
+    gender: (c.gender || '').toUpperCase(),
     mobile: c.mobile || '',
     alternateMobile: c.alternate_mobile || '',
     email: c.email || '',
-    address: c.address || '',
-    city: c.city || '',
-    district: c.district || '',
-    state: c.state || '',
+    address: (c.address || '').toUpperCase(),
+    city: (c.city || '').toUpperCase(),
+    district: (c.district || '').toUpperCase(),
+    state: (c.state || '').toUpperCase(),
     pinCode: c.pin_code || '',
     dateOfBirth: c.date_of_birth || '',
     registrationDate: c.registration_date || businessNow().date,
     status: c.status || ('ACTIVE' as CustomerStatus),
-    notes: c.notes || '',
+    notes: (c.notes || '').toUpperCase(),
   };
 }
 
@@ -662,7 +667,7 @@ export function CustomersPage({
       if (res?.parsed?.address) {
         setForm((prev) => ({
           ...prev,
-          address: res.parsed!.address,
+          address: toUppercaseInput(res.parsed!.address),
           pinCode: res.parsed!.pinCode || prev.pinCode,
         }));
         setBillFillNotice(tr('Address auto-filled from Gas Cylinder Bill. Review or edit below if needed.'));
@@ -719,21 +724,21 @@ export function CustomersPage({
     try {
       if (editingCustomer) {
         const payload = {
-          fullName: form.fullName.trim(),
-          fatherHusbandName: form.fatherHusbandName.trim() || null,
-          gender: form.gender.trim() || null,
+          fullName: normalizeUppercaseText(form.fullName),
+          fatherHusbandName: normalizeOptionalUppercaseText(form.fatherHusbandName),
+          gender: normalizeOptionalUppercaseText(form.gender),
           mobile: form.mobile.trim(),
           alternateMobile: form.alternateMobile.trim() || null,
           email: form.email.trim() || null,
-          address: form.address.trim(),
-          city: form.city.trim() || null,
-          district: form.district.trim() || null,
-          state: form.state.trim() || null,
+          address: normalizeUppercaseText(form.address),
+          city: normalizeOptionalUppercaseText(form.city),
+          district: normalizeOptionalUppercaseText(form.district),
+          state: normalizeOptionalUppercaseText(form.state),
           pinCode: form.pinCode.trim() || null,
           dateOfBirth: form.dateOfBirth || null,
           registrationDate: form.registrationDate,
           status: form.status,
-          notes: form.notes.trim() || null,
+          notes: normalizeOptionalUppercaseText(form.notes),
         };
         const updatedRes = await api.put<{ customer?: CustomerRow }>(
           `/api/customers/${editingCustomer.id}`,
@@ -758,20 +763,20 @@ export function CustomersPage({
         }
       } else {
         const fd = new FormData();
-        fd.append('fullName', form.fullName.trim());
-        fd.append('fatherHusbandName', form.fatherHusbandName.trim());
-        fd.append('gender', form.gender.trim());
+        fd.append('fullName', normalizeUppercaseText(form.fullName));
+        fd.append('fatherHusbandName', normalizeUppercaseText(form.fatherHusbandName));
+        fd.append('gender', normalizeUppercaseText(form.gender));
         fd.append('mobile', form.mobile.trim());
         fd.append('alternateMobile', form.alternateMobile.trim());
         fd.append('email', form.email.trim());
-        fd.append('address', form.address.trim());
-        fd.append('city', form.city.trim());
-        fd.append('district', form.district.trim());
-        fd.append('state', form.state.trim());
+        fd.append('address', normalizeUppercaseText(form.address));
+        fd.append('city', normalizeUppercaseText(form.city));
+        fd.append('district', normalizeUppercaseText(form.district));
+        fd.append('state', normalizeUppercaseText(form.state));
         fd.append('pinCode', form.pinCode.trim());
         fd.append('dateOfBirth', form.dateOfBirth);
         fd.append('registrationDate', form.registrationDate);
-        fd.append('notes', form.notes.trim());
+        fd.append('notes', normalizeUppercaseText(form.notes));
         if (aadhaarNumberInput.trim()) fd.append('aadhaarNumber', aadhaarNumberInput.trim());
         if (panNumberInput.trim()) fd.append('panNumber', panNumberInput.trim().toUpperCase());
         if (aadhaarUploadFile) fd.append('aadhaarFile', aadhaarUploadFile);
@@ -1454,7 +1459,7 @@ export function CustomersPage({
                           <input
                             type="text"
                             value={newIndirectName}
-                            onChange={(e) => { setNewIndirectName(e.target.value); setIndirectError(null); }}
+                            onChange={(e) => { setNewIndirectName(toUppercaseInput(e.target.value)); setIndirectError(null); }}
                             placeholder={tr('Enter indirect customer name (e.g., Nithya)')}
                             className="w-full px-3 py-2 text-xs bg-white border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3676B8]/25 focus:border-[#3676B8]"
                           />
@@ -2495,13 +2500,13 @@ export function CustomersPage({
                 label={tr('Full Name')}
                 required
                 value={form.fullName}
-                onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                onChange={(e) => setForm({ ...form, fullName: toUppercaseInput(e.target.value) })}
                 placeholder={tr('e.g. Rajesh Kumar')}
               />
               <InputField
                 label={tr("Father's / Husband's Name")}
                 value={form.fatherHusbandName}
-                onChange={(e) => setForm({ ...form, fatherHusbandName: e.target.value })}
+                onChange={(e) => setForm({ ...form, fatherHusbandName: toUppercaseInput(e.target.value) })}
                 placeholder={tr('Optional')}
               />
               <InputField
@@ -2532,13 +2537,13 @@ export function CustomersPage({
               />
               <SelectField
                 label={tr('Gender')}
-                value={form.gender}
-                onChange={(e) => setForm({ ...form, gender: e.target.value })}
+                value={form.gender.toUpperCase()}
+                onChange={(e) => setForm({ ...form, gender: toUppercaseInput(e.target.value) })}
               >
                 <option value="">{tr('Not Provided')}</option>
-                <option value="Male">{tr('Male')}</option>
-                <option value="Female">{tr('Female')}</option>
-                <option value="Other">{tr('Other')}</option>
+                <option value="MALE">{tr('Male')}</option>
+                <option value="FEMALE">{tr('Female')}</option>
+                <option value="OTHER">{tr('Other')}</option>
               </SelectField>
               <InputField
                 label={tr('Registration Date')}
@@ -2716,7 +2721,7 @@ export function CustomersPage({
               label={tr('Residential Address')}
               required
               value={form.address}
-              onChange={(e) => setForm({ ...form, address: e.target.value })}
+              onChange={(e) => setForm({ ...form, address: toUppercaseInput(e.target.value) })}
               placeholder={tr('Door No, Street, Locality')}
             />
 
@@ -2724,19 +2729,19 @@ export function CustomersPage({
               <InputField
                 label={tr('City')}
                 value={form.city}
-                onChange={(e) => setForm({ ...form, city: e.target.value })}
+                onChange={(e) => setForm({ ...form, city: toUppercaseInput(e.target.value) })}
                 placeholder={tr('City / Town')}
               />
               <InputField
                 label={tr('District')}
                 value={form.district}
-                onChange={(e) => setForm({ ...form, district: e.target.value })}
+                onChange={(e) => setForm({ ...form, district: toUppercaseInput(e.target.value) })}
                 placeholder={tr('District')}
               />
               <InputField
                 label={tr('State')}
                 value={form.state}
-                onChange={(e) => setForm({ ...form, state: e.target.value })}
+                onChange={(e) => setForm({ ...form, state: toUppercaseInput(e.target.value) })}
                 placeholder={tr('State')}
               />
               <InputField
@@ -2753,7 +2758,7 @@ export function CustomersPage({
               <textarea
                 rows={2}
                 value={form.notes}
-                onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                onChange={(e) => setForm({ ...form, notes: toUppercaseInput(e.target.value) })}
                 className="w-full px-3 py-2 text-sm bg-white border border-[#CBD5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#3676B8]/25 focus:border-[#3676B8]"
                 placeholder={tr('Optional reference notes')}
               />
