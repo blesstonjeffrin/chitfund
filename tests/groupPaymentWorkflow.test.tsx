@@ -242,6 +242,38 @@ it('opens the current collection month across year boundaries and stays within t
   expect(defaultCollectionMonth('2026-11-01', '2029-01-01')).toBe(20);
 });
 
+it('displays only primary customer name in group header and individual indirect/direct names on expanded rows cleanly', async () => {
+  const { resolveFixedMembershipDisplay } = await import('../shared/indirectCustomers');
+  const { groupedCollections } = await import('../src/components/FixedCollections');
+
+  const rows = [
+    { id: 101, customer_id: 10, customer_name: 'PRIMARY HOLDER/INDIRECT ONE', direct_customer_name: 'PRIMARY HOLDER', slot_holder_name: 'PRIMARY HOLDER/INDIRECT ONE', membership_code: 'FXM-A-0165' },
+    { id: 102, customer_id: 10, customer_name: 'PRIMARY HOLDER/INDIRECT ONE', direct_customer_name: 'PRIMARY HOLDER', slot_holder_name: 'PRIMARY HOLDER/INDIRECT ONE', membership_code: 'FXM-A-0164' },
+    { id: 103, customer_id: 10, customer_name: 'PRIMARY HOLDER/INDIRECT TWO', direct_customer_name: 'PRIMARY HOLDER', slot_holder_name: 'PRIMARY HOLDER/INDIRECT TWO', membership_code: 'FXM-A-0163' },
+    { id: 104, customer_id: 10, customer_name: 'PRIMARY HOLDER', direct_customer_name: 'PRIMARY HOLDER', slot_holder_name: null, membership_code: 'FXM-A-0162' },
+    { id: 105, customer_id: 10, customer_name: 'PRIMARY HOLDER/INDIRECT TWO', direct_customer_name: 'PRIMARY HOLDER', slot_holder_name: 'PRIMARY HOLDER/INDIRECT TWO', membership_code: 'FXM-A-0161', is_shared: true, secondary_customer_name: 'CO HOLDER/SUB', secondary_direct_customer_name: 'CO HOLDER', secondary_slot_holder_name: 'CO HOLDER/SUB' },
+  ];
+  const dues = rows.map((r) => ({ fixed_customer_id: r.id, month_number: 1, balance_paise: 446_500, amount_paid_paise: 0 }));
+
+  const grouped = groupedCollections(rows, dues, 1);
+  expect(grouped).toHaveLength(1);
+  expect(grouped[0].entries).toHaveLength(5);
+
+  // Main customer header NEVER combines primary + indirect names
+  const headerDisplay = resolveFixedMembershipDisplay(grouped[0].entries[0].member);
+  expect(headerDisplay.primaryCustomerName).toBe('PRIMARY HOLDER');
+
+  // Expanded child rows show individual indirect / direct / shared names
+  const childNames = grouped[0].entries.map((e) => resolveFixedMembershipDisplay(e.member).memberDisplayName);
+  expect(childNames).toEqual([
+    'INDIRECT ONE',
+    'INDIRECT ONE',
+    'INDIRECT TWO',
+    'PRIMARY HOLDER',
+    'INDIRECT TWO & SUB',
+  ]);
+});
+
 describe('End-to-End Fixed Chit & Bid Chit Group -> Member -> Payment -> Receipt -> Customer Profile integration', () => {
   it('supports Fixed & Bid Chit workflows end to end with duplicate prevention and central Customer sync', async () => {
     // 1. Create Fixed Chit Group (Series A)

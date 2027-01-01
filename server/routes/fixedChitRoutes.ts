@@ -5,7 +5,7 @@ import {
   sortFixedGroupsNaturally,
   unusedGroupName,
 } from '../../shared/fixedGroups';
-import { businessNow } from '../../shared/businessDate';
+import { businessNow, parseDateToIso } from '../../shared/businessDate';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -170,7 +170,12 @@ fixedChitRouter.post(
       seriesCode: z.enum(['A', 'B', 'C', 'D', 'E']),
       planCode: z.enum(['STANDARD_20', 'E20', 'E25']).optional(),
       groupNumber: z.number().int().positive().optional(),
-      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      startDate: z
+        .string()
+        .transform((v) => parseDateToIso(v) ?? v)
+        .refine((v) => /^\d{4}-\d{2}-\d{2}$/.test(v), {
+          message: 'Enter a valid group start date in DD/MM/YYYY or YYYY-MM-DD format.',
+        }),
       enforceUniqueWithdrawalMonth: z.boolean().default(false),
       durationMonths: z.number().int().min(20).optional(),
       memberCapacity: z.number().int().min(20).optional(),
@@ -999,6 +1004,7 @@ fixedChitRouter.get('/memberships', requireAuth, requirePermission('fixed_chit.v
   >(
     `SELECT fc.*, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
             COALESCE(fc.secondary_slot_holder_name, c2.full_name) as secondary_customer_name,
+            c2.full_name as secondary_direct_customer_name,
             c2.customer_code as secondary_customer_code, c2.mobile as secondary_customer_mobile,
             fg.group_name, fg.group_code, fg.plan_code, fg.duration_months, fg.member_capacity, fs.chit_value_paise,
             COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,
@@ -1291,6 +1297,7 @@ fixedChitRouter.get('/memberships/:id', requireAuth, requirePermission('fixed_ch
   const membership = await pgQueryOne(
     `SELECT fc.*, COALESCE(fc.slot_holder_name, c.full_name) as customer_name, c.full_name as direct_customer_name, c.customer_code, c.mobile as customer_mobile,
             COALESCE(fc.secondary_slot_holder_name, c2.full_name) as secondary_customer_name,
+            c2.full_name as secondary_direct_customer_name,
             c2.customer_code as secondary_customer_code, c2.mobile as secondary_customer_mobile,
             fg.group_name, fg.group_code, fg.plan_code, fg.duration_months, fg.member_capacity, fs.chit_value_paise, fs.company_cut_paise,
             COALESCE((SELECT SUM(fd.amount_paid_paise) FROM fixed_dues fd WHERE fd.fixed_customer_id = fc.id), 0) as total_paid_paise,

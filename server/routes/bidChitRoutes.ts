@@ -1,5 +1,5 @@
 import { bidMemberPaymentStatus } from '../../shared/bidMemberPayment';
-import { businessNow } from '../../shared/businessDate';
+import { businessNow, parseDateToIso } from '../../shared/businessDate';
 import { Router } from 'express';
 import type { PoolClient } from 'pg';
 import { z } from 'zod';
@@ -158,7 +158,12 @@ bidChitRouter.post(
       winnerReceivesDividend: z.boolean().default(true),
       allowDuplicateWinners: z.boolean().default(false),
       maxBidBps: z.number().int().min(300).max(9000).default(4500),
-      startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      startDate: z
+        .string()
+        .transform((v) => parseDateToIso(v) ?? v)
+        .refine((v) => /^\d{4}-\d{2}-\d{2}$/.test(v), {
+          message: 'Enter a valid group start date in DD/MM/YYYY or YYYY-MM-DD format.',
+        }),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {

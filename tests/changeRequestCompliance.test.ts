@@ -621,4 +621,70 @@ describe('Complete Change Request — PostgreSQL End-to-End Integration', () => 
     expect(dash.body.charts.chitComparison.fixed.members).toBe(32);
     expect(dash.body.charts.chitComparison.bid.members).toBe(totalBidMemberships);
   });
+
+  it('returns distinct direct_customer_name and individual indirect slot_holder_name in Fixed Chit memberships and persists DD/MM/YYYY start dates cleanly', async () => {
+    const cust = (
+      await req<{ customer: { id: number; full_name: string } }>('/api/customers', {
+        method: 'POST',
+        body: JSON.stringify({
+          fullName: 'Alpha Primary',
+          mobile: '9444499001',
+          address: '21 South Street',
+          registrationDate: '2026-12-01',
+        }),
+      })
+    ).body.customer;
+    expect(cust.full_name).toBe('ALPHA PRIMARY');
+
+    // Create Fixed and Bid groups with DD/MM/YYYY inputs and confirm stored ISO dates
+    const fxCreate = await req<{ group: { id: number; start_date: string } }>('/api/fixed-chit/groups', {
+      method: 'POST',
+      body: JSON.stringify({ seriesCode: 'A', startDate: '15/02/2027', memberCapacity: 20 }),
+    });
+    expect(fxCreate.status).toBe(201);
+    expect(fxCreate.body.group.start_date).toBe('2027-02-15');
+
+    const schemesRes = await req<{ schemes: Array<{ id: number; scheme_code: string }> }>('/api/bid-chit/schemes');
+    const bid1L = schemesRes.body.schemes.find((s) => s.scheme_code === 'BID_1L')!;
+    const bidCreate = await req<{ group: { id: number; start_date: string } }>('/api/bid-chit/groups', {
+      method: 'POST',
+      body: JSON.stringify({ schemeId: bid1L.id, memberCount: 10, startDate: '25/12/2027' }),
+    });
+    expect(bidCreate.status).toBe(201);
+    expect(bidCreate.body.group.start_date).toBe('2027-12-25');
+
+    // Enroll 2 slots for Indirect Beta + 2 slots for Indirect Gamma + 1 Direct slot
+    for (const indirectName of ['Beta Indirect', 'Beta Indirect', 'Gamma Indirect', 'Gamma Indirect', null]) {
+      const enr = await req('/api/fixed-chit/memberships', {
+        method: 'POST',
+        body: JSON.stringify({
+          customerId: cust.id,
+          groupId: fxCreate.body.group.id,
+          ...(indirectName ? { indirectName } : {}),
+          withdrawalMonth: 5,
+          registrationDate: '2027-02-15',
+        }),
+      });
+      expect(enr.status).toBe(201);
+    }
+
+    const memList = await req<{
+      memberships: Array<{
+        id: number;
+        membership_code: string;
+        direct_customer_name: string;
+        slot_holder_name: string | null;
+      }>;
+    }>(`/api/fixed-chit/memberships?groupId=${fxCreate.body.group.id}`);
+    expect(memList.status).toBe(200);
+    expect(memList.body.memberships).toHaveLength(5);
+    for (const m of memList.body.memberships) {
+      expect(m.direct_customer_name).toBe('ALPHA PRIMARY');
+    }
+    const { resolveFixedMembershipDisplay } = await import('../shared/indirectCustomers');
+    const labels = memList.body.memberships.map((m) => resolveFixedMembershipDisplay(m).memberDisplayName);
+    expect(labels.filter((l) => l === 'BETA INDIRECT')).toHaveLength(2);
+    expect(labels.filter((l) => l === 'GAMMA INDIRECT')).toHaveLength(2);
+    expect(labels.filter((l) => l === 'ALPHA PRIMARY')).toHaveLength(1);
+  });
 });

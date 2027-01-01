@@ -1,10 +1,15 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import {
   businessNow,
   formatDateDDMMYYYY,
   formatDateTimeDDMMYYYY,
+  normalizeTypedDDMMYYYY,
+  parseDateToIso,
   shiftYearMonth,
 } from '../shared/businessDate';
+import { DateDDMMYYYYInput } from '../src/components/ui/DateDDMMYYYYInput';
 
 describe('IST (UTC+05:30) Business Date Consistency (AUD-06)', () => {
   it('returns the correct IST business date before 05:30 IST (previous UTC calendar day)', () => {
@@ -61,5 +66,30 @@ describe('IST (UTC+05:30) Business Date Consistency (AUD-06)', () => {
     expect(formatDateTimeDDMMYYYY('2026-12-31T18:31:00.000Z')).toBe('01/01/2027 00:01');
     expect(shiftYearMonth('2026-01', -1)).toBe('2025-12');
     expect(shiftYearMonth('2026-12', 1)).toBe('2027-01');
+  });
+
+  it('parses single/double-digit DD/MM/YYYY dates safely without day/month swaps and renders DateDDMMYYYYInput', () => {
+    expect(parseDateToIso('01/01/2027')).toBe('2027-01-01');
+    expect(parseDateToIso('15/02/2027')).toBe('2027-02-15');
+    expect(parseDateToIso('25/12/2027')).toBe('2027-12-25');
+    expect(parseDateToIso('1/2/2027')).toBe('2027-02-01');
+    expect(parseDateToIso('06/01/2027')).toBe('2027-01-06');
+    expect(parseDateToIso('01/06/2027')).toBe('2027-06-01');
+    expect(parseDateToIso('31/02/2027')).toBeNull();
+    expect(parseDateToIso('15/13/2027')).toBeNull();
+    expect(parseDateToIso('00/01/2027')).toBeNull();
+    expect(normalizeTypedDDMMYYYY('15022027')).toBe('15/02/2027');
+
+    const html = renderToStaticMarkup(
+      React.createElement(DateDDMMYYYYInput, {
+        label: 'Group Start Date',
+        required: true,
+        value: '2027-02-15',
+        onChange: () => {},
+      }),
+    );
+    expect(html).toContain('Group Start Date');
+    expect(html).toContain('placeholder="DD/MM/YYYY"');
+    expect(html).toContain('value="15/02/2027"');
   });
 });

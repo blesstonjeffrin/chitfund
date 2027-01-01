@@ -77,14 +77,25 @@ export function formatDateTimeDDMMYYYY(
 }
 
 /**
- * Parses DD/MM/YYYY, DD-MM-YYYY, or YYYY-MM-DD cleanly into ISO YYYY-MM-DD.
+ * Parses DD/MM/YYYY, D/M/YYYY, DD-MM-YYYY, or YYYY-MM-DD cleanly into ISO YYYY-MM-DD.
+ * Prevents month/day confusion and rejects invalid calendar dates without timezone drift.
  */
 export function parseDateToIso(value: string | null | undefined): string | null {
   if (!value) return null;
   const raw = String(value).trim();
   if (!raw) return null;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-  const dmy = raw.match(/^(\d{2})[/-](\d{2})[/-](\d{4})$/);
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    const y = Number(isoMatch[1]);
+    const m = Number(isoMatch[2]);
+    const d = Number(isoMatch[3]);
+    const probe = new Date(Date.UTC(y, m - 1, d));
+    if (probe.getUTCFullYear() !== y || probe.getUTCMonth() !== m - 1 || probe.getUTCDate() !== d) {
+      return null;
+    }
+    return raw;
+  }
+  const dmy = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
   if (!dmy) return null;
   const day = Number(dmy[1]);
   const month = Number(dmy[2]);
@@ -98,4 +109,15 @@ export function parseDateToIso(value: string | null | undefined): string | null 
     return null;
   }
   return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Normalizes typed numeric/slash date input smoothly toward DD/MM/YYYY without timezone shifts.
+ */
+export function normalizeTypedDDMMYYYY(raw: string): string {
+  const digitsOnly = raw.replace(/\D/g, '');
+  if (/^\d{8}$/.test(raw.trim()) && !raw.includes('/') && !raw.includes('-')) {
+    return `${digitsOnly.slice(0, 2)}/${digitsOnly.slice(2, 4)}/${digitsOnly.slice(4, 8)}`;
+  }
+  return raw.replace(/[^\d/-]/g, '').replace(/-/g, '/').slice(0, 10);
 }

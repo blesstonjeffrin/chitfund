@@ -1,5 +1,6 @@
 import { PaymentStatusFilter, type PaymentFilter } from '@/components/PaymentStatusFilter';
 import { FixedCollections, defaultCollectionMonth } from '@/components/FixedCollections';
+import { DateDDMMYYYYInput } from '@/components/ui/DateDDMMYYYYInput';
 import {
   evaluateGroupMembershipCapacity,
   FIXED_CAPACITY,
@@ -106,12 +107,14 @@ export interface FixedMembershipRow {
   membership_code: string;
   customer_id: number;
   customer_name: string;
+  direct_customer_name?: string;
   slot_holder_name?: string | null;
   customer_code: string;
   customer_mobile?: string;
   is_shared?: boolean | number;
   secondary_customer_id?: number | null;
   secondary_customer_name?: string | null;
+  secondary_direct_customer_name?: string | null;
   secondary_customer_code?: string | null;
   secondary_customer_mobile?: string | null;
   secondary_slot_holder_name?: string | null;
@@ -742,6 +745,10 @@ export function FixedChitPage({
       setGroupError(tr('Enter a valid positive series group number (1 or higher).'));
       return;
     }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(groupForm.startDate)) {
+      setGroupError(tr('Enter a valid Group Start Date in DD/MM/YYYY format (e.g., 15/02/2027).'));
+      return;
+    }
     const proposedName = `${groupForm.seriesCode}${num}`;
     if (names.includes(proposedName)) {
       setGroupError(`${proposedName} ${tr('already exists in this series. Choose another number.')}`);
@@ -1204,10 +1211,14 @@ export function FixedChitPage({
     const matches = new Set(group.filter(m =>
       [
         m.customer_name,
+        m.direct_customer_name,
+        m.slot_holder_name,
         m.customer_mobile,
         m.membership_code,
         m.customer_code,
         m.secondary_customer_name,
+        m.secondary_direct_customer_name,
+        m.secondary_slot_holder_name,
         m.secondary_customer_code,
         m.secondary_customer_mobile,
       ].some(value => value?.toLowerCase().includes(q))
@@ -2351,12 +2362,14 @@ export function FixedChitPage({
               </button>
             </div>
           </div>
-          <InputField
-            label={tr("Group start date")}
-            type="date"
+          <DateDDMMYYYYInput
+            label={tr("Group Start Date")}
             required
             value={groupForm.startDate}
-            onChange={(e) => setGroupForm({ ...groupForm, startDate: e.target.value })}
+            onChange={(iso) => {
+              setGroupError(null);
+              setGroupForm({ ...groupForm, startDate: iso });
+            }}
           />
           <div className="rounded-md bg-slate-50 border border-slate-200 p-2.5 text-xs text-slate-600">
             {groupForm.seriesCode === 'E'

@@ -3,6 +3,7 @@ import { PaymentStatusFilter, type PaymentFilter, matchesPaymentStatus, PaymentL
 import { t as tr } from '@/lib/language';
 import { parseBidSchemeParam } from '@/lib/routing';
 import { AuctionCalendar } from '@/components/AuctionCalendar';
+import { DateDDMMYYYYInput } from '@/components/ui/DateDDMMYYYYInput';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -663,6 +664,10 @@ export function BidChitPage({
       setCreateError(
         `Minimum membership requirement for ${selectedCreateScheme?.name || 'this scheme'} is ${createSchemeMinMembers} memberships.`,
       );
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(createForm.startDate)) {
+      setCreateError(tr('Enter a valid Group Start Date in DD/MM/YYYY format (e.g., 15/02/2027).'));
       return;
     }
     setCreateError(null);
@@ -2839,12 +2844,14 @@ export function BidChitPage({
                 </option>
               ))}
             </SelectField>
-            <InputField
-              label={tr("Start Date (Month 1)")}
-              type="date"
+            <DateDDMMYYYYInput
+              label={tr("Group Start Date")}
               required
               value={createForm.startDate}
-              onChange={(e) => setCreateForm({ ...createForm, startDate: e.target.value })}
+              onChange={(iso) => {
+                setCreateError(null);
+                setCreateForm({ ...createForm, startDate: iso });
+              }}
             />
             <InputField
               label={`${tr("Minimum Member Target")} (Min ${createSchemeMinMembers} · No Maximum)`}

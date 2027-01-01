@@ -4,6 +4,7 @@ import { installmentStatus, PaymentLabel, type PaymentFilter } from './PaymentSt
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronLeft, ChevronRight, MessageCircle } from 'lucide-react';
 import { businessNow, formatDateDDMMYYYY } from '@shared/businessDate';
+import { resolveFixedMembershipDisplay } from '@shared/indirectCustomers';
 import { isDemoContactMobile, reminder } from '@shared/reminders';
 import { formatINR } from '@shared/money';
 import { api } from '@/lib/api';
@@ -208,7 +209,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
       {saved && <div role="status" className="flex flex-wrap items-center gap-2 bg-emerald-50 text-emerald-800 text-sm p-3">
         <CheckCircle2 size={18}/>
         <span>
-          {saved.member.customer_name} · {formatINR(saved.due.receipt_amount!)} {t('Paid')}
+          {resolveFixedMembershipDisplay(saved.member).memberDisplayName} · {formatINR(saved.due.receipt_amount!)} {t('Paid')}
           {saved.due.balance_paise > 0 && (
             <strong className="ml-2 text-amber-800">
               · {t('Pending')}: {formatINR(saved.due.balance_paise)}
@@ -222,6 +223,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
         <p className="p-4 text-sm">{t('No members match your filters in this group')}</p> :
         rows.map(({ entries, balance, paid, status }) => {
           const first = entries[0].member;
+          const primaryHeaderName = resolveFixedMembershipDisplay(first).primaryCustomerName || first.customer_name;
           const multiple = entries.length > 1;
           const sourceAmount = entries.reduce((total,e) => total + (e.member.source_month_number === month ? e.member.source_installment_paise ?? 0 : 0), 0);
           const split = entries.map(({ member, due }) => {
@@ -229,25 +231,50 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
             const paid = state === 'PAID';
             const active = member.membership_status === 'ACTIVE' && group.status === 'ACTIVE';
             const link = due && reminder({ ...due, ...member, customer_mobile: member.customer_mobile || '' }, isTamil()).url;
+            const display = resolveFixedMembershipDisplay(member);
             return (
               <div key={member.id} className="flex items-center gap-x-5 gap-y-3 flex-wrap p-4 border-b border-slate-100 hover:bg-slate-50">
                 <div className="flex-1 min-w-40">
-                  {!multiple && (
-                    <button className="font-bold text-blue-900 text-left hover:underline" onClick={() => details(member.id)}>
-                      {member.is_shared
-                        ? `${member.slot_holder_name || member.customer_name} & ${member.secondary_slot_holder_name || member.secondary_customer_name || ''}`
-                        : member.customer_name}
-                    </button>
+                  {multiple ? (
+                    <>
+                      <div>
+                        <button
+                          type="button"
+                          className="font-bold text-blue-900 text-left hover:underline cursor-pointer"
+                          onClick={() => details(member.id)}
+                        >
+                          {display.memberDisplayName}
+                        </button>
+                      </div>
+                      <div className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-1.5">
+                        {Boolean(member.is_shared) && (
+                          <span className="inline-flex items-center rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                            {t('Shared Membership')} ({member.primary_share_pct ?? 50}%/{member.secondary_share_pct ?? 50}%)
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="font-bold text-blue-900 text-left hover:underline cursor-pointer"
+                        onClick={() => details(member.id)}
+                      >
+                        {display.primaryCustomerName}
+                      </button>
+                      <div className="text-sm text-slate-600">
+                        {display.isIndirect && display.indirectCustomerName ? `${t('Indirect')}: ${display.indirectCustomerName} · ` : ''}
+                        {(member.customer_mobile || t('Not Provided')) + ' · '}
+                        {member.membership_code}
+                        {Boolean(member.is_shared) && (
+                          <span className="ml-2 inline-flex items-center rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                            {t('Shared Membership')} ({member.primary_share_pct ?? 50}%/{member.secondary_share_pct ?? 50}%)
+                          </span>
+                        )}
+                      </div>
+                    </>
                   )}
-                  <div className="text-sm text-slate-600">
-                    {!multiple && (member.customer_mobile || t('Not Provided')) + ' · '}
-                    {member.membership_code}
-                    {Boolean(member.is_shared) && (
-                      <span className="ml-2 inline-flex items-center rounded bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-700">
-                        {t('Shared Membership')} ({member.primary_share_pct ?? 50}%/{member.secondary_share_pct ?? 50}%)
-                      </span>
-                    )}
-                  </div>
                   {due?.holder_allocations && due.holder_allocations.length > 0 && (
                     <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-slate-600">
                       {due.holder_allocations.map((a) => (
@@ -257,7 +284,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
                       ))}
                     </div>
                   )}
-                  <button className="text-xs text-blue-700 underline" onClick={() => details(member.id)}>{t('View Details')}</button>
+                  <button type="button" className="text-xs text-blue-700 underline cursor-pointer" onClick={() => details(member.id)}>{t('View Details')}</button>
                 </div>
                 {due && state ? <>
                   <div className="min-w-28">
@@ -308,7 +335,8 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
           return <details open key={'customer-' + first.customer_id} className="border-b border-slate-200">
             <summary className="p-4 cursor-pointer hover:bg-slate-50 text-blue-900">
               <span className="inline-flex w-[90%] sm:w-[94%] flex-wrap items-center justify-between gap-3 align-middle">
-                <span className="flex flex-col min-w-0"><strong className="break-words">{first.customer_name}</strong>
+                <span className="flex flex-col min-w-0">
+                  <strong className="break-words">{primaryHeaderName}</strong>
                   <span className="text-xs text-slate-600">{first.customer_mobile} · {entries.length} {t('Memberships')}</span>
                 </span>
                 {!status && sourceAmount > 0 && <strong>{formatINR(sourceAmount)}</strong>}
@@ -332,7 +360,7 @@ export function FixedCollections({ group, members, month, setMonth, filter, deta
             <form onSubmit={record} className="space-y-4">
               <div className="rounded-xl bg-blue-50 p-4 space-y-1">
                 <div className="font-semibold">
-                  {activeAlloc ? `${activeAlloc.slot_holder_name || activeAlloc.customer_name} (${activeAlloc.share_pct}%)` : pay.member.customer_name} · {group.group_name} · {pay.member.membership_code}
+                  {activeAlloc ? `${activeAlloc.slot_holder_name || activeAlloc.customer_name} (${activeAlloc.share_pct}%)` : resolveFixedMembershipDisplay(pay.member).memberDisplayName} · {group.group_name} · {pay.member.membership_code}
                 </div>
                 <div className="text-sm">{t('Month')} {pay.due.month_number} · {dateLabel(pay.due.due_date)}</div>
                 <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs pt-1 text-slate-700">
